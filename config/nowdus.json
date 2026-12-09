@@ -7,7 +7,7 @@
   "validator": {"host": "127.0.0.1", "port": 18091},
   "escrow": {"fee_bps": 50, "deadline_s": 600},
   "fee_policy": "hold",
-  "scoring": {"speed_bonus": 0.5, "speed_window_s": 120, "unspent_credit": 0.25},
+  "scoring": {"speed_bonus": 0.5, "speed_window_s": 120, "unspent_credit": 0.25, "unanchored_credit": 0.0, "cash_out_credit": "none"},
   "fillers": [
     {"name": "filler-a", "spread_bps": 100},
     {"name": "filler-b", "spread_bps": 300}
