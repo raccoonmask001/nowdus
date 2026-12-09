@@ -308,6 +308,7 @@ def main() -> int:
         fees += scenario_alpha(k, buyer_cold)
         fees += scenario_tao(k, buyer_cold)
         fees += scenario_cash_out(k)
+        S3.wait_for("filler-a to record the alpha", lambda: "took the alpha for" in (RUN / "filler-a.log").read_text())
         fees += scenario_gamma(k, "E_pay_in_from_inventory",
                                "E  pay-in for Gamma: filler-a burns the alpha it bought in D into the buyer's Gamma",
                                50 * USDC, buyer_cold, buyer_hk, "alpha_to_gamma")
