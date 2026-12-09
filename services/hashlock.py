@@ -121,13 +121,15 @@ def claimed_secret(dep: dict, lid: bytes) -> bytes | None:
 
 # ---------- checks a party makes before acting ----------
 
-def check_base_lock(dep: dict, lid: bytes, payee: str, amount: int, hashlock: bytes, min_left_s: int) -> str | None:
+def check_base_lock(dep: dict, lid: bytes, payee: str, amount: int, hashlock: bytes, min_left_s: int,
+                    settled_ok: bool = False) -> str | None:
     """None if the Base lock pays `payee` exactly `amount` under `hashlock` and is open for at
-    least `min_left_s` more seconds; otherwise what is wrong."""
+    least `min_left_s` more seconds; otherwise what is wrong. An observer (the gateway) passes
+    settled_ok: a lock already claimed or refunded is then checked for its terms only."""
     lk = base_lock(dep, lid)
     if not lk["exists"]:
         return "no such lock on Base"
-    if lk["settled"]:
+    if lk["settled"] and not settled_ok:
         return "the Base lock is already settled"
     if lk["payee"] != payee.lower():
         return "the Base lock pays someone else"
@@ -135,18 +137,21 @@ def check_base_lock(dep: dict, lid: bytes, payee: str, amount: int, hashlock: by
         return f"the Base lock holds {lk['amount']}, not {amount}"
     if lk["hashlock"] != b32(hashlock):
         return "the Base lock uses another hash"
-    if lk["deadline"] < base_now() + min_left_s:
+    if not lk["settled"] and lk["deadline"] < base_now() + min_left_s:
         return "the Base lock's deadline is too close"
     return None
 
 
-def check_bt_lock(dep: dict, lid: bytes, want: dict, min_left_s: int, max_deadline: int | None = None) -> str | None:
+def check_bt_lock(dep: dict, lid: bytes, want: dict, min_left_s: int, max_deadline: int | None = None,
+                  progressed_ok: bool = False) -> str | None:
     """None if the Bittensor lock is open, under the right hash, delivers what `want` describes
     and is open for at least `min_left_s` more seconds (and closes by `max_deadline`, if given).
     `want`: kind, netuid, coldkey, hashlock, and as the kind needs: hotkey, stake_hotkey,
-    min_amount, min_gamma."""
+    min_amount, min_gamma. An observer passes progressed_ok: a lock already revealed or
+    delivered is then checked for its terms only."""
     lk = bt_lock(dep, lid)
-    if lk["state"] != "locked":
+    moved_on = progressed_ok and lk["state"] in ("revealed", "delivered")
+    if lk["state"] != "locked" and not moved_on:
         return f"the Bittensor lock is {lk['state']}"
     if lk["kind"] != want["kind"]:
         return f"the Bittensor lock is {lk['kind']}, not {want['kind']}"
@@ -165,11 +170,29 @@ def check_bt_lock(dep: dict, lid: bytes, want: dict, min_left_s: int, max_deadli
         return "the Bittensor lock's alpha is on another hotkey"
     if lk["amount"] < int(want.get("min_amount", 0)):
         return "the Bittensor lock holds less than agreed"
-    if lk["deadline"] < bt_now() + min_left_s:
+    if not moved_on and lk["deadline"] < bt_now() + min_left_s:
         return "the Bittensor lock's deadline is too close"
     if max_deadline is not None and lk["deadline"] > max_deadline:
         return "the Bittensor lock outlives the customer's lock"
     return None
+
+
+def want_bt(o: dict) -> dict:
+    """What the Bittensor lock of an awarded gateway order must be, for check_bt_lock."""
+    a = o["award"]
+    if o["kind"] == "cash_out":
+        return {"kind": "alpha", "netuid": o["netuid"], "coldkey": a["deliver_to"], "stake_hotkey": o["stake_hotkey"],
+                "hashlock": o["hashlock"], "min_amount": o["alpha"] - 1}
+    w = {"kind": a["lock_kind"], "netuid": o["netuid"], "coldkey": o["coldkey"], "hashlock": o["hashlock"]}
+    if a["lock_kind"] in ("tao_to_gamma", "alpha_to_gamma"):
+        w.update(hotkey=o["hotkey"], min_gamma=a["out"])
+    if a["lock_kind"] == "alpha_to_gamma":
+        w["stake_hotkey"] = a.get("stake_hotkey") or ""
+    if a["lock_kind"] == "alpha":
+        w.update(stake_hotkey=a.get("stake_hotkey") or o["hotkey"], min_amount=a["out"] - 1)  # stake moves may round down 1 rao
+    if a["lock_kind"] == "tao":
+        w["min_amount"] = a["out"]
+    return w
 
 
 def wait(fn, timeout: float, every: float = 0.5):
