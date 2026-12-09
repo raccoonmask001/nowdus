@@ -258,7 +258,7 @@ def setup() -> dict:
     dep.update(usdc=usdc, escrow=escrow, payin=payin, treasury=k["treasury"].address, netuid=NETUID,
                attester=k["validator"].address, base_chain_id=CONFIG["base_chain_id"], pool_hotkey=hx(pool))
     DEPLOY_FILE.write_text(json.dumps(dep, indent=1))
-    for f in ("validator-used.json", "gateway-orders.json"):
+    for f in ("validator-used.json", "gateway-orders.json", "validator-attestations.jsonl"):
         (ROOT / "runs" / f).unlink(missing_ok=True)
 
     section("services: PLACEHOLDER validator, gateway, two fillers")
@@ -334,13 +334,19 @@ def scenario_pay_in(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> dict:
     return {"order": o, "evidence": ev, "fee": fee}
 
 
+def alpha_for_usd(usd: int) -> int:
+    """Alpha worth about `usd` dollars at the pool's spot price (the price moves a lot on a localnet)."""
+    spot = eth_call(ALPHA, "getAlphaPrice(uint16)", (NETUID,), ("uint256",)) // RAO  # rao of TAO per alpha
+    return usdc_to_rao(usd * USDC) * RAO // spot
+
+
 def scenario_cash_out(k: dict) -> dict:
-    section("B  cash-out: a seller sells 0.05 alpha for USDC through a filler")
+    alpha = alpha_for_usd(75)
+    section(f"B  cash-out: a seller sells {alpha / RAO:.6f} alpha (about 75 USD) for USDC through a filler")
     flow = "B_cash_out"
     results["flows"][flow] = {}
     seller, hk = k["seller_coldkey"], k["seller_hk"]
     payout = k["seller_payout"]
-    alpha = 5 * RAO // 100
     ref = rao_to_usdc(sim_sell_alpha(NETUID, alpha))
     s = {n: usdc_of(k[n].address) for n in ("seller_payout", "filler-a", "treasury")}
     s["escrow"] = usdc_of(dep["escrow"])
@@ -383,7 +389,7 @@ def scenario_cash_out(k: dict) -> dict:
     before = {"seller": stake_of(hk, pub(seller), NETUID, blk - 1), "filler": stake_of(hk, filler_mirror, NETUID, blk - 1)}
     chk(no_emission_in(blk, hk, ref_ck, NETUID), f"block {blk} had no emission on the hotkey (stake check is clean)")
     chk(abs(before["seller"] - after["seller"] - alpha) <= 1 and abs(after["filler"] - before["filler"] - alpha) <= 1,
-        "0.05 alpha moved from the seller's coldkey to filler-a's (blocks around the transfer, ±1 rao)")
+        "the alpha moved from the seller's coldkey to filler-a's (blocks around the transfer, ±1 rao)")
     chk(usdc_of(payout.address) - s["seller_payout"] == q["filler-a"] - fee,
         "seller's payout address got the bid minus the 0.5% fee")
     chk(usdc_of(k["treasury"].address) - s["treasury"] == fee, "treasury got the fee")
