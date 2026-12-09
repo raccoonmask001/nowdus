@@ -119,25 +119,7 @@ def price_age() -> int:
     return int(btcli("query", "tao-usd-price", json_out=True)["blocks_since_last_feed"])
 
 
-# ---------- EVM JSON-RPC ----------
-
-def rpc(method: str, params: list) -> dict:
-    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
-    req = urllib.request.Request(RPC, body, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)
-
-
-def rpc_result(method: str, params: list):
-    r = rpc(method, params)
-    if "error" in r:
-        raise RuntimeError(f"{method}: {r['error']}")
-    return r["result"]
-
-
-def block_number() -> int:
-    return int(rpc_result("eth_blockNumber", []), 16)
-
+# ---------- EVM chains ----------
 
 def selector(sig: str) -> bytes:
     return keccak(text=sig)[:4]
@@ -149,25 +131,125 @@ def calldata(sig: str, args: tuple = ()) -> bytes:
     return selector(sig) + encode(types_list, list(args))
 
 
-def eth_call(to: str, sig: str, args: tuple = (), out: tuple = (), sender: str | None = None):
-    tx = {"to": to, "data": "0x" + calldata(sig, args).hex()}
-    if sender:
-        tx["from"] = sender
-    r = rpc("eth_call", [tx, "latest"])
-    if "error" in r:
-        return None
-    res = decode(list(out), bytes.fromhex(r["result"][2:]))
-    return res[0] if len(out) == 1 else res
+def event_topic(sig: str) -> str:
+    return "0x" + keccak(text=sig).hex()
 
 
-def balance_wei(addr: str) -> int:
-    return int(rpc_result("eth_getBalance", [addr, "latest"]), 16)
+def logs_of(rc: dict, sig: str, data_types: list[str]) -> list[tuple]:
+    t = event_topic(sig)
+    return [decode(data_types, bytes.fromhex(l["data"][2:])) for l in rc["logs"] if l["topics"][0] == t]
 
 
-# ---------- EVM accounts and transactions ----------
+def artifact(name: str) -> dict:
+    return json.loads((ARTIFACTS / f"{name}.sol" / f"{name}.json").read_text())
+
+
+class Evm:
+    """JSON-RPC access to one EVM chain: the Bittensor chain's EVM, or anvil standing in for Base."""
+
+    def __init__(self, url: str, base_fee_only: bool = False):
+        self.url = url
+        # Subtensor charges gas at the block's base fee; the receipt's effectiveGasPrice
+        # shows the signed price, which is higher than what the sender pays.
+        self.base_fee_only = base_fee_only
+
+    def rpc(self, method: str, params: list) -> dict:
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+        req = urllib.request.Request(self.url, body, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+
+    def rpc_result(self, method: str, params: list):
+        r = self.rpc(method, params)
+        if "error" in r:
+            raise RuntimeError(f"{method}: {r['error']}")
+        return r["result"]
+
+    def block_number(self) -> int:
+        return int(self.rpc_result("eth_blockNumber", []), 16)
+
+    def call(self, to: str, sig: str, args: tuple = (), out: tuple = (), sender: str | None = None,
+             block: int | None = None):
+        """eth_call; None if it reverts."""
+        tx = {"to": to, "data": "0x" + calldata(sig, args).hex()}
+        if sender:
+            tx["from"] = sender
+        r = self.rpc("eth_call", [tx, hex(block) if block is not None else "latest"])
+        if "error" in r:
+            return None
+        res = decode(list(out), bytes.fromhex(r["result"][2:]))
+        return res[0] if len(out) == 1 else res
+
+    def balance_wei(self, addr: str) -> int:
+        return int(self.rpc_result("eth_getBalance", [addr, "latest"]), 16)
+
+    def receipt(self, txh: str) -> dict | None:
+        rc = self.rpc_result("eth_getTransactionReceipt", [txh])
+        if rc:
+            rc["status_ok"] = int(rc["status"], 16) == 1
+            rc["gas"] = int(rc["gasUsed"], 16)
+            rc["block"] = int(rc["blockNumber"], 16)
+            price = int(rc.get("effectiveGasPrice", "0x0"), 16)
+            if self.base_fee_only:
+                blk = self.rpc_result("eth_getBlockByNumber", [rc["blockNumber"], False])
+                price = int(blk.get("baseFeePerGas", "0x0"), 16)
+            rc["fee_wei"] = rc["gas"] * price
+        return rc
+
+    def send(self, acct, to: str | None, data: bytes = b"", value_wei: int = 0, gas: int | None = None) -> dict:
+        """Sign and send a transaction; wait for its receipt. `gas` skips estimation (needed
+        for calls expected to revert: subtensor's eth_estimateGas rejects any revert)."""
+        chain_id = int(self.rpc_result("eth_chainId", []), 16)
+        nonce = int(self.rpc_result("eth_getTransactionCount", [acct.address, "pending"]), 16)
+        gas_price = int(self.rpc_result("eth_gasPrice", []), 16)
+        tx = {"from": acct.address, "data": "0x" + data.hex(), "value": hex(value_wei)}
+        if to:
+            tx["to"] = to
+        if gas is None:
+            est = self.rpc("eth_estimateGas", [tx])
+            if "error" in est:
+                raise RuntimeError(f"eth_estimateGas: {est['error']}")
+            gas = int(int(est["result"], 16) * 1.3)
+        unsigned = {"chainId": chain_id, "nonce": nonce, "gas": gas, "gasPrice": gas_price * 2,
+                    "value": value_wei, "data": data}
+        if to:
+            unsigned["to"] = to_checksum_address(to)
+        signed = Account.sign_transaction(unsigned, acct.key)
+        raw = getattr(signed, "raw_transaction", None) or signed.rawTransaction
+        txh = self.rpc_result("eth_sendRawTransaction", ["0x" + raw.hex()])
+        for _ in range(240):
+            rc = self.receipt(txh)
+            if rc:
+                return rc
+            time.sleep(0.25)
+        raise RuntimeError(f"no receipt for {txh}")
+
+    def tx(self, acct, to: str, sig: str, args: tuple = (), value_wei: int = 0, gas: int | None = None) -> dict:
+        return self.send(acct, to, calldata(sig, args), value_wei=value_wei, gas=gas)
+
+    def deploy(self, acct, name: str, ctor_types: list[str], ctor_args: list, gas: int | None = None) -> dict:
+        code = bytes.fromhex(artifact(name)["bytecode"]["object"][2:])
+        return self.send(acct, None, code + encode(ctor_types, ctor_args), gas=gas)
+
+
+BT = Evm(RPC, base_fee_only=True)  # the Bittensor chain's EVM
+BASE_RPC = "http://127.0.0.1:18545"
+BASE = Evm(BASE_RPC)  # anvil, standing in for Base
+
+# Bittensor-chain shortcuts used by the step scripts.
+rpc, rpc_result, block_number, balance_wei = BT.rpc, BT.rpc_result, BT.block_number, BT.balance_wei
+send, deploy = BT.send, BT.deploy
+
+
+def eth_call(to: str, sig: str, args: tuple = (), out: tuple = (), sender: str | None = None,
+             block: int | None = None):
+    return BT.call(to, sig, args, out, sender, block)
+
+
+# ---------- EVM accounts ----------
 
 def evm_key(name: str, fund_tao: float = 0):
-    """Load or create a local test EVM key; optionally top up its mirror from alice."""
+    """Load or create a local test EVM key; optionally top up its Bittensor mirror from alice."""
     EVM_KEYS.mkdir(parents=True, exist_ok=True)
     f = EVM_KEYS / f"{name}.key"
     if not f.exists():
@@ -178,61 +260,6 @@ def evm_key(name: str, fund_tao: float = 0):
         btcli("tx", "transfer", "--dest", h160_to_ss58(acct.address), "--amount-tao", str(fund_tao),
               "-w", "alice", "-y")
     return acct
-
-
-def send(acct, to: str | None, data: bytes = b"", value_wei: int = 0, gas: int | None = None) -> dict:
-    """Sign and send a transaction; wait for its receipt. `gas` skips estimation (needed
-    for calls expected to revert: subtensor's eth_estimateGas rejects any revert)."""
-    chain_id = int(rpc_result("eth_chainId", []), 16)
-    nonce = int(rpc_result("eth_getTransactionCount", [acct.address, "pending"]), 16)
-    gas_price = int(rpc_result("eth_gasPrice", []), 16)
-    tx = {"from": acct.address, "data": "0x" + data.hex(), "value": hex(value_wei)}
-    if to:
-        tx["to"] = to
-    if gas is None:
-        est = rpc("eth_estimateGas", [tx])
-        if "error" in est:
-            raise RuntimeError(f"eth_estimateGas: {est['error']}")
-        gas = int(int(est["result"], 16) * 1.3)
-    unsigned = {"chainId": chain_id, "nonce": nonce, "gas": gas, "gasPrice": gas_price * 2,
-                "value": value_wei, "data": data}
-    if to:
-        unsigned["to"] = to_checksum_address(to)
-    signed = Account.sign_transaction(unsigned, acct.key)
-    raw = getattr(signed, "raw_transaction", None) or signed.rawTransaction
-    txh = rpc_result("eth_sendRawTransaction", ["0x" + raw.hex()])
-    for _ in range(240):
-        rc = rpc_result("eth_getTransactionReceipt", [txh])
-        if rc:
-            rc["status_ok"] = int(rc["status"], 16) == 1
-            rc["gas"] = int(rc["gasUsed"], 16)
-            rc["block"] = int(rc["blockNumber"], 16)
-            # Subtensor charges gas at the block's base fee; the receipt's effectiveGasPrice
-            # shows the signed price, which is higher than what the sender pays.
-            blk = rpc_result("eth_getBlockByNumber", [rc["blockNumber"], False])
-            rc["fee_wei"] = rc["gas"] * int(blk.get("baseFeePerGas", "0x0"), 16)
-            return rc
-        time.sleep(0.25)
-    raise RuntimeError(f"no receipt for {txh}")
-
-
-def artifact(name: str) -> dict:
-    return json.loads((ARTIFACTS / f"{name}.sol" / f"{name}.json").read_text())
-
-
-def deploy(acct, name: str, ctor_types: list[str], ctor_args: list, gas: int | None = None) -> dict:
-    code = bytes.fromhex(artifact(name)["bytecode"]["object"][2:])
-    rc = send(acct, None, code + encode(ctor_types, ctor_args), gas=gas)
-    return rc
-
-
-def event_topic(sig: str) -> str:
-    return "0x" + keccak(text=sig).hex()
-
-
-def logs_of(rc: dict, sig: str, data_types: list[str]) -> list[tuple]:
-    t = event_topic(sig)
-    return [decode(data_types, bytes.fromhex(l["data"][2:])) for l in rc["logs"] if l["topics"][0] == t]
 
 
 # ---------- gamma views ----------
@@ -259,3 +286,27 @@ def hotkey_owner(hotkey: bytes):
 
 def mapped_account(addr: str) -> bytes:
     return eth_call(ADDRESS_MAPPING, "addressMapping(address)", (addr,), ("bytes32",))
+
+
+def stake_of(hotkey: bytes, coldkey: bytes, netuid: int, block: int | None = None) -> int:
+    return eth_call(STAKING, "getStake(bytes32,bytes32,uint256)", (hotkey, coldkey, netuid), ("uint256",),
+                    block=block)
+
+
+ALPHA = "0x0000000000000000000000000000000000000808"
+
+
+def pool_at(netuid: int, block: int) -> dict:
+    """The subnet pool's reserves and volume at a block."""
+    return {"tao_in": eth_call(ALPHA, "getTaoInPool(uint16)", (netuid,), ("uint64",), block=block),
+            "alpha_in": eth_call(ALPHA, "getAlphaInPool(uint16)", (netuid,), ("uint64",), block=block),
+            "volume": eth_call(ALPHA, "getSubnetVolume(uint16)", (netuid,), ("uint256",), block=block)}
+
+
+def sim_mint_gamma_with_stake(netuid: int, alpha: int):
+    return eth_call(GAMMA, "simMintGammaWithStake(uint16,uint64)", (netuid, alpha), ("uint64", "uint64", "uint64"))
+
+
+def sim_sell_alpha(netuid: int, alpha: int) -> int:
+    """TAO (rao) the pool would pay for `alpha` now."""
+    return eth_call(ALPHA, "simSwapAlphaForTao(uint16,uint64)", (netuid, alpha), ("uint256",))

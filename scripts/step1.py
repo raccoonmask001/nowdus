@@ -89,7 +89,7 @@ def main() -> None:
     chk(after["balance"] == minted, "user's deposit holds exactly the minted amount")
     chk(not after["has_cap"] and after["spendable"] == minted, "no daily cap, all spendable")
     chk(abs(minted - quote) <= quote * 5 // 100, "minted within 5% of the quote")
-    chk(eth_call(contract, "poolBalance()", (), ("uint64",)) == 0, "contract's own deposit is empty again")
+    chk(eth_call(contract, "poolBalance(uint16)", (NETUID,), ("uint64",)) == 0, "contract's own deposit is empty again")
     payin_gas = rc["gas"]
 
     section("A2: pay in 5 TAO to the same deposit")
@@ -123,7 +123,7 @@ def main() -> None:
     lost = bal_before - balance_wei(payer.address)
     say(f"  payer lost {lost / 1e18:.9f} TAO (fee {rc['fee_wei'] / 1e18:.9f})")
     chk(lost == rc["fee_wei"], "payer lost only the gas fee: the 10 TAO came back")
-    chk(eth_call(contract, "poolBalance()", (), ("uint64",)) == 0, "no Gamma left in the contract")
+    chk(eth_call(contract, "poolBalance(uint16)", (NETUID,), ("uint64",)) == 0, "no Gamma left in the contract")
     chk(not gamma_deposit(NETUID, other_hk)["exists"], "no deposit opened at the other hotkey")
     quote_after = sim_mint_gamma(NETUID, 10 * RAO)[2]
     say(f"  quote for 10 TAO before {gamma_str(quote_before)}, after {gamma_str(quote_after)}")
