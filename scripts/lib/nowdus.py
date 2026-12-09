@@ -1,0 +1,252 @@
+"""Shared helpers for the nowdus prototype tests (local chain only)."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+from eth_abi import decode, encode
+from eth_account import Account
+from eth_utils import keccak, to_checksum_address
+
+from bittensor.evm.addresses import h160_to_ss58, ss58_to_pubkey
+
+ROOT = Path(__file__).resolve().parents[2]
+RPC = "http://127.0.0.1:19944"
+WS = "ws://127.0.0.1:19944"
+WALLETS = ROOT / ".wallets"
+EVM_KEYS = WALLETS / "evm"
+ARTIFACTS = ROOT / "contracts" / "out"
+BTCLI = str(ROOT / ".venv" / "bin" / "btcli")
+
+TAO_USD_PRICE = 400_000_000_000  # 400 USD per TAO, in gamma units
+RAO = 10**9  # rao per TAO, and gamma units per gamma
+WEI_PER_RAO = 10**9
+
+GAMMA = "0x0000000000000000000000000000000000000814"
+NEURON = "0x0000000000000000000000000000000000000804"
+STAKING = "0x0000000000000000000000000000000000000805"
+ADDRESS_MAPPING = "0x000000000000000000000000000000000000080C"
+SUBNET = "0x0000000000000000000000000000000000000803"
+
+_ENV = {**os.environ, "BT_WALLET_PATH": str(WALLETS), "BT_NETWORK": WS}
+
+
+# ---------- output ----------
+
+def say(msg: str = "") -> None:
+    print(msg, flush=True)
+
+
+def section(title: str) -> None:
+    say(f"\n== {title}")
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def check(ok: bool, what: str) -> None:
+    say(f"  [{'ok' if ok else 'FAIL'}] {what}")
+    if not ok:
+        raise CheckFailed(what)
+
+
+def gamma_str(units: int) -> str:
+    return f"{units / RAO:,.9f}".rstrip("0").rstrip(".")
+
+
+# ---------- btcli ----------
+
+def btcli(*args: str, json_out: bool = False, check_rc: bool = True) -> str | dict | list:
+    cmd = [BTCLI] + (["--json"] if json_out else []) + list(args)
+    p = subprocess.run(cmd, env=_ENV, capture_output=True, text=True)
+    if check_rc and p.returncode != 0:
+        raise RuntimeError(f"btcli {' '.join(args)} failed:\n{p.stdout}\n{p.stderr}")
+    if json_out:
+        return json.loads(p.stdout) if p.stdout.strip() else {}
+    return p.stdout + p.stderr
+
+
+def btcli_try(*args: str) -> tuple[bool, str]:
+    p = subprocess.run([BTCLI] + list(args), env=_ENV, capture_output=True, text=True)
+    return p.returncode == 0, p.stdout + p.stderr
+
+
+def ss58_of(wallet: str, hotkey: str | None = None) -> str:
+    f = WALLETS / wallet / ("hotkeys/" + hotkey + "pub.txt" if hotkey else "coldkeypub.txt")
+    return json.loads(f.read_text())["ss58Address"]
+
+
+def pub(ss58: str) -> bytes:
+    return bytes.fromhex(ss58_to_pubkey(ss58)[2:])
+
+
+def ensure_wallet(name: str, fund_tao: float = 0) -> str:
+    if not (WALLETS / name / "coldkeypub.txt").exists():
+        btcli("wallet", "create", "-w", name, "-H", "default", "--no-password")
+    if fund_tao:
+        btcli("tx", "transfer", "--dest", ss58_of(name), "--amount-tao", str(fund_tao), "-w", "alice", "-y")
+    return ss58_of(name)
+
+
+def ensure_hotkey(wallet: str, hotkey: str) -> str:
+    if not (WALLETS / wallet / "hotkeys" / (hotkey + "pub.txt")).exists():
+        btcli("wallet", "new-hotkey", "-w", wallet, "-H", hotkey)
+    return ss58_of(wallet, hotkey)
+
+
+def feed_price() -> None:
+    btcli("call", "SubtensorModule.feed_tao_usd_price", "--args",
+          json.dumps({"price": TAO_USD_PRICE}), "-w", "oracle", "-y")
+
+
+def price_age() -> int:
+    return int(btcli("query", "tao-usd-price", json_out=True)["blocks_since_last_feed"])
+
+
+# ---------- EVM JSON-RPC ----------
+
+def rpc(method: str, params: list) -> dict:
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    req = urllib.request.Request(RPC, body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def rpc_result(method: str, params: list):
+    r = rpc(method, params)
+    if "error" in r:
+        raise RuntimeError(f"{method}: {r['error']}")
+    return r["result"]
+
+
+def block_number() -> int:
+    return int(rpc_result("eth_blockNumber", []), 16)
+
+
+def selector(sig: str) -> bytes:
+    return keccak(text=sig)[:4]
+
+
+def calldata(sig: str, args: tuple = ()) -> bytes:
+    types = sig[sig.index("(") + 1:-1]
+    types_list = [t for t in types.split(",") if t] if types else []
+    return selector(sig) + encode(types_list, list(args))
+
+
+def eth_call(to: str, sig: str, args: tuple = (), out: tuple = (), sender: str | None = None):
+    tx = {"to": to, "data": "0x" + calldata(sig, args).hex()}
+    if sender:
+        tx["from"] = sender
+    r = rpc("eth_call", [tx, "latest"])
+    if "error" in r:
+        return None
+    res = decode(list(out), bytes.fromhex(r["result"][2:]))
+    return res[0] if len(out) == 1 else res
+
+
+def balance_wei(addr: str) -> int:
+    return int(rpc_result("eth_getBalance", [addr, "latest"]), 16)
+
+
+# ---------- EVM accounts and transactions ----------
+
+def evm_key(name: str, fund_tao: float = 0):
+    """Load or create a local test EVM key; optionally top up its mirror from alice."""
+    EVM_KEYS.mkdir(parents=True, exist_ok=True)
+    f = EVM_KEYS / f"{name}.key"
+    if not f.exists():
+        f.write_text("0x" + secrets.token_hex(32))
+        f.chmod(0o600)
+    acct = Account.from_key(f.read_text().strip())
+    if fund_tao:
+        btcli("tx", "transfer", "--dest", h160_to_ss58(acct.address), "--amount-tao", str(fund_tao),
+              "-w", "alice", "-y")
+    return acct
+
+
+def send(acct, to: str | None, data: bytes = b"", value_wei: int = 0, gas: int | None = None) -> dict:
+    """Sign and send a transaction; wait for its receipt. `gas` skips estimation (needed
+    for calls expected to revert: subtensor's eth_estimateGas rejects any revert)."""
+    chain_id = int(rpc_result("eth_chainId", []), 16)
+    nonce = int(rpc_result("eth_getTransactionCount", [acct.address, "pending"]), 16)
+    gas_price = int(rpc_result("eth_gasPrice", []), 16)
+    tx = {"from": acct.address, "data": "0x" + data.hex(), "value": hex(value_wei)}
+    if to:
+        tx["to"] = to
+    if gas is None:
+        est = rpc("eth_estimateGas", [tx])
+        if "error" in est:
+            raise RuntimeError(f"eth_estimateGas: {est['error']}")
+        gas = int(int(est["result"], 16) * 1.3)
+    unsigned = {"chainId": chain_id, "nonce": nonce, "gas": gas, "gasPrice": gas_price * 2,
+                "value": value_wei, "data": data}
+    if to:
+        unsigned["to"] = to_checksum_address(to)
+    signed = Account.sign_transaction(unsigned, acct.key)
+    raw = getattr(signed, "raw_transaction", None) or signed.rawTransaction
+    txh = rpc_result("eth_sendRawTransaction", ["0x" + raw.hex()])
+    for _ in range(240):
+        rc = rpc_result("eth_getTransactionReceipt", [txh])
+        if rc:
+            rc["status_ok"] = int(rc["status"], 16) == 1
+            rc["gas"] = int(rc["gasUsed"], 16)
+            rc["block"] = int(rc["blockNumber"], 16)
+            # Subtensor charges gas at the block's base fee; the receipt's effectiveGasPrice
+            # shows the signed price, which is higher than what the sender pays.
+            blk = rpc_result("eth_getBlockByNumber", [rc["blockNumber"], False])
+            rc["fee_wei"] = rc["gas"] * int(blk.get("baseFeePerGas", "0x0"), 16)
+            return rc
+        time.sleep(0.25)
+    raise RuntimeError(f"no receipt for {txh}")
+
+
+def artifact(name: str) -> dict:
+    return json.loads((ARTIFACTS / f"{name}.sol" / f"{name}.json").read_text())
+
+
+def deploy(acct, name: str, ctor_types: list[str], ctor_args: list, gas: int | None = None) -> dict:
+    code = bytes.fromhex(artifact(name)["bytecode"]["object"][2:])
+    rc = send(acct, None, code + encode(ctor_types, ctor_args), gas=gas)
+    return rc
+
+
+def event_topic(sig: str) -> str:
+    return "0x" + keccak(text=sig).hex()
+
+
+def logs_of(rc: dict, sig: str, data_types: list[str]) -> list[tuple]:
+    t = event_topic(sig)
+    return [decode(data_types, bytes.fromhex(l["data"][2:])) for l in rc["logs"] if l["topics"][0] == t]
+
+
+# ---------- gamma views ----------
+
+def gamma_deposit(netuid: int, hotkey: bytes) -> dict:
+    r = eth_call(GAMMA, "getGammaDeposit(uint16,bytes32)", (netuid, hotkey),
+                 ("bool", "bytes32", "uint64", "bool", "uint64", "uint64"))
+    exists, coldkey, balance, has_cap, cap, spendable = r
+    return {"exists": exists, "coldkey": coldkey, "balance": balance, "has_cap": has_cap,
+            "cap": cap, "spendable": spendable}
+
+
+def gamma_spent(netuid: int, service: bytes, hotkey: bytes) -> int:
+    return eth_call(GAMMA, "getGammaSpent(uint16,bytes32,bytes32)", (netuid, service, hotkey), ("uint64",))
+
+
+def sim_mint_gamma(netuid: int, rao: int):
+    return eth_call(GAMMA, "simMintGamma(uint16,uint64)", (netuid, rao), ("uint64", "uint64", "uint64"))
+
+
+def hotkey_owner(hotkey: bytes):
+    return eth_call(STAKING, "getHotkeyOwner(bytes32)", (hotkey,), ("bool", "bytes32"))
+
+
+def mapped_account(addr: str) -> bytes:
+    return eth_call(ADDRESS_MAPPING, "addressMapping(address)", (addr,), ("bytes32",))

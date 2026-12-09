@@ -27,7 +27,7 @@ echo "runtime spec $spec"
 chain_id=$(curl -s -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "$NOWDUS_RPC_HTTP" \
   | python3 -I -c 'import sys,json; print(int(json.load(sys.stdin)["result"],16))')
-echo "evm chain id $chain_id"
+echo "evm chain id before setup $chain_id"
 sleep 5 # let a few blocks pass before the first extrinsic
 
 log "wallets"
@@ -36,6 +36,9 @@ if [ ! -f "$BT_WALLET_PATH/alice/coldkeypub.txt" ]; then
   bt wallet regen-coldkey -w alice --no-password \
     --seed 0xe5be9a5092b81bca64be81d212e7f2f9eba183bb7a90954f7b76361f6edb5c0a >/dev/null
 fi
+
+log "root: make the EVM ready (chain id 945, no deploy whitelist)"
+bt evm setup-localnet -w alice -y | grep -E '✓|extrinsic'
 for w in oracle owner buyer; do
   [ -f "$BT_WALLET_PATH/$w/coldkeypub.txt" ] || bt wallet create -w "$w" -H default --no-password >/dev/null
 done

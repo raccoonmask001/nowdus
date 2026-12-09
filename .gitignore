@@ -3,3 +3,6 @@ vendor/
 .wallets/
 runs/
 __pycache__/
+.tools/
+contracts/out/
+contracts/cache/
