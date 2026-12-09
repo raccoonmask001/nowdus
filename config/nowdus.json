@@ -1,0 +1,14 @@
+{
+  "note": "Local prototype only. Chains: the local Subtensor chain and anvil standing in for Base.",
+  "bittensor_rpc": "http://127.0.0.1:19944",
+  "base_rpc": "http://127.0.0.1:18545",
+  "base_chain_id": 31337,
+  "gateway": {"host": "127.0.0.1", "port": 18090, "quote_window_s": 2.0, "lock_window_s": 60},
+  "validator": {"host": "127.0.0.1", "port": 18091},
+  "escrow": {"fee_bps": 50, "deadline_s": 600},
+  "fee_policy": "hold",
+  "fillers": [
+    {"name": "filler-a", "spread_bps": 100},
+    {"name": "filler-b", "spread_bps": 300}
+  ]
+}
