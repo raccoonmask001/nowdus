@@ -201,7 +201,13 @@ class Evm:
         for calls expected to revert: subtensor's eth_estimateGas rejects any revert)."""
         chain_id = int(self.rpc_result("eth_chainId", []), 16)
         nonce = int(self.rpc_result("eth_getTransactionCount", [acct.address, "pending"]), 16)
-        gas_price = int(self.rpc_result("eth_gasPrice", []), 16)
+        if self.base_fee_only:
+            gas_price = int(self.rpc_result("eth_gasPrice", []), 16) * 2
+        else:
+            # anvil suggests the last price paid, so doubling its suggestion compounds with every
+            # transaction; pay twice the base fee plus a 1 gwei tip instead.
+            latest = self.rpc_result("eth_getBlockByNumber", ["latest", False])
+            gas_price = int(latest.get("baseFeePerGas", "0x0"), 16) * 2 + 10**9
         tx = {"from": acct.address, "data": "0x" + data.hex(), "value": hex(value_wei)}
         if to:
             tx["to"] = to
@@ -210,7 +216,7 @@ class Evm:
             if "error" in est:
                 raise RuntimeError(f"eth_estimateGas: {est['error']}")
             gas = int(int(est["result"], 16) * 1.3)
-        unsigned = {"chainId": chain_id, "nonce": nonce, "gas": gas, "gasPrice": gas_price * 2,
+        unsigned = {"chainId": chain_id, "nonce": nonce, "gas": gas, "gasPrice": gas_price,
                     "value": value_wei, "data": data}
         if to:
             unsigned["to"] = to_checksum_address(to)
