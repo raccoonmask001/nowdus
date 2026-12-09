@@ -70,11 +70,13 @@ def create(_m, b: dict):
     with mu:
         if any(o["hashlock"] == h for o in orders.values()):
             return 409, {"error": "hashlock already used: make a new secret for every order"}
-    token = b.get("token", "USDC")
-    if token not in dep["tokens"]:
-        return 400, {"error": f"token must be one of {sorted(dep['tokens'])}"}
+    chain, token = b.get("chain", "base"), b.get("token", "USDC")
+    if chain not in dep["chains"]:
+        return 400, {"error": f"chain must be one of {sorted(dep['chains'])}"}
+    if token not in dep["chains"][chain]["tokens"]:
+        return 400, {"error": f"token on {chain} must be one of {sorted(dep['chains'][chain]['tokens'])}"}
     o = {"id": secrets.token_hex(8), "kind": kind, "netuid": netuid, "created": time.time(), "status": "open",
-         "quotes": [], "award": None, "history": [], "hashlock": h, "token": token}
+         "quotes": [], "award": None, "history": [], "hashlock": h, "chain": chain, "token": token}
     if kind == "pay_in":
         want = b.get("want") or ("gamma" if H.gamma_on(netuid) else "alpha")
         if want not in ("gamma", "alpha", "tao"):
@@ -161,7 +163,7 @@ def match_candidate(o: dict) -> dict | None:
     to_seller = o["amount"] * (10_000 - FEE_BPS) // 10_000
     for co in orders.values():
         if (co["kind"] != "cash_out" or co["status"] != "resting" or co["netuid"] != o["netuid"]
-                or co["token"] != o["token"] or not co["min_amount"]):
+                or co["chain"] != o["chain"] or co["token"] != o["token"] or not co["min_amount"]):
             continue
         if o["want"] == "alpha" and co["stake_hotkey"] != o["hotkey"]:
             continue
@@ -250,11 +252,11 @@ def lock_ids(o: dict) -> tuple[bytes, bytes]:
 
 def follow(o: dict) -> bool:
     """Move the order along what the chains show. Returns whether it changed."""
-    st, a, now = o["status"], o["award"], time.time()
+    st, a, now, chain = o["status"], o["award"], time.time(), o["chain"]
     base_id, bt_id = lock_ids(o)
     first, second = ("base", "bt") if o["kind"] == "pay_in" else ("bt", "base")
     if st == "awarded":
-        exists = H.base_lock(dep, base_id)["exists"] if first == "base" else H.bt_lock(dep, bt_id)["state"] != "none"
+        exists = H.base_lock(dep, base_id, chain)["exists"] if first == "base" else H.bt_lock(dep, bt_id)["state"] != "none"
         if not exists:
             if now > a["awarded_at"] + LOCK_WINDOW_S:
                 set_status(o, "expired", reason="the customer did not lock in time")
@@ -263,8 +265,8 @@ def follow(o: dict) -> bool:
             return False
         if first == "base":
             err = H.check_base_lock(dep, base_id, a["payee"], o["token"], a["amount"], b32(o["hashlock"]),
-                                    H.COUNTER_DEADLINE_S + H.MARGIN_S, settled_ok=True)
-            deadline = H.base_lock(dep, base_id)["deadline"]
+                                    H.COUNTER_DEADLINE_S + H.MARGIN_S, settled_ok=True, chain=chain)
+            deadline = H.base_lock(dep, base_id, chain)["deadline"]
         else:
             err = H.check_bt_lock(dep, bt_id, H.want_bt(o), H.COUNTER_DEADLINE_S + H.MARGIN_S, progressed_ok=True)
             deadline = H.bt_lock(dep, bt_id)["deadline"]
@@ -279,7 +281,7 @@ def follow(o: dict) -> bool:
         if second == "bt":
             exists = H.bt_lock(dep, bt_id)["state"] != "none"
         else:
-            exists = H.base_lock(dep, base_id)["exists"]
+            exists = H.base_lock(dep, base_id, chain)["exists"]
         if not exists:
             if now > o["history"][-1]["t"] + COUNTER_WINDOW_S:
                 set_status(o, "no_counter_lock", reason="the other side did not lock in time; the customer's lock "
@@ -292,9 +294,9 @@ def follow(o: dict) -> bool:
                                   progressed_ok=True)
         else:
             err = H.check_base_lock(dep, base_id, o["payout"], o["token"], a["amount"], b32(o["hashlock"]), 120,
-                                    settled_ok=True)
-            if not err and H.base_lock(dep, base_id)["deadline"] > a["customer_deadline"] - H.MARGIN_S:
-                err = "the Base lock outlives the customer's lock"
+                                    settled_ok=True, chain=chain)
+            if not err and H.base_lock(dep, base_id, chain)["deadline"] > a["customer_deadline"] - H.MARGIN_S:
+                err = f"the {chain} lock outlives the customer's lock"
         if err:
             set_status(o, "bad_counter_lock", reason=err)
             release_match(o, "bad_counter_lock")
@@ -302,8 +304,8 @@ def follow(o: dict) -> bool:
             set_status(o, "counter_locked")
         return True
     if st in ("counter_locked", "revealed", "claimed", "delivered"):
-        bl, kl = H.base_lock(dep, base_id), H.bt_lock(dep, bt_id)
-        if kl["state"] == "refunded" or (bl["settled"] and H.claimed_secret(dep, base_id) is None):
+        bl, kl = H.base_lock(dep, base_id, chain), H.bt_lock(dep, bt_id)
+        if kl["state"] == "refunded" or (bl["settled"] and H.claimed_secret(dep, base_id, chain) is None):
             set_status(o, "refunded")
             release_match(o, "refunded")
             return True

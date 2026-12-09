@@ -30,7 +30,7 @@ import traceback
 import hashlock as H
 from common import CONFIG, RAO, USDC, b32, gateway_url, http, hx, log
 
-from nowdus import (ALPHA, BASE, BT, STAKING, TAO_USD_PRICE, WEI_PER_RAO, eth_call, evm_key, mapped_account,
+from nowdus import (ALPHA, BT, OUTSIDE, STAKING, TAO_USD_PRICE, WEI_PER_RAO, eth_call, evm_key, mapped_account,
                     sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, stake_of)
 
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
@@ -47,7 +47,7 @@ NAME, SPREAD = opt.name, opt.spread_bps
 key = evm_key(NAME)
 dep = H.deployment()
 mirror = mapped_account(key.address)  # this key's coldkey on the Bittensor chain
-send_lock = {"bt": threading.Lock(), "base": threading.Lock()}
+send_lock = {name: threading.Lock() for name in ("bt", *OUTSIDE)}
 quoted: set[str] = set()
 handled: set[str] = set()
 plans: dict[str, dict] = {}  # order id -> what it quoted
@@ -70,9 +70,10 @@ def bt_tx(to: str, sig: str, args: tuple, value_wei: int = 0, **kw) -> dict:
     return rc
 
 
-def base_tx(to: str, sig: str, args: tuple, value_wei: int = 0) -> dict:
-    with send_lock["base"]:
-        rc = BASE.tx(key, to, sig, args, value_wei=value_wei)
+def base_tx(chain: str, to: str, sig: str, args: tuple, value_wei: int = 0) -> dict:
+    """A transaction on an outside chain (Base, Arbitrum, BSC, ...), from the same key as on Bittensor."""
+    with send_lock[chain]:
+        rc = OUTSIDE[chain].tx(key, to, sig, args, value_wei=value_wei)
     if not rc["status_ok"]:
         raise RuntimeError(f"{sig.split('(')[0]} failed on Base: {rc['transactionHash']}")
     return rc
@@ -92,7 +93,7 @@ def alpha_worth(netuid: int, rao: int) -> int:
 
 def quote_pay_in(o: dict) -> dict | None:
     netuid, want = o["netuid"], o["want"]
-    rao = usdc_to_rao(H.usd6(o["token"], o["amount"]) * (10_000 - FEE_BPS) * (10_000 - SPREAD) // 10_000**2)
+    rao = usdc_to_rao(H.usd6(o["token"], o["amount"], o["chain"]) * (10_000 - FEE_BPS) * (10_000 - SPREAD) // 10_000**2)
     body = {"filler": NAME, "payee": key.address, "locker": key.address}
     if want == "tao":
         return {**body, "out": rao}
@@ -115,9 +116,9 @@ def quote(o: dict) -> None:
         body = quote_pay_in(o)
     else:
         tao = o["tao"] if o.get("asset") == "tao" else sim_sell_alpha(o["netuid"], o["alpha"])
-        out = H.from_usd6(o["token"], rao_to_usdc(tao) * (10_000 - SPREAD) // 10_000) if tao else 0
+        out = H.from_usd6(o["token"], rao_to_usdc(tao) * (10_000 - SPREAD) // 10_000, o["chain"]) if tao else 0
         body = None
-        if out and out <= H.balance(dep, o["token"], key.address):
+        if out and out <= H.balance(dep, o["token"], key.address, o["chain"]):
             body = {"filler": NAME, "amount_out": out, "payer": key.address, "deliver_to": hx(mirror)}
     if not body:
         return
@@ -138,13 +139,14 @@ def wait_order(oid: str, statuses: tuple, timeout: float) -> dict | None:
 def fill_pay_in(o: dict) -> None:
     a, h, netuid = o["award"], b32(o["hashlock"]), o["netuid"]
     base_id = H.lock_id(o["buyer"], h)
-    err = H.check_base_lock(dep, base_id, key.address, o["token"], o["amount"], h, H.COUNTER_DEADLINE_S + H.MARGIN_S)
+    err = H.check_base_lock(dep, base_id, key.address, o["token"], o["amount"], h, H.COUNTER_DEADLINE_S + H.MARGIN_S,
+                            chain=o["chain"])
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
     deadline = H.bt_now() + H.COUNTER_DEADLINE_S
     hp, kind, out = dep["hashpayin"], a["lock_kind"], a["out"]
     coldkey, hotkey = b32(o["coldkey"]), b32(o["hotkey"]) if o["hotkey"] else H.ZERO32
-    usd = H.usd6(o["token"], o["amount"])
+    usd = H.usd6(o["token"], o["amount"], o["chain"])
     if kind == "tao_to_gamma":
         rao = plans.get(o["id"], {}).get("_rao") or usdc_to_rao(usd)
         for _ in range(6):  # lock enough TAO that the promised Gamma holds with a cushion
@@ -192,7 +194,7 @@ def fill_pay_in(o: dict) -> None:
             log(NAME, f"no reveal for {o['id']}: took its lock back {rc['transactionHash']}")
             return
         time.sleep(0.5)
-    rc = base_tx(dep["escrow"], "claim(bytes32,bytes32)", (base_id, s))
+    rc = base_tx(o["chain"], H.escrow(dep, o["chain"]), "claim(bytes32,bytes32)", (base_id, s))
     log(NAME, f"claimed {o['amount']} {o['token']} (base units) for {o['id']}: {rc['transactionHash']} gas {rc['gas']}")
     time.sleep(3)
     if H.bt_lock(dep, bt_id)["state"] == "revealed":  # the buyer has not delivered yet: anyone may
@@ -210,17 +212,18 @@ def fill_cash_out(o: dict) -> None:
     err = H.check_bt_lock(dep, bt_id, H.want_bt(o), H.COUNTER_DEADLINE_S + H.MARGIN_S)
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
-    deadline = H.base_now() + H.COUNTER_DEADLINE_S
-    for to, sig, args, value in H.base_lock_calls(dep, o["token"], h, o["payout"], a["amount"], deadline):
-        rc = base_tx(to, sig, args, value)
+    chain = o["chain"]
+    deadline = H.base_now(chain) + H.COUNTER_DEADLINE_S
+    for to, sig, args, value in H.base_lock_calls(dep, o["token"], h, o["payout"], a["amount"], deadline, chain):
+        rc = base_tx(chain, to, sig, args, value)
     base_id = H.lock_id(key.address, h)
     log(NAME, f"locked {a['amount']} {o['token']} (base units) for cash_out {o['id']}: {rc['transactionHash']}")
     while True:
-        s = H.claimed_secret(dep, base_id)
+        s = H.claimed_secret(dep, base_id, chain)
         if s:
             break
-        if H.base_now() > deadline:
-            rc = base_tx(dep["escrow"], "refund(bytes32)", (base_id,))
+        if H.base_now(chain) > deadline:
+            rc = base_tx(chain, H.escrow(dep, chain), "refund(bytes32)", (base_id,))
             log(NAME, f"no claim for {o['id']}: took its coin back {rc['transactionHash']}")
             return
         time.sleep(0.5)

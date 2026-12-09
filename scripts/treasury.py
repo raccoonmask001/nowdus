@@ -1,4 +1,4 @@
-"""Applies the fee policy (config/nowdus.json "fee_policy") to the fees, in every coin.
+"""Applies the fee policy (config/nowdus.json "fee_policy") to the fees, in every coin on every chain.
 
 hold          keep the coins (default).
 buy_alpha     swap the coins for TAO and buy the nowdus subnet's alpha.
@@ -19,16 +19,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 
 import hashlock as H  # noqa: E402
 from common import CONFIG  # noqa: E402
-from nowdus import BASE  # noqa: E402
+from nowdus import OUTSIDE  # noqa: E402
 
 
 def main() -> int:
     dep = H.deployment()
     policy = CONFIG["fee_policy"]
-    # Per coin: what the treasury holds, and the fees the escrow keeps for it (anyone can send them on).
-    coins = {t: {"treasury": H.balance(dep, t, dep["treasury"]) / 10 ** H.TOKENS[t]["decimals"],
-                 "held_in_escrow": BASE.call(dep["escrow"], "fees(address)", (a,), ("uint256",))
-                 / 10 ** H.TOKENS[t]["decimals"]} for t, a in dep["tokens"].items()}
+    # Per chain and coin: what the treasury holds, and the fees that chain's escrow keeps for it
+    # (anyone can send them on).
+    coins = {chain: {t: {"treasury": H.balance(dep, t, dep["treasury"], chain) / 10 ** H.decimals(chain, t),
+                         "held_in_escrow": OUTSIDE[chain].call(c["escrow"], "fees(address)", (a,), ("uint256",))
+                         / 10 ** H.decimals(chain, t)} for t, a in c["tokens"].items()}
+             for chain, c in dep["chains"].items()}
     out = {"policy": policy, "treasury": dep["treasury"], "coins": coins}
     if policy == "hold":
         out["action"] = "hold: fees stay in the coins they were paid in"

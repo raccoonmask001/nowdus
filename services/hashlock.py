@@ -1,4 +1,6 @@
-"""Hash-lock settlement: shared reads and checks of HashEscrow (Base) and HashPayIn (Bittensor).
+"""Hash-lock settlement: shared reads and checks of HashEscrow (on each outside chain: Base,
+Arbitrum, BSC, ...) and HashPayIn (Bittensor). "Base lock" means the lock on the outside chain the
+order names (`chain`, Base by default).
 
 Used by the parties (buyers, sellers, fillers), the gateway and the scorer. Every check reads
 the chain itself; nothing here holds or moves funds except through a party's own key.
@@ -18,7 +20,8 @@ from common import CONFIG, ROOT, b32, hx
 from eth_abi import decode, encode
 from eth_utils import keccak
 
-from nowdus import BASE, BT, calldata, selector, sim_mint_gamma, sim_mint_gamma_with_stake, subnet_gamma_on
+from nowdus import BT, CHAIN_CONFIG, OUTSIDE, calldata, selector, sim_mint_gamma, sim_mint_gamma_with_stake, \
+    subnet_gamma_on
 
 DEPLOY_FILE = ROOT / "runs" / "hashlock-deploy.json"
 BASE_LOCK = ("address", "uint64", "bool", "address", "address", "uint128", "bytes32")
@@ -47,10 +50,10 @@ MARGIN_S = 180
 SAFE_S = 60
 
 
-# Coins accepted on Base: symbol -> decimals and a USD price (a fixed test price here; a price
-# feed in production). The deployment maps each symbol to its token address; the native coin
-# (ETH) is address 0.
-TOKENS = CONFIG["tokens"]
+# Coins: a USD price per symbol (fixed test prices here; a price feed in production), and per chain
+# its native coin and tokens with their decimals there. The deployment maps each chain to its
+# escrow and each coin to its address; the native coin is address 0.
+PRICES = CONFIG["prices_usd"]
 NATIVE = "0x" + "00" * 20
 
 
@@ -58,34 +61,44 @@ def deployment() -> dict:
     return json.loads(DEPLOY_FILE.read_text())
 
 
-def usd6(token: str, amount: int) -> int:
-    """USD value, in millionths of a dollar, of `amount` base units of `token`."""
-    return amount * round(TOKENS[token]["usd"] * 10**6) // 10 ** TOKENS[token]["decimals"]
+def decimals(chain: str, token: str) -> int:
+    c = CHAIN_CONFIG[chain]
+    return 18 if token == c["native"] else c["tokens"][token]
 
 
-def from_usd6(token: str, usd: int) -> int:
-    """Base units of `token` worth `usd` millionths of a dollar."""
-    return usd * 10 ** TOKENS[token]["decimals"] // round(TOKENS[token]["usd"] * 10**6)
+def usd6(token: str, amount: int, chain: str = "base") -> int:
+    """USD value, in millionths of a dollar, of `amount` base units of `token` on `chain`."""
+    return amount * round(PRICES[token] * 10**6) // 10 ** decimals(chain, token)
 
 
-def symbol_of(dep: dict, address: str) -> str | None:
-    return next((t for t, a in dep["tokens"].items() if a.lower() == address.lower()), None)
+def from_usd6(token: str, usd: int, chain: str = "base") -> int:
+    """Base units of `token` on `chain` worth `usd` millionths of a dollar."""
+    return usd * 10 ** decimals(chain, token) // round(PRICES[token] * 10**6)
 
 
-def balance(dep: dict, token: str, owner: str) -> int:
-    addr = dep["tokens"][token]
+def escrow(dep: dict, chain: str = "base") -> str:
+    return dep["chains"][chain]["escrow"]
+
+
+def symbol_of(dep: dict, address: str, chain: str = "base") -> str | None:
+    return next((t for t, a in dep["chains"][chain]["tokens"].items() if a.lower() == address.lower()), None)
+
+
+def balance(dep: dict, token: str, owner: str, chain: str = "base") -> int:
+    addr = dep["chains"][chain]["tokens"][token]
     if addr == NATIVE:
-        return int(BASE.rpc_result("eth_getBalance", [owner, "latest"]), 16)
-    return BASE.call(addr, "balanceOf(address)", (owner,), ("uint256",))
+        return int(OUTSIDE[chain].rpc_result("eth_getBalance", [owner, "latest"]), 16)
+    return OUTSIDE[chain].call(addr, "balanceOf(address)", (owner,), ("uint256",))
 
 
-def base_lock_calls(dep: dict, token: str, hashlock: bytes, payee: str, amount: int, deadline: int) -> list:
-    """The Base calls that lock `amount` of `token` for `payee`: (to, signature, args, value in wei)."""
-    addr = dep["tokens"][token]
-    lock = (dep["escrow"], "lock(address,bytes32,address,uint128,uint64)", (addr, b32(hashlock), payee, amount, deadline))
+def base_lock_calls(dep: dict, token: str, hashlock: bytes, payee: str, amount: int, deadline: int,
+                    chain: str = "base") -> list:
+    """The calls on `chain` that lock `amount` of `token` for `payee`: (to, signature, args, value in wei)."""
+    addr, esc = dep["chains"][chain]["tokens"][token], escrow(dep, chain)
+    lock = (esc, "lock(address,bytes32,address,uint128,uint64)", (addr, b32(hashlock), payee, amount, deadline))
     if addr == NATIVE:
         return [(*lock, amount)]
-    return [(addr, "approve(address,uint256)", (dep["escrow"], amount), 0), (*lock, 0)]
+    return [(addr, "approve(address,uint256)", (esc, amount), 0), (*lock, 0)]
 
 
 def new_secret() -> tuple[bytes, bytes]:
@@ -101,19 +114,19 @@ def lock_id(locker: str, hashlock: bytes) -> bytes:
     return keccak(encode(["address", "bytes32"], [locker, b32(hashlock)]))
 
 
-def base_now() -> int:
-    return int(BASE.rpc_result("eth_getBlockByNumber", ["latest", False])["timestamp"], 16)
+def base_now(chain: str = "base") -> int:
+    return int(OUTSIDE[chain].rpc_result("eth_getBlockByNumber", ["latest", False])["timestamp"], 16)
 
 
 def bt_now() -> int:
     return int(BT.rpc_result("eth_getBlockByNumber", ["latest", False])["timestamp"], 16)
 
 
-def base_lock(dep: dict, lid: bytes) -> dict:
-    payer, deadline, settled, payee, token, amount, h = BASE.call(dep["escrow"], "locks(bytes32)", (b32(lid),),
-                                                                  BASE_LOCK)
+def base_lock(dep: dict, lid: bytes, chain: str = "base") -> dict:
+    payer, deadline, settled, payee, token, amount, h = OUTSIDE[chain].call(escrow(dep, chain), "locks(bytes32)",
+                                                                            (b32(lid),), BASE_LOCK)
     return {"exists": int(payer, 16) != 0, "payer": payer.lower(), "deadline": deadline, "settled": settled,
-            "payee": payee.lower(), "token": symbol_of(dep, token), "amount": amount, "hashlock": h}
+            "payee": payee.lower(), "token": symbol_of(dep, token, chain), "amount": amount, "hashlock": h}
 
 
 def bt_lock(dep: dict, lid: bytes) -> dict:
@@ -152,9 +165,9 @@ def revealed_secret(dep: dict, lid: bytes, from_block: int = 0) -> bytes | None:
     return bytes.fromhex(logs[-1]["data"][2:66]) if logs else None
 
 
-def claimed_secret(dep: dict, lid: bytes) -> bytes | None:
-    """The secret a Base claim published (None if not claimed)."""
-    logs = _logs(BASE, dep["escrow"], [CLAIMED, hx(b32(lid))])
+def claimed_secret(dep: dict, lid: bytes, chain: str = "base") -> bytes | None:
+    """The secret a claim on `chain` published (None if not claimed)."""
+    logs = _logs(OUTSIDE[chain], escrow(dep, chain), [CLAIMED, hx(b32(lid))])
     if not logs:
         return None
     return decode(["uint128", "uint128", "bytes32"], bytes.fromhex(logs[-1]["data"][2:]))[2]
@@ -163,13 +176,13 @@ def claimed_secret(dep: dict, lid: bytes) -> bytes | None:
 # ---------- checks a party makes before acting ----------
 
 def check_base_lock(dep: dict, lid: bytes, payee: str, token: str, amount: int, hashlock: bytes, min_left_s: int,
-                    settled_ok: bool = False) -> str | None:
+                    settled_ok: bool = False, chain: str = "base") -> str | None:
     """None if the Base lock pays `payee` exactly `amount` of `token` under `hashlock` and is open for at
     least `min_left_s` more seconds; otherwise what is wrong. An observer (the gateway) passes
     settled_ok: a lock already claimed or refunded is then checked for its terms only."""
-    lk = base_lock(dep, lid)
+    lk = base_lock(dep, lid, chain)
     if not lk["exists"]:
-        return "no such lock on Base"
+        return f"no such lock on {chain}"
     if lk["settled"] and not settled_ok:
         return "the Base lock is already settled"
     if lk["payee"] != payee.lower():
@@ -178,7 +191,7 @@ def check_base_lock(dep: dict, lid: bytes, payee: str, token: str, amount: int, 
         return f"the Base lock holds {lk['amount']} {lk['token']}, not {amount} {token}"
     if lk["hashlock"] != b32(hashlock):
         return "the Base lock uses another hash"
-    if not lk["settled"] and lk["deadline"] < base_now() + min_left_s:
+    if not lk["settled"] and lk["deadline"] < base_now(chain) + min_left_s:
         return "the Base lock's deadline is too close"
     return None
 

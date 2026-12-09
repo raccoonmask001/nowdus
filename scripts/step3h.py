@@ -43,7 +43,7 @@ import hashlock as H  # noqa: E402
 import harness as T  # noqa: E402
 
 from common import CONFIG, USDC, hx  # noqa: E402
-from nowdus import (ALPHA, BASE, BT, RAO, ROOT, STAKING, WEI_PER_RAO, CheckFailed, artifact,  # noqa: E402
+from nowdus import (ALPHA, BASE, BT, CHAIN_CONFIG, OUTSIDE, RAO, ROOT, STAKING, WEI_PER_RAO, CheckFailed, artifact,  # noqa: E402
                     ensure_hotkey, ensure_plain_subnet, ensure_seller, ensure_stake_evm, eth_call, evm_key,
                     feed_price, gamma_deposit, gamma_str, logs_of, mapped_account, no_emission_in, no_trade_in,
                     pool_deltas, price_age, pub, say, section, sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha,
@@ -55,8 +55,8 @@ RUN = ROOT / "runs" / f"step3h-{STAMP}"
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
 FALLBACK_DELAY_S = 30  # test value; in production something like a day
 SPREAD_BPS = 100  # filler-a's spread
-# Mock coins on the Base stand-in: symbol -> transfers return a bool (USDT's return nothing).
-MOCK_TOKENS = {"USDC": True, "USDT": False, "DAI": True}
+# Mock coins on the outside-chain stand-ins (config "chains"): USDT's transfers return nothing.
+NO_BOOL = {"USDT"}
 
 results = T.results
 results.update(step="3h", flows={}, txs={})
@@ -117,11 +117,12 @@ def hp_alpha(netuid: int, hotkey: bytes) -> int:
     return stake_of(hotkey, mapped_account(dep["hashpayin"]), netuid)
 
 
-def coin_of(token: str, addr: str) -> int:
+def coin_of(token: str, addr: str, chain: str = "base") -> int:
     """`token` held by an address. The escrow keeps the fees for the treasury until anyone sends
     them on, so the treasury's count includes them and the escrow's leaves them out."""
-    held = BASE.call(dep["escrow"], "fees(address)", (dep["tokens"][token],), ("uint256",))
-    return H.balance(dep, token, addr) + {dep["treasury"]: held, dep["escrow"]: -held}.get(addr, 0)
+    escrow = H.escrow(dep, chain)
+    held = OUTSIDE[chain].call(escrow, "fees(address)", (dep["chains"][chain]["tokens"][token],), ("uint256",))
+    return H.balance(dep, token, addr, chain) + {dep["treasury"]: held, escrow: -held}.get(addr, 0)
 
 
 def usdc_of(addr: str) -> int:
@@ -141,31 +142,36 @@ def tao_free(ss58: str) -> int:
 # ---------- setup ----------
 
 def setup() -> dict:
-    section("Base stand-in: anvil, mock USDC, HashEscrow (no attester)")
-    if T.port_open():
-        raise SystemExit("something already listens on the Base RPC port; stop it first")
-    T.start("anvil", T.ANVIL, "--port", T.BASE_RPC.rsplit(":", 1)[1], "--chain-id", str(CONFIG["base_chain_id"]),
-             "--dump-state", str(RUN / "anvil-state.json"))
-    T.wait_for("anvil", lambda: int(BASE.rpc_result("eth_chainId", []), 16) == CONFIG["base_chain_id"])
+    section("Outside chains (Base, Arbitrum, BSC, ...): an anvil each, mock coins, the same HashEscrow on each")
     k = {n: evm_key(n) for n in ("base_deployer", "buyer3", "filler-a", "treasury", "payer", "outsider")}
     seller, seller_hk, seller_evm = ensure_seller(NETUID)
     k["seller_evm"] = seller_evm
-    for acct in k.values():
-        BASE.rpc_result("anvil_setBalance", [acct.address, hex(100 * 10**18)])
-    tokens = {"ETH": H.NATIVE}
-    for sym, returns_bool in MOCK_TOKENS.items():
-        rc = BASE.deploy(k["base_deployer"], "MockToken", ["string", "uint8", "bool", "uint16"],
-                         [sym, H.TOKENS[sym]["decimals"], returns_bool, 0])
-        note("setup", f"deploy mock {sym}", "base", rc)
-        tokens[sym] = rc["contractAddress"]
-        for n, amount in (("buyer3", 10_000), ("filler-a", 5_000), ("outsider", 1_000)):
-            BASE.tx(k["base_deployer"], tokens[sym], "mint(address,uint256)",
-                    (k[n].address, amount * 10 ** H.TOKENS[sym]["decimals"]))
-    usdc = tokens["USDC"]
-    rc = BASE.deploy(k["base_deployer"], "HashEscrow", ["address", "uint16"], [k["treasury"].address, FEE_BPS])
-    note("setup", "deploy HashEscrow", "base", rc)
-    escrow = rc["contractAddress"]
-    say(f"  coins {tokens}, HashEscrow {escrow} (fee {FEE_BPS} bps)")
+    chains = {}
+    for name, c in CHAIN_CONFIG.items():
+        if T.port_open(name):
+            raise SystemExit(f"something already listens on the {name} RPC port; stop it first")
+        T.start(f"anvil-{name}", T.ANVIL, "--port", c["rpc"].rsplit(":", 1)[1], "--chain-id", str(c["chain_id"]),
+                "--dump-state", str(RUN / f"anvil-{name}-state.json"))
+    for name, c in CHAIN_CONFIG.items():
+        ev = OUTSIDE[name]
+        T.wait_for(f"anvil-{name}", lambda ev=ev, c=c: int(ev.rpc_result("eth_chainId", []), 16) == c["chain_id"])
+        for acct in k.values():
+            ev.rpc_result("anvil_setBalance", [acct.address, hex(100 * 10**18)])
+        tokens = {c["native"]: H.NATIVE}
+        for sym, decimals in c["tokens"].items():
+            rc = ev.deploy(k["base_deployer"], "MockToken", ["string", "uint8", "bool", "uint16"],
+                           [sym, decimals, sym not in NO_BOOL, 0])
+            note("setup", f"deploy mock {sym} on {name}", name, rc)
+            tokens[sym] = rc["contractAddress"]
+            for n, amount in (("buyer3", 10_000), ("filler-a", 5_000), ("outsider", 1_000)):
+                ev.tx(k["base_deployer"], tokens[sym], "mint(address,uint256)", (k[n].address, amount * 10**decimals))
+        rc = ev.deploy(k["base_deployer"], "HashEscrow", ["address", "uint16"], [k["treasury"].address, FEE_BPS])
+        note("setup", f"deploy HashEscrow on {name}", name, rc)
+        chains[name] = {"chain_id": c["chain_id"], "escrow": rc["contractAddress"], "tokens": tokens}
+        say(f"  {name} (chain id {c['chain_id']}): coins {sorted(tokens)}, HashEscrow {rc['contractAddress']} "
+            f"(fee {FEE_BPS} bps)")
+    dep["chains"] = chains
+    usdc, tokens, escrow = chains["base"]["tokens"]["USDC"], chains["base"]["tokens"], chains["base"]["escrow"]
 
     section("Bittensor chain: HashPayIn (one for every subnet), filler funds, a second subnet without Gamma")
     feed_price()
@@ -185,7 +191,7 @@ def setup() -> dict:
     hp = rc["contractAddress"]
     say(f"  HashPayIn {hp} (fallback after {FALLBACK_DELAY_S} s, test value)")
     dep.update(usdc=usdc, tokens=tokens, escrow=escrow, hashpayin=hp, treasury=k["treasury"].address, netuid=NETUID,
-               plain_netuid=plain, base_chain_id=CONFIG["base_chain_id"], pool_hotkey=hx(pool), fee_bps=FEE_BPS,
+               plain_netuid=plain, chains=chains, pool_hotkey=hx(pool), fee_bps=FEE_BPS,
                fallback_delay_s=FALLBACK_DELAY_S)
     H.DEPLOY_FILE.write_text(json.dumps(dep, indent=1, default=hx))
     results["plain_netuid"] = plain
@@ -220,6 +226,9 @@ def scenario_no_access() -> None:
         bad = opcodes(code) & {0xF4, 0xF2, 0xFF}  # DELEGATECALL, CALLCODE, SELFDESTRUCT
         chk(not bad, f"{name} deployed code has no DELEGATECALL, CALLCODE or SELFDESTRUCT (it cannot be swapped "
             "or removed)")
+    codes = {c: OUTSIDE[c].rpc_result("eth_getCode", [H.escrow(dep, c), "latest"]) for c in dep["chains"]}
+    chk(len(set(codes.values())) == 1, f"every outside chain ({', '.join(codes)}) runs byte-for-byte the same "
+        "HashEscrow: one audit covers them all")
     results["flows"]["E_no_access"] = {"functions": {n: sorted(v) for n, v in want.items()}}
 
 

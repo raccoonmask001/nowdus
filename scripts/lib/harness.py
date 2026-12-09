@@ -20,6 +20,8 @@ from nowdus import (  # noqa: E402,F401
     ALPHA,
     BASE,
     BASE_RPC,
+    CHAIN_CONFIG,
+    OUTSIDE,
     RAO,
     ROOT,
     TAO_USD_PRICE,
@@ -82,9 +84,9 @@ def wait_for(what: str, fn, timeout: float = 30):
     raise CheckFailed(f"timed out waiting for {what}")
 
 
-def port_open() -> bool:
+def port_open(chain: str = "base") -> bool:
     try:
-        BASE.rpc("eth_chainId", [])
+        OUTSIDE[chain].rpc("eth_chainId", [])
         return True
     except Exception:
         return False

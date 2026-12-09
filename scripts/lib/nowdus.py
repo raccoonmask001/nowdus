@@ -239,8 +239,11 @@ class Evm:
 
 
 BT = Evm(RPC, base_fee_only=True)  # the Bittensor chain's EVM
-BASE_RPC = "http://127.0.0.1:18545"
-BASE = Evm(BASE_RPC)  # anvil, standing in for Base
+# The outside EVM chains (Base, Arbitrum, BSC, ...): anvil instances here, from the config.
+CHAIN_CONFIG = json.loads(Path(os.environ.get("NOWDUS_CONFIG") or ROOT / "config" / "nowdus.json").read_text())["chains"]
+OUTSIDE = {name: Evm(c["rpc"]) for name, c in CHAIN_CONFIG.items()}
+BASE_RPC = CHAIN_CONFIG["base"]["rpc"]
+BASE = OUTSIDE["base"]
 
 # Bittensor-chain shortcuts used by the step scripts.
 rpc, rpc_result, block_number, balance_wei = BT.rpc, BT.rpc_result, BT.block_number, BT.balance_wei
