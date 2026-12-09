@@ -11,7 +11,7 @@ import {
     IADDRESS_MAPPING_ADDRESS
 } from "./interfaces/ISubtensor.sol";
 
-/// Shared by PayIn and Match: a contract that mints Gamma into its own deposit at a
+/// Base of HashPayIn: a contract that mints Gamma into its own deposit at a
 /// pool hotkey it owns on-chain, then sends exactly what each mint added to a user.
 abstract contract GammaPool {
     IGamma internal constant GAMMA = IGamma(IGAMMA_ADDRESS);

@@ -17,13 +17,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 
-from common import CONFIG, USDC, deployment  # noqa: E402
-
+import hashlock as H  # noqa: E402
+from common import CONFIG, USDC  # noqa: E402
 from nowdus import BASE  # noqa: E402
 
 
 def main() -> int:
-    dep = deployment()
+    dep = H.deployment()
     policy = CONFIG["fee_policy"]
     balance = BASE.call(dep["usdc"], "balanceOf(address)", (dep["treasury"],), ("uint256",))
     out = {"policy": policy, "treasury": dep["treasury"], "usdc": balance / USDC}

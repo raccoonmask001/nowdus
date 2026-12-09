@@ -51,13 +51,50 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 import hashlock as H  # noqa: E402
 from common import CONFIG, USDC, b32, hx  # noqa: E402
 from eth_abi import decode  # noqa: E402
-from score import rao_to_usdc, services, spent_of_fill, tao_usd, usdc_to_rao  # noqa: E402
 
-from nowdus import ALPHA, BASE, BT, GAMMA, RAO, eth_call, evm_key, mapped_account  # noqa: E402
+from bittensor.evm.addresses import ss58_to_pubkey  # noqa: E402
+from nowdus import ALPHA, BASE, BT, GAMMA, RAO, WS, eth_call, evm_key, mapped_account  # noqa: E402
 
 SCORING = {"speed_bonus": 0.5, "speed_window_s": 120, "unspent_credit": 0.25, "unanchored_credit": 0.0,
            "cash_out_credit": "none", **CONFIG.get("scoring", {})}
 GAMMA_KINDS = ("tao_to_gamma", "alpha_to_gamma")
+
+
+@functools.cache
+def native():
+    import bittensor as bt
+    return bt.Subtensor(WS)
+
+
+def tao_usd(block: int) -> int:
+    """The chain's accepted TAO/USD price at a block, in USD x 1e9 per TAO."""
+    return int(native().query(("SubtensorModule", "TaoUsdPrice"), None, block=block)["accepted"])
+
+
+def usdc_to_rao(usdc: int, price: int) -> int:
+    return usdc * RAO * RAO // (USDC * price)
+
+
+def rao_to_usdc(rao: int, price: int) -> int:
+    return rao * price * USDC // (RAO * RAO)
+
+
+def services(netuid: int) -> list[bytes]:
+    return [b32(ss58_to_pubkey(str(k))) for k, _ in native().query_map(("SubtensorModule", "Services"), [netuid])]
+
+
+def spent_total(netuid: int, hotkey: bytes, block: int | None, svcs: list[bytes]) -> int:
+    return sum(eth_call(GAMMA, "getGammaSpent(uint16,bytes32,bytes32)", (netuid, s, hotkey), ("uint64",), block=block)
+               for s in svcs)
+
+
+def spent_of_fill(netuid: int, hotkey: bytes, block: int, gamma: int, svcs: list[bytes]) -> int:
+    """Gamma of this delivery spent since, oldest Gamma in the deposit first: what the deposit
+    spent after the block before the delivery, minus what it held then, up to the delivery."""
+    held = eth_call(GAMMA, "getGammaDeposit(uint16,bytes32)", (netuid, hotkey),
+                    ("bool", "bytes32", "uint64", "bool", "uint64", "uint64"), block=block - 1)[2]
+    since = spent_total(netuid, hotkey, None, svcs) - spent_total(netuid, hotkey, block - 1, svcs)
+    return max(0, min(gamma, since - held))
 
 
 def _logs(chain, address: str, topics: list, to_block: int | None) -> list:

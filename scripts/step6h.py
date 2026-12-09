@@ -1,6 +1,6 @@
 """Step 6h: validator scoring on hash locks (score_hl.py), and the wash-trading attack again.
 
-Step 4 found that a filler trading with itself through a cash-out earned more score than the
+Step 4 (REPORT.md) found that a filler trading with itself through a cash-out earned more score than the
 fee it paid. In score_hl.py a cash-out scores nothing by itself (its worth to a filler is alpha
 to fill Gamma pay-ins with), and alpha or TAO pay-ins (liquid tokens, nothing spent) score
 nothing by default. Only Gamma pay-ins score, more as their Gamma is spent at a service.
@@ -22,7 +22,7 @@ nothing by default. Only Gamma pay-ins score, more as their Gamma is spent at a 
           with cash-outs credited when their alpha becomes spent Gamma ("anchored"), to show why
           that is not the default: W2 makes W1 pay.
 
-Run after step0.sh and step 2 (or step 3). Usage: step6h.py [netuid]
+Run after step0.sh. Usage: step6h.py [netuid]
 """
 
 from __future__ import annotations
@@ -44,29 +44,29 @@ import bittensor as bt  # noqa: E402
 import hl_client as C  # noqa: E402
 from bittensor.evm.addresses import pubkey_to_ss58  # noqa: E402
 import score_hl  # noqa: E402
-import step3 as S3  # noqa: E402
+import harness as T  # noqa: E402
 import step3h as S3H  # noqa: E402
 from common import USDC, gateway_url, http, hx  # noqa: E402
 from nowdus import (ALPHA, BASE, BT, RAO, ROOT, TAO_USD_PRICE, WEI_PER_RAO, CheckFailed, btcli,  # noqa: E402
                     ensure_hotkey, ensure_stake_evm, ensure_wallet, eth_call, evm_key, feed_price, gamma_deposit,
                     mapped_account, pub, say, section, ss58_of, WS)
 
-NETUID = S3.NETUID
+NETUID = T.NETUID
 STAMP = time.strftime("%Y%m%d-%H%M%S")
 RUN = ROOT / "runs" / f"step6h-{STAMP}"
-PY = S3.PY
+PY = T.PY
 BASE_GAS_USD = 0.01e-9 * 3_000  # per unit of gas, assumed (anvil has no real gas price)
 HONEST_SPREAD_BPS = -200
 ATTACK_SPREAD_BPS = -300
 DONE = {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "bad_lock", "expired", "unfilled"}
 
-results = S3.results
+results = T.results
 results.update(step="6h", flows={}, txs={}, phases={}, attack={}, honest={})
-dep = S3.dep
+dep = T.dep
 
 
 def chk(ok: bool, what: str) -> None:
-    S3.chk(ok, what)
+    T.chk(ok, what)
 
 
 def usd_tao(rao: int) -> float:
@@ -108,7 +108,7 @@ class Wallets:
         self.per_share = {(n, hk): alpha_per_share(hk, n) for n, hk in alpha_at}
 
     def value(self) -> dict:
-        usdc = sum(S3.usdc_of(a.address) for a in self.evm)
+        usdc = sum(T.usdc_of(a.address) for a in self.evm)
         tao = sum(BT.balance_wei(a.address) for a in self.evm) // WEI_PER_RAO
         alpha = {f"{n}:{hx(hk)[:10]}": round(sum(shares_of(hk, mapped_account(a.address), n) for a in self.evm)
                                              * self.per_share[(n, hk)]) for n, hk in self.alpha_at}
@@ -118,7 +118,7 @@ class Wallets:
 
 
 def wait_done(oid: str) -> dict:
-    return S3.wait_order(oid, DONE, 180)
+    return T.wait_order(oid, DONE, 180)
 
 
 def score_now(name: str, fillers: dict) -> dict:
@@ -144,9 +144,9 @@ def spend(wallet: str, hk_name: str, amount: int) -> None:
 
 
 def start_filler(name: str, spread: int) -> None:
-    S3.start(name, PY, "services/hl_filler.py", "--name", name, "--spread-bps", str(spread))
+    T.start(name, PY, "services/hl_filler.py", "--name", name, "--spread-bps", str(spread))
     time.sleep(2)
-    chk(S3.procs[name].poll() is None, f"{name} running (spread {spread} bps)")
+    chk(T.procs[name].poll() is None, f"{name} running (spread {spread} bps)")
 
 
 # ---------- setup ----------
@@ -159,17 +159,17 @@ def setup() -> dict:
         k[n] = evm_key(n)
         BASE.rpc_result("anvil_setBalance", [k[n].address, hex(100 * 10**18)])
         BASE.tx(k["base_deployer"], dep["usdc"], "mint(address,uint256)", (k[n].address, 5_000 * USDC))
-        S3.fund_bt(k[n], 30)
+        T.fund_bt(k[n], 30)
     # the attacker's second wallet holds alpha on both subnets (staked from its EVM key)
-    w2_alpha = ensure_stake_evm(k["filler-w2"], k["seller_hk"], NETUID, 3 * S3.alpha_for_usd(75), 3 * RAO)
+    w2_alpha = ensure_stake_evm(k["filler-w2"], k["seller_hk"], NETUID, 3 * T.alpha_for_usd(75), 3 * RAO)
     ensure_stake_evm(k["filler-w2"], k["plain_hk"], k["plain"], 1, RAO)
     wash = ensure_wallet("wash", 1)  # a little TAO for the fee of its Gamma spend
     hk = f"w{secrets.token_hex(3)}"
     k.update(wash_cold=pub(wash), wash_hk=pub(ensure_hotkey("wash", hk)), wash_hk_name=hk)
     say(f"  filler-w {k['filler-w'].address}; filler-w2 {k['filler-w2'].address} "
         f"({w2_alpha / RAO:.6f} alpha on subnet {NETUID}); Gamma deposit wash/{hk}")
-    S3.start("hl-gateway", PY, "services/hl_gateway.py")
-    S3.wait_for("gateway", lambda: http("GET", gateway_url("/orders"))[0] == 200)
+    T.start("hl-gateway", PY, "services/hl_gateway.py")
+    T.wait_for("gateway", lambda: http("GET", gateway_url("/orders"))[0] == 200)
     start_filler("filler-a", 100)
     start_filler("filler-b", HONEST_SPREAD_BPS)
     return k
@@ -187,9 +187,9 @@ def honest(k: dict, buyer_cold: bytes, buyer_hk: bytes, buyer_hk_name: str, fill
     recs = {}
     recs["H1"] = C.buy(k["buyer3"], NETUID, 100 * USDC, buyer_cold, buyer_hk)
     o1 = wait_done(recs["H1"]["order"])
-    recs["H2"] = C.sell(k["seller_evm"], NETUID, S3.alpha_for_usd(75), k["seller_hk"], k["seller_evm"])
+    recs["H2"] = C.sell(k["seller_evm"], NETUID, T.alpha_for_usd(75), k["seller_hk"], k["seller_evm"])
     o2 = wait_done(recs["H2"]["order"])
-    S3.wait_for("filler-b to record the alpha", lambda: f"took the alpha for {recs['H2']['order']}" in
+    T.wait_for("filler-b to record the alpha", lambda: f"took the alpha for {recs['H2']['order']}" in
                 (RUN / "filler-b.log").read_text())
     recs["H3"] = C.buy(k["buyer3"], NETUID, 50 * USDC, buyer_cold, buyer_hk)
     o3 = wait_done(recs["H3"]["order"])
@@ -246,8 +246,8 @@ def filler_base_gas(addr: str, from_block: int) -> int:
 def attack(k: dict, rho: float, fillers: dict, buyer_cold: bytes, buyer_hk: bytes, buyer_hk_name: str) -> dict:
     section(f"attack: filler-w quotes {-ATTACK_SPREAD_BPS / 100:.0f}% better than the pool; its second wallet trades "
             "with it")
-    S3.stop("filler-a")
-    S3.stop("filler-b")
+    T.stop("filler-a")
+    T.stop("filler-b")
     start_filler("filler-w", ATTACK_SPREAD_BPS)
     w, w2 = k["filler-w"], k["filler-w2"]
     plain, plain_hk = k["plain"], k["plain_hk"]
@@ -273,9 +273,9 @@ def attack(k: dict, rho: float, fillers: dict, buyer_cold: bytes, buyer_hk: byte
         return o
 
     section("W1 wash cash-out: filler-w buys its second wallet's alpha at 3% over the pool")
-    rec = C.sell(w2, NETUID, S3.alpha_for_usd(75), k["seller_hk"], w2)
+    rec = C.sell(w2, NETUID, T.alpha_for_usd(75), k["seller_hk"], w2)
     settle(rec, "W1")
-    S3.wait_for("filler-w to record the alpha", lambda: f"took the alpha for {rec['order']}" in
+    T.wait_for("filler-w to record the alpha", lambda: f"took the alpha for {rec['order']}" in
                 (RUN / "filler-w.log").read_text())
     wash["W1"] = {"hash": rec["secret_hash"], "cost_usd": step_cost("W1")}
 
@@ -322,7 +322,7 @@ def attack(k: dict, rho: float, fillers: dict, buyer_cold: bytes, buyer_hk: byte
 
 def main() -> int:
     RUN.mkdir(parents=True, exist_ok=True)
-    S3.RUN = RUN
+    T.RUN = RUN
     stop_feed = threading.Event()
 
     def feeder():
@@ -348,8 +348,8 @@ def main() -> int:
         section(f"STEP 6h FAIL: {e}")
     finally:
         stop_feed.set()
-        for n in list(S3.procs):
-            S3.stop(n)
+        for n in list(T.procs):
+            T.stop(n)
         results["deployment"] = dep
         (RUN / "step6h.json").write_text(json.dumps(results, indent=1, default=hx))
         src = ROOT / "runs" / "hl-gateway-orders.json"

@@ -1,4 +1,4 @@
-"""Step 3h: the step 3 trades settled with hash locks, with no attester and no validator key.
+"""Step 3h: the trades settled with hash locks, with no attester and no validator key.
 
 Each trade is locked on both chains under one hash, keccak256(secret). The customer (buyer or
 seller) makes the secret and locks first with the longer deadline. The other side locks second,
@@ -20,9 +20,9 @@ or anyone's, can send locked money anywhere else.
                USDC for alpha, another for TAO; a Gamma lock there (as if the subnet turned
                Gamma off) falls back to plain TAO.
 
-The auction and matching (gateway, filler bots) are as in step 3 and hold no funds; this step
+The auction and matching (gateway, filler bots, step 5h) hold no funds; this step
 tests only the settlement, so this script plays every party, each with its own key only.
-Run after step0.sh and step 2 (or step 3); makes the second subnet if needed. Usage: step3h.py [netuid]
+Run after step0.sh; makes the second subnet if needed. Usage: step3h.py [netuid]
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 
 import bittensor as bt  # noqa: E402
 import hashlock as H  # noqa: E402
-import step3 as S3  # noqa: E402
+import harness as T  # noqa: E402
 
 from common import CONFIG, USDC, hx  # noqa: E402
 from nowdus import (ALPHA, BASE, BT, RAO, ROOT, STAKING, WEI_PER_RAO, CheckFailed, artifact,  # noqa: E402
@@ -49,28 +49,28 @@ from nowdus import (ALPHA, BASE, BT, RAO, ROOT, STAKING, WEI_PER_RAO, CheckFaile
                     pool_deltas, price_age, pub, say, section, sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha,
                     ss58_of, stake_of, wait_for_emission, WS)
 
-NETUID = S3.NETUID
+NETUID = T.NETUID
 STAMP = time.strftime("%Y%m%d-%H%M%S")
 RUN = ROOT / "runs" / f"step3h-{STAMP}"
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
 FALLBACK_DELAY_S = 30  # test value; in production something like a day
-SPREAD_BPS = 100  # filler-a's spread, as in step 3
+SPREAD_BPS = 100  # filler-a's spread
 LOCK_TAO_FOR_GAMMA = "lockTaoForGamma(bytes32,uint16,bytes32,bytes32,uint64,uint64)"
 LOCK_TAO = "lockTao(bytes32,bytes32,uint64)"
 LOCK_ALPHA_FOR_GAMMA = "lockAlphaForGamma(bytes32,uint16,bytes32,bytes32,bytes32,uint64,uint64,uint64)"
 LOCK_ALPHA = "lockAlpha(bytes32,uint16,bytes32,bytes32,uint64,uint64)"
 
-results = S3.results
+results = T.results
 results.update(step="3h", flows={}, txs={})
-dep = S3.dep
+dep = T.dep
 
 
 def chk(ok: bool, what: str) -> None:
-    S3.chk(ok, what)
+    T.chk(ok, what)
 
 
 def note(flow: str, name: str, chain: str, rc: dict) -> dict:
-    S3.note_tx(flow, name, chain, rc)
+    T.note_tx(flow, name, chain, rc)
     return rc
 
 
@@ -122,7 +122,7 @@ def hp_alpha(netuid: int, hotkey: bytes) -> int:
 
 
 def usdc_of(addr: str) -> int:
-    return S3.usdc_of(addr)
+    return T.usdc_of(addr)
 
 
 _native = None
@@ -139,11 +139,11 @@ def tao_free(ss58: str) -> int:
 
 def setup() -> dict:
     section("Base stand-in: anvil, mock USDC, HashEscrow (no attester)")
-    if S3._port_open():
+    if T.port_open():
         raise SystemExit("something already listens on the Base RPC port; stop it first")
-    S3.start("anvil", S3.ANVIL, "--port", S3.BASE_RPC.rsplit(":", 1)[1], "--chain-id", str(CONFIG["base_chain_id"]),
+    T.start("anvil", T.ANVIL, "--port", T.BASE_RPC.rsplit(":", 1)[1], "--chain-id", str(CONFIG["base_chain_id"]),
              "--dump-state", str(RUN / "anvil-state.json"))
-    S3.wait_for("anvil", lambda: int(BASE.rpc_result("eth_chainId", []), 16) == CONFIG["base_chain_id"])
+    T.wait_for("anvil", lambda: int(BASE.rpc_result("eth_chainId", []), 16) == CONFIG["base_chain_id"])
     k = {n: evm_key(n) for n in ("base_deployer", "buyer3", "filler-a", "treasury", "payer", "outsider")}
     seller, seller_hk, seller_evm = ensure_seller(NETUID)
     k["seller_evm"] = seller_evm
@@ -167,7 +167,7 @@ def setup() -> dict:
     # The buyer pays in USDC on Base but sends its reveal on Bittensor, so it needs a little TAO
     # for gas there (about 0.001 TAO per trade).
     for n, tao in (("payer", 20), ("filler-a", 40), ("seller_evm", 5), ("buyer3", 1)):
-        S3.fund_bt(k[n], tao)
+        T.fund_bt(k[n], tao)
     # filler-a holds alpha on the second subnet to sell to buyers there (staked from its EVM key).
     one_tao = eth_call(ALPHA, "simSwapTaoForAlpha(uint16,uint64)", (plain, RAO), ("uint256",))
     held = ensure_stake_evm(k["filler-a"], plain_hk, plain, one_tao // 2, 2 * RAO)
@@ -226,13 +226,13 @@ def scenario_pay_in(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> dict:
     x = 100 * USDC
     buyer, filler, out = k["buyer3"], k["filler-a"], k["outsider"]
     s, h = H.new_secret()
-    rao = S3.usdc_to_rao(x * (10_000 - FEE_BPS) * (10_000 - SPREAD_BPS) // 10_000**2)
+    rao = T.usdc_to_rao(x * (10_000 - FEE_BPS) * (10_000 - SPREAD_BPS) // 10_000**2)
     quote = sim_mint_gamma(NETUID, rao)[2]
-    ref = sim_mint_gamma(NETUID, S3.usdc_to_rao(x))[2]
+    ref = sim_mint_gamma(NETUID, T.usdc_to_rao(x))[2]
     say(f"  filler-a quotes {gamma_str(quote)} Gamma (the pool: {gamma_str(ref)} for 100 USD of TAO)")
     bal = {"buyer": usdc_of(buyer.address), "filler": usdc_of(filler.address), "treasury": usdc_of(k["treasury"].address),
            "deposit": gamma_deposit(NETUID, buyer_hk)["balance"], "filler_tao": BT.balance_wei(filler.address)}
-    t1 = S3.base_now() + 600
+    t1 = T.base_now() + 600
     bid = lock_usdc(flow, buyer, h, filler.address, x, t1, "buyer")
 
     # The filler checks the lock on Base itself, then locks its TAO on Bittensor.
@@ -294,8 +294,8 @@ def scenario_cash_out(k: dict) -> dict:
     flow = "B_cash_out"
     results["flows"][flow] = {}
     seller, filler, hk = k["seller_evm"], k["filler-a"], k["seller_hk"]
-    alpha = S3.alpha_for_usd(75)
-    usdc_out = S3.rao_to_usdc(sim_sell_alpha(NETUID, alpha)) * (10_000 - SPREAD_BPS) // 10_000
+    alpha = T.alpha_for_usd(75)
+    usdc_out = T.rao_to_usdc(sim_sell_alpha(NETUID, alpha)) * (10_000 - SPREAD_BPS) // 10_000
     s, h = H.new_secret()
     filler_cold = mapped_account(filler.address)
     say(f"  {alpha / RAO:.6f} alpha; filler-a bids {usdc_out / USDC:,.2f} USDC")
@@ -315,7 +315,7 @@ def scenario_cash_out(k: dict) -> dict:
             "min_amount": alpha - 1}
     chk_none(H.check_bt_lock(dep, sid, want, H.COUNTER_DEADLINE_S + H.MARGIN_S),
              "filler-a checked the seller's lock on Bittensor: its coldkey, the alpha, the hash, the deadline")
-    t2 = S3.base_now() + 300
+    t2 = T.base_now() + 300
     fid = lock_usdc(flow, filler, h, seller.address, usdc_out, t2, "filler-a")
     chk_none(H.check_base_lock(dep, fid, seller.address, usdc_out, h, 120), "seller checked filler-a's lock on Base")
 
@@ -353,7 +353,7 @@ def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> dict:
     buyer, seller, hk, out = k["buyer3"], k["seller_evm"], k["seller_hk"], k["outsider"]
     x = 200 * USDC
     spot = eth_call(ALPHA, "getAlphaPrice(uint16)", (NETUID,), ("uint256",)) // RAO
-    limit = S3.rao_to_usdc(spot) * 998 // 1_000
+    limit = T.rao_to_usdc(spot) * 998 // 1_000
     alpha = -(-(x * (10_000 - FEE_BPS) // 10_000) * RAO // limit)
     min_gamma = sim_mint_gamma_with_stake(NETUID, alpha)[2] * 9_950 // 10_000
     s, h = H.new_secret()
@@ -361,7 +361,7 @@ def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> dict:
            "treasury": usdc_of(k["treasury"].address), "deposit": gamma_deposit(NETUID, buyer_hk)["balance"]}
     say(f"  seller sells {alpha / RAO:.6f} alpha at {limit / USDC:,.2f} USD/alpha; buyer gets at least "
         f"{gamma_str(min_gamma)} Gamma")
-    t1 = S3.base_now() + 600
+    t1 = T.base_now() + 600
     bid = lock_usdc(flow, buyer, h, seller.address, x, t1, "buyer")
     chk_none(H.check_base_lock(dep, bid, seller.address, x, h, H.COUNTER_DEADLINE_S + H.MARGIN_S),
              "seller checked the buyer's lock on Base")
@@ -405,7 +405,7 @@ def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> dict:
 
 def buyer_locks_usdc(flow: str, k: dict, h: bytes, x: int) -> tuple[bytes, int]:
     """The buyer locks USDC for filler-a; filler-a checks it. Returns (lock id, buyer's deadline)."""
-    t1 = S3.base_now() + H.CUSTOMER_DEADLINE_S
+    t1 = T.base_now() + H.CUSTOMER_DEADLINE_S
     bid = lock_usdc(flow, k["buyer3"], h, k["filler-a"].address, x, t1, "buyer")
     chk_none(H.check_base_lock(dep, bid, k["filler-a"].address, x, h, H.COUNTER_DEADLINE_S + H.MARGIN_S),
              "filler-a checked the buyer's lock on Base")
@@ -452,7 +452,7 @@ def scenario_any_subnet(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     chk(not H.gamma_on(plain) and H.gamma_on(NETUID),
         f"subnet {plain} has Gamma off and subnet {NETUID} on; the same HashPayIn serves both")
     x = 50 * USDC
-    rao = S3.usdc_to_rao(x * (10_000 - FEE_BPS) * (10_000 - SPREAD_BPS) // 10_000**2)
+    rao = T.usdc_to_rao(x * (10_000 - FEE_BPS) * (10_000 - SPREAD_BPS) // 10_000**2)
     alpha = eth_call(ALPHA, "simSwapTaoForAlpha(uint16,uint64)", (plain, rao), ("uint256",))
     say(f"  filler-a quotes {alpha / RAO:.9f} alpha on subnet {plain}")
     s, h = H.new_secret()
@@ -508,7 +508,7 @@ def scenario_any_subnet(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     flow = "F3_gamma_off"
     results["flows"][flow] = {}
     x = 20 * USDC
-    rao = S3.usdc_to_rao(x * (10_000 - FEE_BPS) * (10_000 - SPREAD_BPS) // 10_000**2)
+    rao = T.usdc_to_rao(x * (10_000 - FEE_BPS) * (10_000 - SPREAD_BPS) // 10_000**2)
     s, h = H.new_secret()
     bal = usdc_bal(k)
     bid, t1 = buyer_locks_usdc(flow, k, h, x)
@@ -548,7 +548,7 @@ def scenario_failures(k: dict, buyer_cold: bytes, buyer_hk: bytes, feeder_stop: 
     results["flows"][flow] = {}
     s, h = H.new_secret()
     before = usdc_of(buyer.address)
-    bid = lock_usdc(flow, buyer, h, filler.address, x, S3.base_now() + 60, "buyer")
+    bid = lock_usdc(flow, buyer, h, filler.address, x, T.base_now() + 60, "buyer")
     BASE.rpc_result("evm_increaseTime", [61])
     BASE.rpc_result("evm_mine", [])
     rc = note(flow, "refund (buyer)", "base", BASE.tx(buyer, dep["escrow"], "refund(bytes32)", (bid,)))
@@ -561,8 +561,8 @@ def scenario_failures(k: dict, buyer_cold: bytes, buyer_hk: bytes, feeder_stop: 
     results["flows"][flow] = {}
     s, h = H.new_secret()
     before = {"buyer": usdc_of(buyer.address), "filler_tao": BT.balance_wei(filler.address)}
-    bid = lock_usdc(flow, buyer, h, filler.address, x, S3.base_now() + 120, "buyer")
-    rao = S3.usdc_to_rao(x) // 2
+    bid = lock_usdc(flow, buyer, h, filler.address, x, T.base_now() + 120, "buyer")
+    rao = T.usdc_to_rao(x) // 2
     rc_l = note(flow, "lockTao (filler-a, 20 s deadline)", "bittensor",
                 BT.tx(filler, dep["hashpayin"], LOCK_TAO_FOR_GAMMA,
                       (h, NETUID, buyer_cold, buyer_hk, 0, bt_now() + 20), value_wei=rao * WEI_PER_RAO))
@@ -584,9 +584,9 @@ def scenario_failures(k: dict, buyer_cold: bytes, buyer_hk: bytes, feeder_stop: 
     flow = "D3_mint_fails"
     results["flows"][flow] = {}
     s, h = H.new_secret()
-    rao = S3.usdc_to_rao(x * (10_000 - FEE_BPS) * (10_000 - SPREAD_BPS) // 10_000**2)
+    rao = T.usdc_to_rao(x * (10_000 - FEE_BPS) * (10_000 - SPREAD_BPS) // 10_000**2)
     quote = sim_mint_gamma(NETUID, rao)[2]
-    bid = lock_usdc(flow, buyer, h, filler.address, x, S3.base_now() + 900, "buyer")
+    bid = lock_usdc(flow, buyer, h, filler.address, x, T.base_now() + 900, "buyer")
     note(flow, "lockTao (filler-a)", "bittensor",
          BT.tx(filler, dep["hashpayin"], LOCK_TAO_FOR_GAMMA,
                (h, NETUID, buyer_cold, buyer_hk, quote, bt_now() + 600), value_wei=rao * WEI_PER_RAO))
@@ -622,7 +622,7 @@ def scenario_failures(k: dict, buyer_cold: bytes, buyer_hk: bytes, feeder_stop: 
 
 def main() -> int:
     RUN.mkdir(parents=True, exist_ok=True)
-    S3.RUN = RUN
+    T.RUN = RUN
     stop_feed = threading.Event()
 
     def feeder():
@@ -655,8 +655,8 @@ def main() -> int:
         section(f"STEP 3h FAIL: {e}")
     finally:
         stop_feed.set()
-        for n in list(S3.procs):
-            S3.stop(n)
+        for n in list(T.procs):
+            T.stop(n)
         results["deployment"] = dep
         (RUN / "step3h.json").write_text(json.dumps(results, indent=1, default=hx))
         say(f"  results: {RUN.relative_to(ROOT)}/step3h.json")

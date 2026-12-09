@@ -1,4 +1,4 @@
-"""Shared pieces of the nowdus prototype services (gateway, validator, fillers)."""
+"""Shared pieces of the nowdus prototype services (gateway, filler bots, customer client)."""
 
 from __future__ import annotations
 
@@ -17,12 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
-from eth_abi import encode  # noqa: E402
-from eth_utils import keccak  # noqa: E402
-
 CONFIG_FILE = Path(os.environ.get("NOWDUS_CONFIG") or ROOT / "config" / "nowdus.json")
 CONFIG = json.loads(CONFIG_FILE.read_text())
-DEPLOY_FILE = ROOT / "runs" / "step3-deploy.json"
 USDC = 10**6  # mock USDC base units per dollar
 RAO = 10**9
 
@@ -32,37 +28,8 @@ if CONFIG["fee_policy"] not in FEE_POLICIES:
     raise SystemExit(f"fee_policy must be one of {FEE_POLICIES}, not {CONFIG['fee_policy']!r}")
 
 
-def deployment() -> dict:
-    return json.loads(DEPLOY_FILE.read_text())
-
-
 def log(name: str, msg: str) -> None:
     print(f"{time.strftime('%H:%M:%S')} [{name}] {msg}", flush=True)
-
-
-# ---------- delivery terms ----------
-# What a lock pays for, hashed into Escrow.locks[id].terms. Kinds:
-#   gamma       a = coldkey, b = hotkey of the Gamma deposit, c = the EVM address that must deliver
-#               (left-padded), amount = minimum Gamma (gamma units)
-#   gamma_burn  same, and the Gamma must come from burned alpha (a matched trade: no pool trade)
-#   alpha       a = coldkey that receives the stake, b = stake hotkey, c = the coldkey that must
-#               send it, amount = minimum alpha (rao)
-# after: the delivery must be in a Bittensor block after this one (the block at award time),
-# so a delivery made for something else earlier cannot be claimed again.
-
-KINDS = ("gamma", "gamma_burn", "alpha")
-
-
-def terms_hash(t: dict) -> bytes:
-    assert t["kind"] in KINDS
-    return keccak(encode(["string", "uint16", "bytes32", "bytes32", "bytes32", "uint64", "uint64"],
-                         [t["kind"], t["netuid"], b32(t["a"]), b32(t["b"]), b32(t["c"]), int(t["amount"]),
-                          int(t["after"])]))
-
-
-def addr32(addr: str) -> str:
-    """An EVM address as a left-padded bytes32 hex string (for terms.c)."""
-    return "0x" + "00" * 12 + addr.lower().removeprefix("0x")
 
 
 def b32(x: str | bytes) -> bytes:
@@ -145,7 +112,3 @@ def gateway_url(path: str) -> str:
     g = CONFIG["gateway"]
     return f"http://{g['host']}:{g['port']}{path}"
 
-
-def validator_url(path: str) -> str:
-    v = CONFIG["validator"]
-    return f"http://{v['host']}:{v['port']}{path}"

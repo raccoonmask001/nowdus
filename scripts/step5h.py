@@ -11,7 +11,7 @@ subnet with Gamma and on one without. No attester, no validator key; the gateway
   G  a filler wins and never locks: the buyer's USDC comes back after its deadline
   Z  totals: fees, nothing left in the contracts, the gateway holds no key
 
-Run after step0.sh and step 2 (or step 3). Usage: step5h.py [netuid]
+Run after step0.sh. Usage: step5h.py [netuid]
 """
 
 from __future__ import annotations
@@ -28,31 +28,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 
 import hashlock as H  # noqa: E402
 import hl_client as C  # noqa: E402
-import step3 as S3  # noqa: E402
+import harness as T  # noqa: E402
 import step3h as S3H  # noqa: E402
 from common import CONFIG, USDC, gateway_url, http, hx  # noqa: E402
 from nowdus import (ALPHA, BASE, BT, RAO, ROOT, CheckFailed, eth_call, evm_key, feed_price, gamma_deposit,  # noqa: E402
                     gamma_str, mapped_account, no_trade_in, pool_deltas, pub, say, section, sim_mint_gamma,
                     ss58_of, stake_of, ensure_hotkey)
 
-NETUID = S3.NETUID
+NETUID = T.NETUID
 STAMP = time.strftime("%Y%m%d-%H%M%S")
 RUN = ROOT / "runs" / f"step5h-{STAMP}"
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
 FILLERS = [("filler-a", 100), ("filler-b", 300)]
-PY = S3.PY
+PY = T.PY
 
-results = S3.results
+results = T.results
 results.update(step="5h", flows={}, txs={})
-dep = S3.dep
+dep = T.dep
 
 
 def chk(ok: bool, what: str) -> None:
-    S3.chk(ok, what)
+    T.chk(ok, what)
 
 
 def usdc_of(addr: str) -> int:
-    return S3.usdc_of(addr)
+    return T.usdc_of(addr)
 
 
 def fee_of(x: int) -> int:
@@ -60,11 +60,11 @@ def fee_of(x: int) -> int:
 
 
 def order(oid: str) -> dict:
-    return S3.get_order(oid)
+    return T.get_order(oid)
 
 
 def wait_status(oid: str, statuses: set, timeout: float = 120) -> dict:
-    return S3.wait_order(oid, statuses, timeout)
+    return T.wait_order(oid, statuses, timeout)
 
 
 def record(flow: str, rec: dict, o: dict | None = None, **extra) -> None:
@@ -95,16 +95,16 @@ def setup() -> dict:
     for n, amount in (("filler-b", 5_000), ("buyer4", 1_000)):
         BASE.tx(k["base_deployer"], dep["usdc"], "mint(address,uint256)", (k[n].address, amount * USDC))
     for n, tao in (("filler-b", 30), ("buyer4", 1)):
-        S3.fund_bt(k[n], tao)
+        T.fund_bt(k[n], tao)
 
     section("services: hash-lock gateway (no key) and filler bots")
-    S3.start("hl-gateway", PY, "services/hl_gateway.py")
-    S3.wait_for("gateway", lambda: http("GET", gateway_url("/orders"))[0] == 200)
+    T.start("hl-gateway", PY, "services/hl_gateway.py")
+    T.wait_for("gateway", lambda: http("GET", gateway_url("/orders"))[0] == 200)
     for name, spread in FILLERS:
-        S3.start(name, PY, "services/hl_filler.py", "--name", name, "--spread-bps", str(spread))
+        T.start(name, PY, "services/hl_filler.py", "--name", name, "--spread-bps", str(spread))
         say(f"  {name}: spread {spread} bps, EVM {k[name].address}")
     time.sleep(2)
-    for n, p in S3.procs.items():
+    for n, p in T.procs.items():
         check_running(n, p)
     return k
 
@@ -118,7 +118,7 @@ def check_running(n: str, p) -> None:
 def scenario_gamma(k: dict, flow: str, title: str, x: int, buyer_cold: bytes, buyer_hk: bytes,
                    expect_kind: str) -> int:
     section(title)
-    ref = sim_mint_gamma(NETUID, S3.usdc_to_rao(x))[2]
+    ref = sim_mint_gamma(NETUID, T.usdc_to_rao(x))[2]
     bal = {n: usdc_of(k[n].address) for n in ("buyer3", "filler-a", "filler-b", "treasury")}
     dep0 = gamma_deposit(NETUID, buyer_hk)["balance"]
     rec = C.buy(k["buyer3"], NETUID, x, buyer_cold, buyer_hk)
@@ -190,7 +190,7 @@ def scenario_cash_out(k: dict) -> int:
     section("D  cash-out: a seller sells about 75 USD of alpha to the best filler")
     flow = "D_cash_out"
     seller, hk = k["seller_evm"], k["seller_hk"]
-    alpha = S3.alpha_for_usd(75)
+    alpha = T.alpha_for_usd(75)
     filler_ck = mapped_account(k["filler-a"].address)
     held0 = stake_of(hk, filler_ck, NETUID)
     bal = {n: usdc_of(k[n].address) for n in ("seller_evm", "filler-a", "treasury")}
@@ -216,9 +216,9 @@ def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     flow = "F_match"
     seller, hk = k["seller_evm"], k["seller_hk"]
     x = 100 * USDC
-    alpha = S3.alpha_for_usd(150)
+    alpha = T.alpha_for_usd(150)
     spot = eth_call(ALPHA, "getAlphaPrice(uint16)", (NETUID,), ("uint256",)) // RAO
-    limit = S3.rao_to_usdc(spot) * 998 // 1_000
+    limit = T.rao_to_usdc(spot) * 998 // 1_000
     min_usdc = alpha * limit // RAO
     rest = C.sell(seller, NETUID, alpha, hk, seller, min_usdc=min_usdc, rest=True)
     chk(rest["status"] == "resting", f"the seller's order rests at {limit / USDC:,.2f} USD per alpha")
@@ -251,13 +251,13 @@ def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
 def scenario_never_locks(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> None:
     section("G  a filler wins and never locks: the buyer's USDC comes back after its deadline")
     flow = "G_never_locks"
-    S3.start("filler-x", PY, "services/hl_filler.py", "--name", "filler-x", "--spread-bps", "-100", "--never-lock")
+    T.start("filler-x", PY, "services/hl_filler.py", "--name", "filler-x", "--spread-bps", "-100", "--never-lock")
     time.sleep(2)
     buyer = k["buyer4"]
     x = 20 * USDC
     before = usdc_of(buyer.address)
     rec = C.buy(buyer, NETUID, x, buyer_cold, buyer_hk)
-    S3.stop("filler-x")
+    T.stop("filler-x")
     o = order(rec["order"])
     show_history(o)
     chk(o["award"]["by"] == "filler-x" and rec["status"] == "no_counter_lock" and o["status"] == "no_counter_lock",
@@ -287,7 +287,7 @@ def totals(k: dict, fees: int) -> None:
 
 def main() -> int:
     RUN.mkdir(parents=True, exist_ok=True)
-    S3.RUN = RUN
+    T.RUN = RUN
     stop_feed = threading.Event()
 
     def feeder():
@@ -308,7 +308,7 @@ def main() -> int:
         fees += scenario_alpha(k, buyer_cold)
         fees += scenario_tao(k, buyer_cold)
         fees += scenario_cash_out(k)
-        S3.wait_for("filler-a to record the alpha", lambda: "took the alpha for" in (RUN / "filler-a.log").read_text())
+        T.wait_for("filler-a to record the alpha", lambda: "took the alpha for" in (RUN / "filler-a.log").read_text())
         fees += scenario_gamma(k, "E_pay_in_from_inventory",
                                "E  pay-in for Gamma: filler-a burns the alpha it bought in D into the buyer's Gamma",
                                50 * USDC, buyer_cold, buyer_hk, "alpha_to_gamma")
@@ -321,8 +321,8 @@ def main() -> int:
         section(f"STEP 5h FAIL: {e}")
     finally:
         stop_feed.set()
-        for n in list(S3.procs):
-            S3.stop(n)
+        for n in list(T.procs):
+            T.stop(n)
         results["deployment"] = dep
         (RUN / "step5h.json").write_text(json.dumps(results, indent=1, default=hx))
         for f in ("hl-gateway-orders.json",):

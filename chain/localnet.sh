@@ -1,6 +1,6 @@
 #!/bin/bash
 # nowdus: the image's scripts/localnet.sh (release 498) with node One (RPC 9944) as an archive node,
-# so old blocks can still be read (validator checks, step 4 scoring). Mounted by scripts/step0.sh.
+# so old blocks can still be read (scoring reads past blocks). Mounted by scripts/step0.sh.
 
 set -euo pipefail
 
