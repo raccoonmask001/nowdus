@@ -12,7 +12,8 @@ Orders (the customer makes the secret and sends only its hash)
              alpha  alpha staked on `hotkey` for its coldkey   any subnet
              tao    TAO to its coldkey                        any subnet
            `want` defaults to gamma where the subnet has Gamma on, else alpha.
-  cash_out a seller sells alpha (locked from its EVM key) for a coin (`token`) to `payout` on Base.
+  cash_out a seller sells alpha (`asset` alpha, the default) or TAO (`asset` tao), locked from its
+           EVM key, for a coin (`token`) to `payout` on Base. Only alpha sales can rest for matching.
 
 Pay-in:   open -> awarded -> locked (buyer's coin on Base) -> counter_locked (winner's TAO or
           alpha on Bittensor) -> revealed (buyer took it) -> delivered -> settled (winner claimed).
@@ -85,9 +86,15 @@ def create(_m, b: dict):
         if want != "tao" and not o["hotkey"]:
             return 400, {"error": "hotkey needed: the deposit (gamma) or the hotkey to stake on (alpha)"}
     elif kind == "cash_out":
-        o.update(alpha=int(b["alpha"]), remaining_alpha=int(b["alpha"]), stake_hotkey=hx(b32(b["stake_hotkey"])),
-                 seller=to_checksum_address(b["seller"]), payout=to_checksum_address(b["payout"]),
-                 min_amount=int(b.get("min_amount", 0)), rest=bool(b.get("rest")), matches=[])
+        o.update(asset=b.get("asset", "alpha"), seller=to_checksum_address(b["seller"]),
+                 payout=to_checksum_address(b["payout"]), min_amount=int(b.get("min_amount", 0)),
+                 rest=bool(b.get("rest")), matches=[])
+        if o["asset"] == "tao" and not o["rest"]:
+            o.update(tao=int(b["tao"]), remaining_alpha=0)
+        elif o["asset"] == "alpha":
+            o.update(alpha=int(b["alpha"]), remaining_alpha=int(b["alpha"]), stake_hotkey=hx(b32(b["stake_hotkey"])))
+        else:
+            return 400, {"error": "asset must be alpha or tao; a TAO sale cannot rest"}
     else:
         return 400, {"error": "kind must be pay_in or cash_out"}
     with mu:
@@ -210,10 +217,11 @@ def award_cash_out(o: dict) -> None:
     fillers = sorted(o["quotes"], key=lambda q: -q["amount_out"])
     best = fillers[0] if fillers else None
     if o["rest"] or not best or best["amount_out"] < o["min_amount"]:
-        set_status(o, "resting", best_filler_amount=best["amount_out"] if best else None)
+        set_status(o, "resting" if o["asset"] == "alpha" else "unfilled",
+                   best_filler_amount=best["amount_out"] if best else None)
         return
     o["award"] = {"by": best["filler"], "payer": best["payer"], "payee": o["payout"], "amount": best["amount_out"],
-                  "deliver_to": best["deliver_to"], "locker": o["seller"], "lock_kind": "alpha",
+                  "deliver_to": best["deliver_to"], "locker": o["seller"], "lock_kind": o["asset"],
                   "awarded_at": time.time(), "after": BT.block_number()}
     set_status(o, "awarded", by=best["filler"], amount_out=best["amount_out"])
 

@@ -10,8 +10,9 @@ pay_in   quote what it will lock on Bittensor for the buyer's coin (USDC, USDT, 
            tao    TAO
          after the buyer's coin is locked for it (checked on Base itself), it locks on Bittensor
          under the buyer's hash, waits for the buyer's reveal there and claims the coin with it.
-cash_out quote what the pool would pay for the alpha, in the coin the seller wants, minus its spread;
-         after the seller's alpha is locked for its coldkey (checked on Bittensor itself), it locks the coin on Base
+cash_out quote what the pool would pay for the alpha (or the TAO's USD value), in the coin the seller
+         wants, minus its spread; after the seller's alpha or TAO is locked for its coldkey (checked on
+         Bittensor itself), it locks the coin on Base
          under the seller's hash; when the seller claims it, the secret is public and the filler
          takes the alpha with it. It keeps that alpha to fill later Gamma pay-ins.
 Either way, if the other side stops, its own lock comes back after its deadline (it refunds).
@@ -113,7 +114,7 @@ def quote(o: dict) -> None:
     if o["kind"] == "pay_in":
         body = quote_pay_in(o)
     else:
-        tao = sim_sell_alpha(o["netuid"], o["alpha"])
+        tao = o["tao"] if o.get("asset") == "tao" else sim_sell_alpha(o["netuid"], o["alpha"])
         out = H.from_usd6(o["token"], rao_to_usdc(tao) * (10_000 - SPREAD) // 10_000) if tao else 0
         body = None
         if out and out <= H.balance(dep, o["token"], key.address):
@@ -204,9 +205,9 @@ def fill_pay_in(o: dict) -> None:
 def fill_cash_out(o: dict) -> None:
     a, h, netuid = o["award"], b32(o["hashlock"]), o["netuid"]
     bt_id = H.lock_id(o["seller"], h)
-    want = {"kind": "alpha", "netuid": netuid, "coldkey": mirror, "stake_hotkey": o["stake_hotkey"], "hashlock": h,
-            "min_amount": o["alpha"] - 1}
-    err = H.check_bt_lock(dep, bt_id, want, H.COUNTER_DEADLINE_S + H.MARGIN_S)
+    if b32(a["deliver_to"]) != mirror:
+        raise RuntimeError(f"not locking for {o['id']}: the award delivers to another coldkey")
+    err = H.check_bt_lock(dep, bt_id, H.want_bt(o), H.COUNTER_DEADLINE_S + H.MARGIN_S)
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
     deadline = H.base_now() + H.COUNTER_DEADLINE_S
@@ -225,6 +226,9 @@ def fill_cash_out(o: dict) -> None:
         time.sleep(0.5)
     bt_tx(dep["hashpayin"], "reveal(bytes32,bytes32)", (bt_id, s))
     rc = bt_tx(dep["hashpayin"], "deliver(bytes32)", (bt_id,))
+    if o.get("asset") == "tao":
+        log(NAME, f"took the TAO for {o['id']} with the seller's secret: {rc['transactionHash']}")
+        return
     inventory.setdefault(netuid, set()).add(b32(o["stake_hotkey"]))
     log(NAME, f"took the alpha for {o['id']} with the seller's secret: {rc['transactionHash']} "
               f"(holds {held(netuid, b32(o['stake_hotkey'])) / RAO:.6f} alpha on that hotkey)")

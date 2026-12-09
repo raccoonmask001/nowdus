@@ -18,7 +18,8 @@ weight; other pairs, such as a resting seller matched with a buyer, are listed o
                  Gamma pay-in  Gamma delivered vs simMintGamma(the coin's USD as TAO)
                  alpha pay-in  alpha delivered vs simSwapTaoForAlpha(the coin's USD as TAO)
                  TAO pay-in    TAO delivered vs the coin's USD as TAO
-                 cash-out      USD of the coin to the seller vs USD of simSwapAlphaForTao(the alpha)
+                 cash-out      USD of the coin to the seller vs USD of simSwapAlphaForTao(the alpha),
+                               or of the TAO sold
   speed        1 + speed_bonus x max(0, 1 - s / speed_window_s), s = the filler's time to lock
                after the customer locked
   credit       only spending at a service ties a fill to real demand:
@@ -186,7 +187,7 @@ def pair(base: dict, bt: dict, fillers: dict[str, str]) -> tuple[list, list]:
                 if t["id"] in used or not t["delivered"]:
                     continue
                 pay_in = b["payee"].lower() == t["locker"].lower()
-                cash_out = t["kind"] == "alpha" and t["coldkey"] == mirror
+                cash_out = t["kind"] in ("alpha", "tao") and t["coldkey"] == mirror
                 if pay_in and cash_out:
                     as_pay_in, as_cash_out = t["locker"].lower() in fillers, b["payer"].lower() in fillers
                     if as_pay_in != as_cash_out:
@@ -231,11 +232,14 @@ def score(fillers: dict[str, str], base_to: int | None = None, bt_to: int | None
                "ref_block": ref_block, "tao_usd": price / RAO, "delivery_block": d["block"], "plain": d["plain"],
                "claim_tx": b["claimed"]["tx"], "delivery_tx": d["tx"], "bt_lock_block": t["block"]}
         if p["kind"] == "cash_out":
-            ref_rao = eth_call(ALPHA, "simSwapAlphaForTao(uint16,uint64)", (netuid, t["amount"]), ("uint256",),
-                               block=ref_block)
+            sold_tao = t["kind"] == "tao"
+            ref_rao = t["amount"] if sold_tao else eth_call(ALPHA, "simSwapAlphaForTao(uint16,uint64)",
+                                                            (netuid, t["amount"]), ("uint256",), block=ref_block)
             got, ref = H.usd6(b["token"], b["claimed"]["to_payee"]), rao_to_usdc(ref_rao, price)
-            row.update(alpha=t["amount"] / RAO, alpha_received=d["amount"] / RAO, seller_usd=got / USDC,
-                       pool_usd=ref / USDC, stake_hotkey=hx(t["stake_hotkey"]), credit_basis="cash-out lot")
+            row.update(seller_usd=got / USDC, pool_usd=ref / USDC, credit_basis="cash-out lot",
+                       **({"tao": t["amount"] / RAO, "alpha_received": 0} if sold_tao else
+                          {"alpha": t["amount"] / RAO, "alpha_received": d["amount"] / RAO,
+                           "stake_hotkey": hx(t["stake_hotkey"])}))
             credit = None  # set from the filler's later alpha_to_gamma pay-ins
         elif t["kind"] in GAMMA_KINDS and not d["plain"]:
             ref = eth_call(GAMMA, "simMintGamma(uint16,uint64)", (netuid, rao), ("uint64", "uint64", "uint64"),

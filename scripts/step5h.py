@@ -5,6 +5,7 @@ subnet with Gamma and on one without. No attester, no validator key; the gateway
   B  pay-in for alpha (subnet without Gamma; the default there)
   C  pay-in for TAO (subnet without Gamma)
   D  cash-out: a seller sells alpha to the best filler for USDC
+  D2 cash-out of TAO: a seller sells TAO to the best filler for USDC
   E  pay-in for Gamma again: the filler delivers the alpha it bought in D, burned into the buyer's
      Gamma (no pool trade), so cash-out alpha ends up as a customer's Gamma
   F  match: a resting seller's alpha burned into a buyer's Gamma, the seller online to lock it
@@ -215,6 +216,28 @@ def scenario_cash_out(k: dict) -> int:
     return 0
 
 
+def scenario_sell_tao(k: dict) -> int:
+    section("D2 cash-out of TAO: a seller sells 0.1 TAO to the best filler for USDC")
+    flow = "D2_sell_tao"
+    seller, tao = k["seller_evm"], RAO // 10
+    bal = {n: usdc_of(k[n].address) for n in ("seller_evm", "treasury")}
+    rec = C.sell(seller, 0, tao, None, seller)
+    o = wait_status(rec["order"], {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "expired",
+                                   "unfilled"}, 120)
+    show_history(o)
+    a, lk = o["award"], H.bt_lock(dep, bytes.fromhex(rec["bt_lock"][2:]))
+    chk(rec["status"] == "claimed" and o["status"] == "settled" and a["by"] == "filler-a" and a["lock_kind"] == "tao",
+        f"seller claimed the USDC; filler-a won and took the TAO with the secret ({o['status']})")
+    chk(lk["state"] == "delivered" and lk["amount"] == tao and lk["coldkey"] == mapped_account(k["filler-a"].address),
+        "the seller's 0.1 TAO went to filler-a's coldkey, and nowhere else")
+    x, worth = a["amount"], T.rao_to_usdc(tao)
+    chk(usdc_of(seller.address) - bal["seller_evm"] == x - fee_of(x) and usdc_of(k["treasury"].address)
+        - bal["treasury"] == fee_of(x) and x >= worth * 98 // 100,
+        f"seller got {(x - fee_of(x)) / USDC:,.2f} USDC for TAO worth {worth / USDC:,.2f} (filler-a's 1% spread)")
+    record(flow, rec, o, tao=tao / RAO, usdc=x / USDC, quotes={q["filler"]: q["amount_out"] / USDC for q in o["quotes"]})
+    return fee_of(x)
+
+
 def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     section("F  match: a resting seller's alpha burned into a buyer's Gamma (no filler, no pool trade)")
     flow = "F_match"
@@ -313,6 +336,7 @@ def main() -> int:
         fees += scenario_alpha(k, buyer_cold)
         fees += scenario_tao(k, buyer_cold)
         fees += scenario_cash_out(k)
+        fees += scenario_sell_tao(k)
         T.wait_for("filler-a to record the alpha", lambda: "took the alpha for" in (RUN / "filler-a.log").read_text())
         fees += scenario_gamma(k, "E_pay_in_from_inventory",
                                "E  pay-in for Gamma: filler-a burns the alpha it bought in D into the buyer's Gamma",

@@ -227,6 +227,8 @@ def check_bt_lock(dep: dict, lid: bytes, want: dict, min_left_s: int, max_deadli
 def want_bt(o: dict) -> dict:
     """What the Bittensor lock of an awarded gateway order must be, for check_bt_lock."""
     a = o["award"]
+    if o["kind"] == "cash_out" and o.get("asset") == "tao":
+        return {"kind": "tao", "coldkey": a["deliver_to"], "hashlock": o["hashlock"], "min_amount": o["tao"]}
     if o["kind"] == "cash_out":
         return {"kind": "alpha", "netuid": o["netuid"], "coldkey": a["deliver_to"], "stake_hotkey": o["stake_hotkey"],
                 "hashlock": o["hashlock"], "min_amount": o["alpha"] - 1}

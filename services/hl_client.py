@@ -3,7 +3,7 @@ uses only its own key, makes its own secret, and checks the other side's lock on
 itself before revealing anything; the gateway is only used to find a counterparty.
 
   buy()            pay a coin on Base (USDC, USDT, DAI, ETH, ...) for Gamma, alpha or TAO of any subnet
-  sell()           sell alpha for a coin on Base (the seller's alpha must be on an EVM key's coldkey)
+  sell()           sell alpha or TAO for a coin on Base (from an EVM key)
   MatchServer      a resting seller that locks its alpha for each buyer the gateway matches it with
 
 Each returns or records what happened, with every transaction, for tests and reports.
@@ -17,7 +17,7 @@ import time
 import hashlock as H
 from common import b32, gateway_url, http, hx, log
 
-from nowdus import BASE, BT, STAKING, logs_of
+from nowdus import BASE, BT, STAKING, WEI_PER_RAO, logs_of
 
 GAS_FOR_FAILING_DELIVER = 1_000_000  # so a deliver that would revert is sent and recorded, not refused
 
@@ -93,17 +93,19 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
     return {**rec, "status": "delivered", "delivered": out, "delivery_block": rc["block"], "t_delivered": time.time()}
 
 
-def sell(acct, netuid: int, alpha: int, stake_hotkey: bytes, payout, min_amount: int = 0, rest: bool = False,
+def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min_amount: int = 0, rest: bool = False,
          token: str = "USDC") -> dict:
-    """A seller sells `alpha` of its EVM key's stake on `stake_hotkey`, paid in `token` to `payout`'s
-    address on Base (`payout` also sends the claim). A resting order returns at once: see
-    MatchServer."""
+    """A seller sells `amount` of alpha, its EVM key's stake on `stake_hotkey` in `netuid`, or with
+    `stake_hotkey` None, `amount` rao of its EVM key's TAO; paid in `token` to `payout`'s address on
+    Base (`payout` also sends the claim). A resting order returns at once: see MatchServer."""
     dep = H.deployment()
     s, h = H.new_secret()
     rec = {"t0": time.time(), "secret_hash": hx(h)}
-    st, o = http("POST", gateway_url("/orders"), {
-        "kind": "cash_out", "netuid": netuid, "alpha": alpha, "stake_hotkey": hx(stake_hotkey), "seller": acct.address,
-        "payout": payout.address, "token": token, "min_amount": min_amount, "rest": rest, "hashlock": hx(h)})
+    tao = stake_hotkey is None
+    body = {"kind": "cash_out", "netuid": netuid, "seller": acct.address, "payout": payout.address, "token": token,
+            "min_amount": min_amount, "rest": rest, "hashlock": hx(h)}
+    body.update({"asset": "tao", "tao": amount} if tao else {"alpha": amount, "stake_hotkey": hx(stake_hotkey)})
+    st, o = http("POST", gateway_url("/orders"), body)
     if st != 200:
         return {**rec, "status": "rejected", "error": o.get("error")}
     rec["order"] = o["id"]
@@ -115,10 +117,14 @@ def sell(acct, netuid: int, alpha: int, stake_hotkey: bytes, payout, min_amount:
 
     hp = dep["hashpayin"]
     deadline = H.bt_now() + H.CUSTOMER_DEADLINE_S
-    _tx(rec, "bittensor", "approve alpha (seller)", BT.tx(acct, STAKING, "approve(address,uint256,uint256)",
-                                                          (hp, netuid, alpha)))
-    rc = _tx(rec, "bittensor", "lockAlpha (seller)", BT.tx(
-        acct, hp, H.LOCK_ALPHA, (h, netuid, b32(a["deliver_to"]), H.ZERO32, stake_hotkey, alpha, 0, deadline)))
+    if tao:
+        rc = _tx(rec, "bittensor", "lockTao (seller)", BT.tx(
+            acct, hp, H.LOCK_TAO, (h, 0, b32(a["deliver_to"]), H.ZERO32, 0, deadline), value_wei=amount * WEI_PER_RAO))
+    else:
+        _tx(rec, "bittensor", "approve alpha (seller)", BT.tx(acct, STAKING, "approve(address,uint256,uint256)",
+                                                              (hp, netuid, amount)))
+        rc = _tx(rec, "bittensor", "lockAlpha (seller)", BT.tx(
+            acct, hp, H.LOCK_ALPHA, (h, netuid, b32(a["deliver_to"]), H.ZERO32, stake_hotkey, amount, 0, deadline)))
     if not rc["status_ok"]:
         return {**rec, "status": "lock_failed"}
     bt_id = H.lock_id(acct.address, h)
