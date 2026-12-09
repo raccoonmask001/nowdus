@@ -23,6 +23,22 @@ interface IStakingV2 {
         uint256 amount
     ) external payable;
 
+    function transferStakeFrom(
+        address sourceAddress,
+        address destinationAddress,
+        bytes32 hotkey,
+        uint256 originNetuid,
+        uint256 destinationNetuid,
+        uint256 amount
+    ) external;
+
+    function approve(address spenderAddress, uint256 netuid, uint256 absoluteAmount) external;
+
+    function allowance(address sourceAddress, address spenderAddress, uint256 netuid)
+        external
+        view
+        returns (uint256);
+
     function getStake(bytes32 hotkey, bytes32 coldkey, uint256 netuid) external view returns (uint256);
 
     function getHotkeyOwner(bytes32 hotkey) external view returns (bool exists, bytes32 owner);

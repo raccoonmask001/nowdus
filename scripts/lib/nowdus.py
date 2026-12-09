@@ -63,9 +63,18 @@ def gamma_str(units: int) -> str:
 
 # ---------- btcli ----------
 
+SHIELD_NOT_INCLUDED = ("shielded inner expiration is not yet finalized", "ShieldInnerExpired")
+
+
 def btcli(*args: str, json_out: bool = False, check_rc: bool = True) -> str | dict | list:
     cmd = [BTCLI] + (["--json"] if json_out else []) + list(args)
-    p = subprocess.run(cmd, env=_ENV, capture_output=True, text=True)
+    for _ in range(3):
+        p = subprocess.run(cmd, env=_ENV, capture_output=True, text=True)
+        # On the fast-block localnet a MEV-shielded call sometimes is not included before its
+        # deadline. The SDK only reports this after checking it was not included: safe to resend.
+        if not any(s in p.stdout + p.stderr for s in SHIELD_NOT_INCLUDED):
+            break
+        say("  (shielded call not included before its deadline; resending)")
     if check_rc and p.returncode != 0:
         raise RuntimeError(f"btcli {' '.join(args)} failed:\n{p.stdout}\n{p.stderr}")
     if json_out:
