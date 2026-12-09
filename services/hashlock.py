@@ -18,7 +18,7 @@ from common import ROOT, b32, hx
 from eth_abi import decode, encode
 from eth_utils import keccak
 
-from nowdus import BASE, BT, calldata, selector, subnet_gamma_on
+from nowdus import BASE, BT, calldata, selector, sim_mint_gamma, sim_mint_gamma_with_stake, subnet_gamma_on
 
 DEPLOY_FILE = ROOT / "runs" / "hashlock-deploy.json"
 BASE_LOCK = ("address", "uint64", "bool", "address", "uint128", "bytes32")
@@ -170,6 +170,12 @@ def check_bt_lock(dep: dict, lid: bytes, want: dict, min_left_s: int, max_deadli
         return "the Bittensor lock's alpha is on another hotkey"
     if lk["amount"] < int(want.get("min_amount", 0)):
         return "the Bittensor lock holds less than agreed"
+    if not moved_on and want["kind"] in ("tao_to_gamma", "alpha_to_gamma"):
+        # What it locked must mint the promised Gamma at today's price, or the buyer would get
+        # plain TAO or alpha after the fallback delay instead.
+        sim = (sim_mint_gamma if want["kind"] == "tao_to_gamma" else sim_mint_gamma_with_stake)(lk["netuid"], lk["amount"])
+        if not sim or sim[2] < lk["min_gamma"]:
+            return "what the Bittensor lock holds would not mint the promised Gamma now"
     if not moved_on and lk["deadline"] < bt_now() + min_left_s:
         return "the Bittensor lock's deadline is too close"
     if max_deadline is not None and lk["deadline"] > max_deadline:
