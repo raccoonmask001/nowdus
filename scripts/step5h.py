@@ -10,6 +10,8 @@ subnet with Gamma and on one without. No attester, no validator key; the gateway
      Gamma (no pool trade), so cash-out alpha ends up as a customer's Gamma
   F  match: a resting seller's alpha burned into a buyer's Gamma, the seller online to lock it
   G  a filler wins and never locks: the buyer's USDC comes back after its deadline
+  H  other chains, same code: Gamma bought with USDC on Arbitrum; TAO bought with BSC's 18-decimal
+     USDC; TAO sold for BNB on BSC
   Z  totals: fees, nothing left in the contracts, the gateway holds no key
 
 Run after step0.sh. Usage: step5h.py [netuid]
@@ -32,7 +34,7 @@ import hl_client as C  # noqa: E402
 import harness as T  # noqa: E402
 import step3h as S3H  # noqa: E402
 from common import CONFIG, USDC, gateway_url, http, hx  # noqa: E402
-from nowdus import (ALPHA, BASE, BT, RAO, ROOT, CheckFailed, eth_call, evm_key, feed_price, gamma_deposit,  # noqa: E402
+from nowdus import (ALPHA, BASE, BT, CHAIN_CONFIG, OUTSIDE, RAO, ROOT, CheckFailed, eth_call, evm_key, feed_price, gamma_deposit,  # noqa: E402
                     gamma_str, mapped_account, no_trade_in, pool_deltas, pub, say, section, sim_mint_gamma,
                     ss58_of, stake_of, ensure_hotkey)
 
@@ -88,14 +90,16 @@ def show_history(o: dict) -> None:
 
 def setup() -> dict:
     S3H.RUN = RUN
-    k = S3H.setup()  # anvil, mock coins, HashEscrow, HashPayIn, the second subnet, filler-a's funds
+    k = S3H.setup()  # an anvil per chain, mock coins, HashEscrows, HashPayIn, the second subnet, filler-a's funds
     for n in ("filler-b", "filler-x", "buyer4"):
         k[n] = evm_key(n)
-        BASE.rpc_result("anvil_setBalance", [k[n].address, hex(100 * 10**18)])
-    for n, amount in (("filler-b", 5_000), ("buyer4", 1_000)):
-        for sym in S3H.MOCK_TOKENS:
-            BASE.tx(k["base_deployer"], dep["tokens"][sym], "mint(address,uint256)",
-                    (k[n].address, amount * 10 ** H.TOKENS[sym]["decimals"]))
+    for chain, c in CHAIN_CONFIG.items():
+        for n in ("filler-b", "filler-x", "buyer4"):
+            OUTSIDE[chain].rpc_result("anvil_setBalance", [k[n].address, hex(100 * 10**18)])
+        for n, amount in (("filler-b", 5_000), ("buyer4", 1_000)):
+            for sym, decimals in c["tokens"].items():
+                OUTSIDE[chain].tx(k["base_deployer"], dep["chains"][chain]["tokens"][sym], "mint(address,uint256)",
+                                  (k[n].address, amount * 10**decimals))
     for n, tao in (("filler-b", 30), ("buyer4", 1)):
         T.fund_bt(k[n], tao)
 
@@ -299,12 +303,76 @@ def scenario_never_locks(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> None:
     record(flow, rec, o, usdc=x / USDC, waited_s=H.CUSTOMER_DEADLINE_S)
 
 
+def scenario_other_chains(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> None:
+    """The same HashEscrow code on Arbitrum and BSC; the gateway, fillers and client only take a chain."""
+    plain, done = k["plain"], {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "expired", "unfilled"}
+
+    section("H1 Arbitrum: pay-in for Gamma with 40 USDC on Arbitrum")
+    x = 40 * USDC
+    bal = {n: coin_of("USDC", k[n].address, "arbitrum") for n in ("buyer3", "filler-a", "treasury")}
+    base0, dep0 = usdc_of(k["buyer3"].address), gamma_deposit(NETUID, buyer_hk)["balance"]
+    rec = C.buy(k["buyer3"], NETUID, x, buyer_cold, buyer_hk, chain="arbitrum")
+    o = wait_status(rec["order"], done, 120)
+    show_history(o)
+    a = o["award"]
+    got = gamma_deposit(NETUID, buyer_hk)["balance"] - dep0
+    chk(rec["status"] == "delivered" and o["status"] == "settled" and o["chain"] == "arbitrum"
+        and all(t["chain"] in ("arbitrum", "bittensor") for t in rec["txs"]),
+        f"order settled with locks on Arbitrum and Bittensor only ({o['status']})")
+    chk(got >= a["out"], f"buyer's deposit got {gamma_str(got)} Gamma, at least the {gamma_str(a['out'])} quoted "
+        f"(filler {a['by']}, {a['lock_kind']})")
+    gain = coin_of("USDC", k[a["by"]].address, "arbitrum") - bal.get(a["by"], 0) if a["by"] == "filler-a" else None
+    chk(coin_of("USDC", k["buyer3"].address, "arbitrum") - bal["buyer3"] == -x
+        and coin_of("USDC", k["treasury"].address, "arbitrum") - bal["treasury"] == fee_of(x)
+        and gain in (None, x - fee_of(x)) and usdc_of(k["buyer3"].address) == base0,
+        "the buyer paid Arbitrum USDC, the filler got it minus the fee, the fee stays on Arbitrum; Base untouched")
+    record("H1_arbitrum_gamma", rec, o, chain="arbitrum", usdc=x / USDC, gamma=got / RAO, quote=a["out"] / RAO,
+           lock_kind=a["lock_kind"], quotes={q["filler"]: q["out"] / RAO for q in o["quotes"]})
+
+    section(f"H2 BSC: pay-in for TAO on subnet {plain} with 30 USDC on BSC (18 decimals there)")
+    x = 30 * 10**18
+    before, fee0 = S3H.tao_free(ss58_of("buyer")), coin_of("USDC", k["treasury"].address, "bsc")
+    rec = C.buy(k["buyer3"], plain, x, buyer_cold, want="tao", chain="bsc")
+    o = wait_status(rec["order"], done, 120)
+    show_history(o)
+    a = o["award"]
+    got = S3H.tao_free(ss58_of("buyer")) - before
+    worth = T.usdc_to_rao(30 * USDC)
+    chk(rec["status"] == "delivered" and o["status"] == "settled" and a["lock_kind"] == "tao",
+        f"order settled with a TAO lock ({o['status']})")
+    chk(got == a["out"] and worth * 95 // 100 <= got <= worth,
+        f"the buyer got {got / RAO:.9f} TAO, priced as 30 USD (18-decimal USDC read right)")
+    chk(coin_of("USDC", k["treasury"].address, "bsc") - fee0 == fee_of(x), "the fee was taken in BSC USDC")
+    record("H2_bsc_tao", rec, o, chain="bsc", usdc=x / 10**18, tao=got / RAO,
+           quotes={q["filler"]: q["out"] / RAO for q in o["quotes"]})
+
+    section("H3 BSC: a seller sells 0.05 TAO for BNB")
+    seller, tao = k["seller_evm"], RAO // 20
+    bsc = OUTSIDE["bsc"]
+    bnb0, fee0 = bsc.balance_wei(seller.address), coin_of("BNB", k["treasury"].address, "bsc")
+    rec = C.sell(seller, 0, tao, None, seller, token="BNB", chain="bsc")
+    o = wait_status(rec["order"], done, 120)
+    show_history(o)
+    a = o["award"]
+    x, worth = a["amount"], H.from_usd6("BNB", T.rao_to_usdc(tao), "bsc")
+    claim = next(t for t in rec["txs"] if t["name"] == "claim (seller)")
+    gas_wei = int(bsc.rpc_result("eth_getTransactionReceipt", [claim["tx"]])["effectiveGasPrice"], 16) * claim["gas"]
+    chk(rec["status"] == "claimed" and o["status"] == "settled" and a["lock_kind"] == "tao",
+        f"seller claimed the BNB; the filler took the TAO with the secret ({o['status']})")
+    chk(bsc.balance_wei(seller.address) - bnb0 == x - fee_of(x) - gas_wei and x >= worth * 97 // 100
+        and coin_of("BNB", k["treasury"].address, "bsc") - fee0 == fee_of(x),
+        f"seller got {(x - fee_of(x)) / 1e18:.6f} BNB for TAO worth {worth / 1e18:.6f} BNB; the fee was taken in BNB")
+    record("H3_bsc_sell_tao", rec, o, chain="bsc", tao=tao / RAO, bnb=x / 10**18,
+           quotes={q["filler"]: q["amount_out"] / 10**18 for q in o["quotes"]})
+
+
 def totals(k: dict, fees: int) -> None:
     section("Z  totals")
     chk(usdc_of(k["treasury"].address) == fees, f"the fees held for the treasury are exactly the USDC trades' fees "
         f"({fees / USDC} USDC)")
-    chk(all(coin_of(t, dep["escrow"]) == 0 for t in dep["tokens"]), "nothing left in HashEscrow but the fees, in "
-        f"any coin ({', '.join(dep['tokens'])})")
+    for chain, c in dep["chains"].items():
+        chk(all(coin_of(t, c["escrow"], chain) == 0 for t in c["tokens"]), f"nothing left in {chain}'s HashEscrow "
+            f"but the fees, in any coin ({', '.join(c['tokens'])})")
     hp_ck = mapped_account(dep["hashpayin"])
     chk(BT.balance_wei(dep["hashpayin"]) == 0 and stake_of(k["seller_hk"], hp_ck, NETUID) == 0
         and stake_of(k["plain_hk"], hp_ck, k["plain"]) == 0, "nothing left in HashPayIn: no TAO, no alpha")
@@ -343,6 +411,7 @@ def main() -> int:
                                50 * USDC, buyer_cold, buyer_hk, "alpha_to_gamma")
         fees += scenario_match(k, buyer_cold, buyer_hk)
         scenario_never_locks(k, buyer_cold, buyer_hk)
+        scenario_other_chains(k, buyer_cold, buyer_hk)
         totals(k, fees)
         ok = all(c["ok"] for c in results["checks"])
         section("STEP 5h PASS" if ok else "STEP 5h FAIL")
