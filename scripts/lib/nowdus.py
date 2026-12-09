@@ -320,6 +320,16 @@ def pool_deltas(netuid: int, b: int) -> dict:
     return {k: {f: p[k][f] - p[k - 1][f] for f in p[k]} for k in (b - 1, b, b + 1)}
 
 
+def no_trade_in(delta: dict, b: int, tol: int = 1_000) -> bool:
+    """Whether block b changed the pool like its neighbours (emission only, no trade), from
+    pool_deltas. The per-block emission swap can drift slowly, so block b may match the block
+    before, the block after, or lie on the line between them, each within `tol` rao."""
+    def near(x: int, y: int) -> bool:
+        return abs(x - y) <= tol
+    return all(near(delta[b][f], delta[b - 1][f]) or near(delta[b][f], delta[b + 1][f])
+               or near(2 * delta[b][f], delta[b - 1][f] + delta[b + 1][f]) for f in ("volume", "tao_in"))
+
+
 def wait_for_emission(hotkey: bytes, ref_coldkey: bytes, netuid: int, timeout: float = 60) -> int:
     """Wait for the next block in which stake on `hotkey` receives the subnet's emission, seen as a
     change in `ref_coldkey`'s stake (which nothing else may touch meanwhile), and return it.
@@ -374,3 +384,44 @@ def sim_mint_gamma_with_stake(netuid: int, alpha: int):
 def sim_sell_alpha(netuid: int, alpha: int) -> int:
     """TAO (rao) the pool would pay for `alpha` now."""
     return eth_call(ALPHA, "simSwapAlphaForTao(uint16,uint64)", (netuid, alpha), ("uint256",))
+
+
+def subnet_gamma_on(netuid: int) -> bool:
+    return bool(eth_call(GAMMA, "getGammaEnabled()", (), ("bool",))) and bool(
+        eth_call(SUBNET, "getSubnetGammaEnabled(uint16)", (netuid,), ("bool",)))
+
+
+def ensure_plain_subnet() -> tuple[int, bytes]:
+    """A second test subnet, without Gamma: owned by wallet 'owner2', registered and started if
+    there is none yet. Setup, not measured. Returns (netuid, owner hotkey pubkey)."""
+    import bittensor as bt
+    owner = ensure_wallet("owner2")
+    s = bt.Subtensor(WS)
+    netuids = [r["netuid"] for r in btcli("subnets", "list", json_out=True)]
+    mine = [n for n in netuids if n and str(s.query(("SubtensorModule", "SubnetOwner"), [n])) == owner]
+    if not mine:
+        btcli("tx", "transfer", "--dest", owner, "--amount-tao", "5000", "-w", "alice", "-y")
+        btcli("tx", "register-subnet", "-w", "owner2", "-H", "default", "-y")
+        netuids = [r["netuid"] for r in btcli("subnets", "list", json_out=True)]
+        mine = [n for n in netuids if n and str(s.query(("SubtensorModule", "SubnetOwner"), [n])) == owner]
+        check(bool(mine), "second test subnet registered")
+    netuid = mine[0]
+    if not s.query(("SubtensorModule", "SubtokenEnabled"), [netuid]):
+        for _ in range(60):
+            ok, out = btcli_try("tx", "start-call", "--netuid", str(netuid), "-w", "owner2", "-y")
+            if ok:
+                break
+            time.sleep(5)
+        check(bool(s.query(("SubtensorModule", "SubtokenEnabled"), [netuid])), f"subnet {netuid} started")
+    check(not subnet_gamma_on(netuid), f"subnet {netuid} has Gamma off")
+    return netuid, pub(str(s.query(("SubtensorModule", "SubnetOwnerHotkey"), [netuid])))
+
+
+def ensure_stake_evm(acct, hotkey: bytes, netuid: int, min_alpha: int, tao: int) -> int:
+    """Stake `tao` rao from an EVM key's own balance (staking precompile) if it holds less than
+    `min_alpha` on the hotkey. Setup, not measured. Returns the alpha held."""
+    ck = mapped_account(acct.address)
+    if stake_of(hotkey, ck, netuid) < min_alpha:
+        rc = BT.tx(acct, STAKING, "addStake(bytes32,uint256,uint256)", (hotkey, tao, netuid))
+        check(rc["status_ok"], f"staked {tao / RAO} TAO on subnet {netuid} from the EVM key")
+    return stake_of(hotkey, ck, netuid)

@@ -213,10 +213,8 @@ def main() -> None:
     for k in (b - 1, b, b + 1):
         say(f"  block {k}{' (fill)' if k == b else '       '}: TAO in pool {delta[k]['tao_in']:+,} rao, "
             f"alpha in pool {delta[k]['alpha_in']:+,}, volume {delta[k]['volume']:+,}")
-    chk(delta[b]["volume"] == delta[b - 1]["volume"],
-        "fill block's pool volume grew only by the block emission, as in the block before")
-    chk(delta[b]["tao_in"] == delta[b - 1]["tao_in"],
-        "fill block's TAO-in-pool change equals a normal block's (emission only)")
+    chk(no_trade_in(delta, b),
+        "fill block's pool volume and TAO in pool changed like the blocks around it (emission only, no trade)")
     results["pool_deltas"] = {str(k): v for k, v in delta.items()}
 
     section("the service subnet owner signed nothing")

@@ -38,7 +38,7 @@ from common import (CONFIG, DEPLOY_FILE, USDC, addr32, b32, gateway_url, http, h
                     validator_url)
 from nowdus import (ALPHA, BASE, BASE_RPC, BT, RAO, ROOT, STAKING, TAO_USD_PRICE, WEI_PER_RAO,  # noqa: E402
                     CheckFailed, btcli, calldata, check, ensure_hotkey, ensure_seller, eth_call, evm_key, feed_price,
-                    gamma_deposit, gamma_str, logs_of, mapped_account, no_emission_in, pool_deltas, pub, say, section, selector,
+                    gamma_deposit, gamma_str, logs_of, mapped_account, no_emission_in, no_trade_in, pool_deltas, pub, say, section, selector,
                     sim_mint_gamma, sim_sell_alpha, ss58_of, stake_of, wait_for_emission)
 
 NETUID = int(sys.argv[1]) if len(sys.argv) > 1 else 2
@@ -483,7 +483,7 @@ def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> dict:
     for blk in (b - 1, b, b + 1):
         say(f"  block {blk}{' (burn)' if blk == b else '       '}: TAO in pool {delta[blk]['tao_in']:+,} rao, "
             f"alpha in pool {delta[blk]['alpha_in']:+,}, volume {delta[blk]['volume']:+,}")
-    chk(delta[b]["volume"] == delta[b - 1]["volume"] and delta[b]["tao_in"] == delta[b - 1]["tao_in"],
+    chk(no_trade_in(delta, b),
         "no trade in the subnet's pool (the burn block changed it like a normal block: emission only)")
     co = get_order(co["id"])
     chk(next(m for m in co["matches"] if m["pay_in"] == o["id"])["status"] == "settled"
