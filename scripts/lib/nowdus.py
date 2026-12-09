@@ -303,6 +303,64 @@ def pool_at(netuid: int, block: int) -> dict:
             "volume": eth_call(ALPHA, "getSubnetVolume(uint16)", (netuid,), ("uint256",), block=block)}
 
 
+
+def pool_deltas(netuid: int, b: int) -> dict:
+    """Per-block change of the pool's reserves and volume in blocks b-1, b and b+1 (waits for b+1).
+    The pool gets emission every block, so "no trade in block b" means block b changed like its
+    neighbours."""
+    while block_number() < b + 1:
+        time.sleep(0.25)
+    p = {k: pool_at(netuid, k) for k in (b - 2, b - 1, b, b + 1)}
+    return {k: {f: p[k][f] - p[k - 1][f] for f in p[k]} for k in (b - 1, b, b + 1)}
+
+
+def wait_for_emission(hotkey: bytes, ref_coldkey: bytes, netuid: int, timeout: float = 60) -> int:
+    """Wait for the next block in which stake on `hotkey` receives the subnet's emission, seen as a
+    change in `ref_coldkey`'s stake (which nothing else may touch meanwhile), and return it.
+    Sending a transaction right after keeps a before/after stake check clear of emission, which
+    comes every 10 blocks on this localnet."""
+    b = block_number()
+    s = stake_of(hotkey, ref_coldkey, netuid, b)
+    end = time.time() + timeout
+    while time.time() < end:
+        time.sleep(0.1)
+        while b < block_number():
+            b += 1
+            nxt = stake_of(hotkey, ref_coldkey, netuid, b)
+            if nxt != s:
+                return b
+            s = nxt
+    raise CheckFailed("no emission seen on the hotkey")
+
+
+def no_emission_in(block: int, hotkey: bytes, ref_coldkey: bytes, netuid: int) -> bool:
+    return stake_of(hotkey, ref_coldkey, netuid, block) == stake_of(hotkey, ref_coldkey, netuid, block - 1)
+
+def ensure_seller(netuid: int, min_alpha: int = 5 * RAO):
+    """The test seller, a subnet validator with alpha: coldkey 'seller' with hotkey 'default'
+    registered on the subnet, and alpha on that hotkey held by the seller's EVM key (moved there
+    with transfer_stake: same subnet, no pool trade). Setup, not measured.
+    Returns (coldkey ss58, hotkey pubkey, EVM key)."""
+    seller = ensure_wallet("seller")
+    hk_ss58 = ss58_of("seller", "default")
+    hk = pub(hk_ss58)
+    acct = evm_key("seller_evm")
+    mirror = h160_to_ss58(acct.address)
+    if stake_of(hk, pub(mirror), netuid) < min_alpha:
+        btcli("tx", "transfer", "--dest", seller, "--amount-tao", "1500", "-w", "alice", "-y")
+        btcli("tx", "transfer", "--dest", mirror, "--amount-tao", "10", "-w", "alice", "-y")
+        if not hotkey_owner(hk)[0]:
+            # btcli insists on MEV-shielding burned_register, and shielded calls are unreliable
+            # on the fast-block localnet; EVM transactions are not shielded.
+            rc = BT.tx(acct, NEURON, "burnedRegister(uint16,bytes32)", (netuid, hk))
+            check(rc["status_ok"] and hotkey_owner(hk)[0], "seller's hotkey registered on the subnet")
+        btcli("stake", "add", "--netuid", str(netuid), "--hotkey", hk_ss58, "--amount-tao", "300",
+              "-w", "seller", "-y", "--no-slippage-protection", "--no-mev-shield")
+        held = stake_of(hk, pub(seller), netuid)
+        btcli("tx", "transfer-stake", "--dest", mirror, "--hotkey", hk_ss58, "--netuid", str(netuid),
+              "--amount-alpha", f"{held / RAO * 0.99:.9f}", "-w", "seller", "-y", "--no-mev-shield")
+    return seller, hk, acct
+
 def sim_mint_gamma_with_stake(netuid: int, alpha: int):
     return eth_call(GAMMA, "simMintGammaWithStake(uint16,uint64)", (netuid, alpha), ("uint64", "uint64", "uint64"))
 

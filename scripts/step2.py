@@ -98,22 +98,7 @@ def main() -> None:
     say(f"  treasury {treasury}")
 
     section("seller setup: a validator with alpha on the service subnet (setup, not measured)")
-    if stake(seller_hk, pub(seller_mirror)) < 5 * RAO:
-        btcli("tx", "transfer", "--dest", seller, "--amount-tao", "1500", "-w", "alice", "-y")
-        if not hotkey_owner(seller_hk)[0]:
-            # Register the seller's hotkey from its EVM key. btcli insists on MEV-shielding
-            # burned_register, and shielded calls are unreliable on the fast-block localnet;
-            # EVM transactions are not shielded.
-            rc = tx(seller_evm, NEURON, "burnedRegister(uint16,bytes32)", (NETUID, seller_hk),
-                    name="seller_burned_register")
-            chk(rc["status_ok"] and hotkey_owner(seller_hk)[0], "seller's hotkey registered on the subnet")
-        btcli("stake", "add", "--netuid", str(NETUID), "--hotkey", seller_hk_ss58, "--amount-tao", "300",
-              "-w", "seller", "-y", "--no-slippage-protection", "--no-mev-shield")
-        held = stake(seller_hk, pub(seller))
-        say(f"  seller staked: {held / RAO:,.4f} alpha on its own hotkey")
-        # Move the alpha to the seller's EVM key (same subnet: no pool trade).
-        btcli("tx", "transfer-stake", "--dest", seller_mirror, "--hotkey", seller_hk_ss58,
-              "--netuid", str(NETUID), "--amount-alpha", f"{held / RAO * 0.99:.9f}", "-w", "seller", "-y", "--no-mev-shield")
+    ensure_seller(NETUID)
     seller_alpha = stake(seller_hk, pub(seller_mirror))
     say(f"  seller's EVM key holds {seller_alpha / RAO:,.4f} alpha on {seller_hk_ss58}")
     chk(seller_alpha > 0, "seller's EVM key holds alpha stake")
@@ -189,6 +174,7 @@ def main() -> None:
     s = {"seller_alpha": stake(seller_hk, pub(seller_mirror)), "seller_usdc": usdc_of(token, seller_evm.address),
          "treasury_usdc": usdc_of(token, treasury), "match_usdc": usdc_of(token, match),
          "buyer_deposit": gamma_deposit(NETUID, buyer_hk)}
+    wait_for_emission(seller_hk, pub(seller), NETUID)  # keep the stake check clear of emission
     rc = tx(seller_evm, match, "fill(uint256,bytes32,uint64)", (oid, seller_hk, alpha_needed), name="fill")
     chk(rc["status_ok"], "one transaction, success")
     ev = logs_of(rc, MATCHED_EVENT, ["bytes32", "uint64", "uint64", "uint128", "uint128"])
@@ -208,6 +194,7 @@ def main() -> None:
         "treasury has the fee (5 USDC)")
     chk(usdc_of(token, match) == s["match_usdc"] - ORDER_USDC, "nothing left in escrow for this order")
     b = rc["block"]
+    chk(no_emission_in(b, seller_hk, pub(seller), NETUID), f"block {b} had no emission on the hotkey")
     lost = stake(seller_hk, pub(seller_mirror), b - 1) - stake(seller_hk, pub(seller_mirror), b)
     say(f"  seller's stake, block {b - 1} -> {b}: -{lost / RAO:.9f} alpha (burned {alpha_burned / RAO:.9f})")
     results["stake_transfer_rounding_rao"] = lost - alpha_burned
