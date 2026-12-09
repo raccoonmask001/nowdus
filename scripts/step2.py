@@ -101,8 +101,12 @@ def main() -> None:
     if stake(seller_hk, pub(seller_mirror)) < 5 * RAO:
         btcli("tx", "transfer", "--dest", seller, "--amount-tao", "1500", "-w", "alice", "-y")
         if not hotkey_owner(seller_hk)[0]:
-            btcli("tx", "burned-register", "--netuid", str(NETUID), "--hotkey", "seller/default",
-                  "-w", "seller", "-y", "--no-mev-shield")
+            # Register the seller's hotkey from its EVM key. btcli insists on MEV-shielding
+            # burned_register, and shielded calls are unreliable on the fast-block localnet;
+            # EVM transactions are not shielded.
+            rc = tx(seller_evm, NEURON, "burnedRegister(uint16,bytes32)", (NETUID, seller_hk),
+                    name="seller_burned_register")
+            chk(rc["status_ok"] and hotkey_owner(seller_hk)[0], "seller's hotkey registered on the subnet")
         btcli("stake", "add", "--netuid", str(NETUID), "--hotkey", seller_hk_ss58, "--amount-tao", "300",
               "-w", "seller", "-y", "--no-slippage-protection", "--no-mev-shield")
         held = stake(seller_hk, pub(seller))
