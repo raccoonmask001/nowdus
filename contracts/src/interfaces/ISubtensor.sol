@@ -47,3 +47,11 @@ interface IStakingV2 {
 interface IAddressMapping {
     function addressMapping(address target_address) external view returns (bytes32);
 }
+
+// From precompiles/src/solidity/balanceTransfer.sol at release 498.
+address constant IBALANCE_TRANSFER_ADDRESS = 0x0000000000000000000000000000000000000800;
+
+interface IBalanceTransfer {
+    /// Sends msg.value (TAO) from the caller to the Substrate account `data`.
+    function transfer(bytes32 data) external payable;
+}

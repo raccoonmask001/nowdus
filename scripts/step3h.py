@@ -1,0 +1,552 @@
+"""Step 3h: the step 3 trades settled with hash locks, with no attester and no validator key.
+
+Each trade is locked on both chains under one hash, keccak256(secret). The customer (buyer or
+seller) makes the secret and locks first with the longer deadline. The other side locks second,
+with a shorter deadline. The customer reveals the secret to take what it is owed; that reveal
+publishes the secret, and the other side uses it to take its payment on the other chain. If
+anyone stops halfway, every lock goes back to whoever made it after its deadline. No key, ours
+or anyone's, can send locked money anywhere else.
+
+  A pay-in     buyer locks USDC on Base; filler locks TAO on Bittensor for the buyer's Gamma;
+               buyer reveals on Bittensor (Gamma delivered); filler claims the USDC on Base.
+  B cash-out   seller locks alpha on Bittensor for the filler; filler locks USDC on Base for the
+               seller; seller claims the USDC on Base; filler reveals on Bittensor (alpha delivered).
+  C match      buyer locks USDC on Base for the seller; seller locks alpha on Bittensor to be
+               burned into the buyer's Gamma; buyer reveals (burn, no pool trade); seller claims.
+  D failures   the filler never locks; the buyer never reveals; the Gamma can't be minted when
+               the buyer reveals (stale price): the buyer gets the TAO instead.
+  E no access  contracts have no admin, upgrade or other way out; outsiders can't move funds.
+
+The auction and matching (gateway, filler bots) are as in step 3 and hold no funds; this step
+tests only the settlement, so this script plays every party, each with its own key only.
+Run after step0.sh and step 2 (or step 3). Usage: step3h.py [netuid]
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
+
+import bittensor as bt  # noqa: E402
+import step3 as S3  # noqa: E402
+from bittensor.evm.addresses import h160_to_ss58  # noqa: E402
+from eth_abi import decode, encode  # noqa: E402
+from eth_utils import keccak  # noqa: E402
+
+from common import CONFIG, USDC, hx  # noqa: E402
+from nowdus import (ALPHA, BASE, BT, RAO, ROOT, STAKING, WEI_PER_RAO, CheckFailed, artifact,  # noqa: E402
+                    calldata, ensure_hotkey, ensure_seller, eth_call, evm_key, feed_price, gamma_deposit,
+                    gamma_str, logs_of, mapped_account, no_emission_in, pool_deltas, price_age, pub, say, section,
+                    selector, sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, ss58_of, stake_of,
+                    wait_for_emission, WS)
+
+NETUID = S3.NETUID
+STAMP = time.strftime("%Y%m%d-%H%M%S")
+RUN = ROOT / "runs" / f"step3h-{STAMP}"
+FEE_BPS = CONFIG["escrow"]["fee_bps"]
+FALLBACK_DELAY_S = 30  # test value; in production something like a day
+SPREAD_BPS = 100  # filler-a's spread, as in step 3
+BASE_LOCK = ("address", "uint64", "bool", "address", "uint128", "bytes32")
+BT_LOCK = ("uint8", "uint8", "address", "uint64", "uint64", "uint64", "uint64", "bytes32", "bytes32", "bytes32",
+           "bytes32")
+KIND = {1: "TaoToGamma", 2: "AlphaToGamma", 3: "Alpha"}
+STATE = {0: "None", 1: "Locked", 2: "Revealed", 3: "Delivered", 4: "Refunded"}
+ERRORS = {"0x" + selector(f"{e}()").hex(): e for e in (
+    "BadLock", "IdTaken", "NotLocked", "AlreadySettled", "DeadlinePassed", "DeadlineNotPassed", "WrongSecret",
+    "WrongState", "TooEarly", "NoFallback", "RefundFailed", "NothingMinted", "NoAlphaReceived")}
+
+results = S3.results
+results.update(step="3h", flows={}, txs={})
+dep = S3.dep
+
+
+def chk(ok: bool, what: str) -> None:
+    S3.chk(ok, what)
+
+
+def note(flow: str, name: str, chain: str, rc: dict) -> dict:
+    S3.note_tx(flow, name, chain, rc)
+    return rc
+
+
+def lock_id(locker: str, hashlock: bytes) -> bytes:
+    return keccak(encode(["address", "bytes32"], [locker, hashlock]))
+
+
+def new_secret() -> tuple[bytes, bytes]:
+    s = secrets.token_bytes(32)
+    return s, keccak(s)
+
+
+def bt_now() -> int:
+    return int(BT.rpc_result("eth_getBlockByNumber", ["latest", False])["timestamp"], 16)
+
+
+def base_lock(lid: bytes) -> dict:
+    payer, deadline, settled, payee, amount, h = BASE.call(dep["escrow"], "locks(bytes32)", (lid,), BASE_LOCK)
+    return {"payer": payer.lower(), "deadline": deadline, "settled": settled, "payee": payee.lower(),
+            "amount": amount, "hashlock": h}
+
+
+def bt_lock(lid: bytes) -> dict:
+    r = BT.call(dep["hashpayin"], "locks(bytes32)", (lid,), BT_LOCK)
+    keys = ("kind", "state", "locker", "deadline", "amount", "min_gamma", "revealed_at", "hashlock", "coldkey",
+            "hotkey", "stake_hotkey")
+    d = dict(zip(keys, r))
+    d["kind"], d["state"], d["locker"] = KIND.get(d["kind"]), STATE[d["state"]], d["locker"].lower()
+    return d
+
+
+def call_error(chain, to: str, sender: str, sig: str, args: tuple) -> str | None:
+    """The error a call would revert with (eth_call), or None if it would succeed."""
+    r = chain.rpc("eth_call", [{"from": sender, "to": to, "data": "0x" + calldata(sig, args).hex()}, "latest"])
+    if "error" not in r:
+        return None
+    data = r["error"].get("data") or ""
+    if isinstance(data, dict):
+        data = data.get("data", "")
+    return ERRORS.get(data[:10], data[:10] or r["error"].get("message"))
+
+
+def lock_usdc(flow: str, payer, hashlock: bytes, payee: str, amount: int, deadline: int, who: str) -> bytes:
+    note(flow, f"approve USDC ({who})", "base",
+         BASE.tx(payer, dep["usdc"], "approve(address,uint256)", (dep["escrow"], amount)))
+    rc = note(flow, f"lock USDC ({who})", "base",
+              BASE.tx(payer, dep["escrow"], "lock(bytes32,address,uint128,uint64)", (hashlock, payee, amount, deadline)))
+    check_ok(rc, f"{flow}: {who} locked {amount / USDC:,.2f} USDC on Base under the hash")
+    return lock_id(payer.address, hashlock)
+
+
+def check_ok(rc: dict, what: str) -> None:
+    chk(rc["status_ok"], what)
+
+
+def revealed_secret(lid: bytes) -> bytes:
+    """The secret, as the other side reads it from the Bittensor chain."""
+    logs = BT.rpc_result("eth_getLogs", [{"address": dep["hashpayin"], "fromBlock": hex(max(0, BT.block_number() - 400)),
+                                          "toBlock": "latest",
+                                          "topics": ["0x" + keccak(text="Revealed(bytes32,bytes32)").hex(), hx(lid)]}])
+    return bytes.fromhex(logs[-1]["data"][2:66])
+
+
+def claimed_secret(lid: bytes) -> bytes:
+    """The secret, as the other side reads it from Base."""
+    logs = BASE.rpc_result("eth_getLogs", [{"address": dep["escrow"], "fromBlock": "0x0", "toBlock": "latest",
+                                            "topics": ["0x" + keccak(text="Claimed(bytes32,address,uint128,uint128,"
+                                                                          "bytes32)").hex(), hx(lid)]}])
+    return decode(["uint128", "uint128", "bytes32"], bytes.fromhex(logs[-1]["data"][2:]))[2]
+
+
+def usdc_of(addr: str) -> int:
+    return S3.usdc_of(addr)
+
+
+_native = None
+
+
+def tao_free(ss58: str) -> int:
+    global _native
+    if _native is None:
+        _native = bt.Subtensor(WS)
+    return int(_native.query(("System", "Account"), [ss58])["data"]["free"])
+
+
+# ---------- setup ----------
+
+def setup() -> dict:
+    section("Base stand-in: anvil, mock USDC, HashEscrow (no attester)")
+    if S3._port_open():
+        raise SystemExit("something already listens on the Base RPC port; stop it first")
+    S3.start("anvil", S3.ANVIL, "--port", S3.BASE_RPC.rsplit(":", 1)[1], "--chain-id", str(CONFIG["base_chain_id"]),
+             "--dump-state", str(RUN / "anvil-state.json"))
+    S3.wait_for("anvil", lambda: int(BASE.rpc_result("eth_chainId", []), 16) == CONFIG["base_chain_id"])
+    k = {n: evm_key(n) for n in ("base_deployer", "buyer3", "filler-a", "treasury", "payer", "outsider")}
+    seller, seller_hk, seller_evm = ensure_seller(NETUID)
+    k["seller_evm"] = seller_evm
+    for acct in k.values():
+        BASE.rpc_result("anvil_setBalance", [acct.address, hex(100 * 10**18)])
+    rc = BASE.deploy(k["base_deployer"], "MockUSDC", [], [])
+    note("setup", "deploy MockUSDC", "base", rc)
+    usdc = rc["contractAddress"]
+    rc = BASE.deploy(k["base_deployer"], "HashEscrow", ["address", "address", "uint16"],
+                     [usdc, k["treasury"].address, FEE_BPS])
+    note("setup", "deploy HashEscrow", "base", rc)
+    escrow = rc["contractAddress"]
+    for n, amount in (("buyer3", 10_000), ("filler-a", 5_000), ("outsider", 1_000)):
+        BASE.tx(k["base_deployer"], usdc, "mint(address,uint256)", (k[n].address, amount * USDC))
+    say(f"  USDC {usdc}, HashEscrow {escrow} (fee {FEE_BPS} bps)")
+
+    section("Bittensor chain: HashPayIn, filler funds")
+    feed_price()
+    # The buyer pays in USDC on Base but sends its reveal on Bittensor, so it needs a little TAO
+    # for gas there (about 0.001 TAO per trade).
+    for n, tao in (("payer", 20), ("filler-a", 30), ("seller_evm", 5), ("buyer3", 1)):
+        S3.fund_bt(k[n], tao)
+    pool = secrets.token_bytes(32)
+    rc = BT.deploy(k["payer"], "HashPayIn", ["uint16", "bytes32", "uint64"], [NETUID, pool, FALLBACK_DELAY_S])
+    note("setup", "deploy HashPayIn", "bittensor", rc)
+    hp = rc["contractAddress"]
+    say(f"  HashPayIn {hp} (fallback after {FALLBACK_DELAY_S} s, test value)")
+    dep.update(usdc=usdc, escrow=escrow, hashpayin=hp, treasury=k["treasury"].address, netuid=NETUID,
+               base_chain_id=CONFIG["base_chain_id"], pool_hotkey=hx(pool))
+    k.update(seller_coldkey=seller, seller_hk=seller_hk)
+    return k
+
+
+# ---------- E (static part): no way out but the lock's parties ----------
+
+def opcodes(code: bytes) -> set[int]:
+    """Opcodes of deployed bytecode, skipping PUSH data and the trailing metadata."""
+    if len(code) > 2:
+        code = code[:-(int.from_bytes(code[-2:], "big") + 2)]
+    ops, i = set(), 0
+    while i < len(code):
+        op = code[i]
+        ops.add(op)
+        i += 1 + (op - 0x5F if 0x60 <= op <= 0x7F else 0)
+    return ops
+
+
+def scenario_no_access() -> None:
+    section("E  no access: what the contracts can do with locked money")
+    want = {"HashEscrow": {"usdc", "treasury", "feeBps", "locks", "lockId", "lock", "claim", "refund"},
+            "HashPayIn": {"netuid", "fallbackDelay", "locks", "lockedAlpha", "lockId", "lockTao", "lockAlphaForGamma", "lockAlpha",
+                          "reveal", "deliver", "deliverPlain", "refund", "poolHotkey", "self", "poolBalance"}}
+    for name, chain, addr in (("HashEscrow", BASE, dep["escrow"]), ("HashPayIn", BT, dep["hashpayin"])):
+        fns = {e["name"] for e in artifact(name)["abi"] if e["type"] == "function"}
+        say(f"  {name} functions: {', '.join(sorted(fns))}")
+        chk(fns == want[name], f"{name} has no owner, admin, upgrade, pause or withdraw function")
+        code = bytes.fromhex(chain.rpc_result("eth_getCode", [addr, "latest"])[2:])
+        bad = opcodes(code) & {0xF4, 0xF2, 0xFF}  # DELEGATECALL, CALLCODE, SELFDESTRUCT
+        chk(not bad, f"{name} deployed code has no DELEGATECALL, CALLCODE or SELFDESTRUCT (it cannot be swapped "
+            "or removed)")
+    results["flows"]["E_no_access"] = {"functions": {n: sorted(v) for n, v in want.items()}}
+
+
+# ---------- A pay-in ----------
+
+def scenario_pay_in(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> dict:
+    section("A  pay-in: 100 USDC for Gamma, settled by hash locks")
+    flow = "A_pay_in"
+    results["flows"][flow] = {}
+    x = 100 * USDC
+    buyer, filler, out = k["buyer3"], k["filler-a"], k["outsider"]
+    s, h = new_secret()
+    rao = S3.usdc_to_rao(x * (10_000 - FEE_BPS) * (10_000 - SPREAD_BPS) // 10_000**2)
+    quote = sim_mint_gamma(NETUID, rao)[2]
+    ref = sim_mint_gamma(NETUID, S3.usdc_to_rao(x))[2]
+    say(f"  filler-a quotes {gamma_str(quote)} Gamma (the pool: {gamma_str(ref)} for 100 USD of TAO)")
+    bal = {"buyer": usdc_of(buyer.address), "filler": usdc_of(filler.address), "treasury": usdc_of(k["treasury"].address),
+           "deposit": gamma_deposit(NETUID, buyer_hk)["balance"], "filler_tao": BT.balance_wei(filler.address)}
+    t1 = S3.base_now() + 600
+    bid = lock_usdc(flow, buyer, h, filler.address, x, t1, "buyer")
+
+    # The filler checks the lock on Base itself, then locks its TAO on Bittensor.
+    lk = base_lock(bid)
+    chk(lk["payee"] == filler.address.lower() and lk["amount"] == x and lk["hashlock"] == h and not lk["settled"]
+        and lk["deadline"] >= S3.base_now() + 500, "filler checked the buyer's lock on Base: payee, amount, hash, "
+        "deadline")
+    locked_rao = rao * 1_005 // 1_000  # a small cushion for the price moving before the reveal
+    t2 = bt_now() + 300
+    rc = note(flow, "lockTao (filler-a)", "bittensor",
+              BT.tx(filler, dep["hashpayin"], "lockTao(bytes32,bytes32,bytes32,uint64,uint64)",
+                    (h, buyer_cold, buyer_hk, quote, t2), value_wei=locked_rao * WEI_PER_RAO))
+    check_ok(rc, "filler-a locked its TAO on Bittensor for the buyer's deposit, under the same hash")
+    tid = lock_id(filler.address, h)
+
+    # The buyer checks the filler's lock on Bittensor before revealing anything.
+    bl = bt_lock(tid)
+    chk(bl["kind"] == "TaoToGamma" and bl["state"] == "Locked" and bl["coldkey"] == buyer_cold
+        and bl["hotkey"] == buyer_hk and bl["min_gamma"] >= quote and bl["hashlock"] == h
+        and bl["deadline"] >= bt_now() + 120 and bl["deadline"] + 120 <= t1,
+        "buyer checked the filler's lock: its deposit, at least the quote, same hash, deadline well before its own")
+    err = call_error(BASE, dep["escrow"], out.address, "claim(bytes32,bytes32)", (bid, secrets.token_bytes(32)))
+    chk(err == "WrongSecret", f"an outsider's claim on Base with a wrong secret: reverts {err}")
+    err = call_error(BASE, dep["escrow"], out.address, "refund(bytes32)", (bid,))
+    chk(err == "DeadlineNotPassed", f"refund before the deadline: reverts {err}")
+    err = call_error(BT, dep["hashpayin"], out.address, "refund(bytes32)", (tid,))
+    chk(err == "DeadlineNotPassed", f"refund of the filler's lock before its deadline: reverts {err}")
+    err = call_error(BT, dep["hashpayin"], out.address, "deliver(bytes32)", (tid,))
+    chk(err == "WrongState", f"deliver before the reveal: reverts {err}")
+
+    rc_r = note(flow, "reveal (buyer)", "bittensor", BT.tx(buyer, dep["hashpayin"], "reveal(bytes32,bytes32)", (tid, s)))
+    rc_d = note(flow, "deliver (buyer)", "bittensor", BT.tx(buyer, dep["hashpayin"], "deliver(bytes32)", (tid,)))
+    chk(rc_r["status_ok"] and rc_d["status_ok"], "buyer revealed the secret on Bittensor and the Gamma was delivered")
+
+    # The filler reads the secret from Bittensor and claims the USDC on Base.
+    s2 = revealed_secret(tid)
+    rc_c = note(flow, "claim (filler-a)", "base", BASE.tx(filler, dep["escrow"], "claim(bytes32,bytes32)", (bid, s2)))
+    check_ok(rc_c, "filler-a read the secret on Bittensor and claimed the USDC on Base")
+    got = gamma_deposit(NETUID, buyer_hk)["balance"] - bal["deposit"]
+    fee = x * FEE_BPS // 10_000
+    say(f"  buyer got {gamma_str(got)} Gamma for 100 USDC (quote {gamma_str(quote)})")
+    chk(got >= quote, "buyer's deposit got at least the quoted Gamma")
+    chk(usdc_of(buyer.address) - bal["buyer"] == -x and usdc_of(filler.address) - bal["filler"] == x - fee
+        and usdc_of(k["treasury"].address) - bal["treasury"] == fee,
+        "buyer paid 100 USDC; filler-a got 99.50; treasury got the 0.50 fee")
+    spent = (bal["filler_tao"] - BT.balance_wei(filler.address)) // WEI_PER_RAO
+    chk(abs(spent - locked_rao - rc["fee_wei"] // WEI_PER_RAO) <= 1, "filler-a paid exactly the TAO it locked, plus gas")
+    chk(BT.balance_wei(dep["hashpayin"]) == 0 and usdc_of(dep["escrow"]) == 0
+        and eth_call(dep["hashpayin"], "poolBalance(uint16)", (NETUID,), ("uint64",)) == 0,
+        "nothing left in either contract")
+    err = call_error(BASE, dep["escrow"], out.address, "claim(bytes32,bytes32)", (bid, s))
+    chk(err == "AlreadySettled", f"claiming again with the now public secret: reverts {err}")
+    results["flows"][flow].update(usdc=x / USDC, gamma=got / RAO, quote_gamma=quote / RAO, pool_gamma=ref / RAO,
+                                  tao_locked=locked_rao / RAO, fee_usdc=fee / USDC)
+    return {"fee": fee}
+
+
+# ---------- B cash-out ----------
+
+def scenario_cash_out(k: dict) -> dict:
+    section("B  cash-out: a seller sells about 75 USD of alpha for USDC, settled by hash locks")
+    flow = "B_cash_out"
+    results["flows"][flow] = {}
+    seller, filler, hk = k["seller_evm"], k["filler-a"], k["seller_hk"]
+    alpha = S3.alpha_for_usd(75)
+    usdc_out = S3.rao_to_usdc(sim_sell_alpha(NETUID, alpha)) * (10_000 - SPREAD_BPS) // 10_000
+    s, h = new_secret()
+    filler_cold = mapped_account(filler.address)
+    say(f"  {alpha / RAO:.6f} alpha; filler-a bids {usdc_out / USDC:,.2f} USDC")
+    bal = {"seller": usdc_of(seller.address), "filler": usdc_of(filler.address),
+           "treasury": usdc_of(k["treasury"].address)}
+
+    note(flow, "approve alpha for HashPayIn (seller)", "bittensor",
+         BT.tx(seller, STAKING, "approve(address,uint256,uint256)", (dep["hashpayin"], NETUID, alpha)))
+    t1 = bt_now() + 600
+    rc = note(flow, "lockAlpha (seller)", "bittensor",
+              BT.tx(seller, dep["hashpayin"], "lockAlpha(bytes32,bytes32,bytes32,uint64,uint64)",
+                    (h, filler_cold, hk, alpha, t1)))
+    check_ok(rc, "seller locked its alpha on Bittensor for filler-a's coldkey, under the hash")
+    sid = lock_id(seller.address, h)
+
+    bl = bt_lock(sid)
+    chk(bl["kind"] == "Alpha" and bl["state"] == "Locked" and bl["coldkey"] == filler_cold and bl["stake_hotkey"] == hk
+        and bl["amount"] >= alpha - 1 and bl["hashlock"] == h and bl["deadline"] >= bt_now() + 500,
+        "filler-a checked the seller's lock on Bittensor: its coldkey, the alpha, the hash, the deadline")
+    t2 = S3.base_now() + 300
+    fid = lock_usdc(flow, filler, h, seller.address, usdc_out, t2, "filler-a")
+    lk = base_lock(fid)
+    chk(lk["payee"] == seller.address.lower() and lk["amount"] == usdc_out and lk["hashlock"] == h
+        and lk["deadline"] >= S3.base_now() + 120, "seller checked filler-a's lock on Base")
+
+    rc_c = note(flow, "claim (seller)", "base", BASE.tx(seller, dep["escrow"], "claim(bytes32,bytes32)", (fid, s)))
+    check_ok(rc_c, "seller claimed the USDC on Base with its secret")
+    s2 = claimed_secret(fid)
+    rc_r = note(flow, "reveal (filler-a)", "bittensor",
+                BT.tx(filler, dep["hashpayin"], "reveal(bytes32,bytes32)", (sid, s2)))
+    ref_ck = pub(k["seller_coldkey"])  # another staker on the hotkey, untouched here
+    wait_for_emission(hk, ref_ck, NETUID)
+    rc_d = note(flow, "deliver (filler-a)", "bittensor", BT.tx(filler, dep["hashpayin"], "deliver(bytes32)", (sid,)))
+    chk(rc_r["status_ok"] and rc_d["status_ok"], "filler-a read the secret on Base and took the alpha on Bittensor")
+    b = rc_d["block"]
+    moved = stake_of(hk, filler_cold, NETUID, b) - stake_of(hk, filler_cold, NETUID, b - 1)
+    delivered = logs_of(rc_d, "Delivered(bytes32,uint64,bool)", ["uint64", "bool"])[0][0]
+    say(f"  locked {bl['amount']:,} rao of alpha; delivered {delivered:,} (with the emission it earned while locked)")
+    chk(no_emission_in(b, hk, ref_ck, NETUID) and abs(moved - delivered) <= 1 and delivered >= bl["amount"],
+        f"filler-a's coldkey got the locked alpha and its emission (block {b}, no emission in it, ±1 rao)")
+    hp_self = mapped_account(dep["hashpayin"])
+    chk(stake_of(hk, hp_self, NETUID) == 0, "HashPayIn holds no alpha afterwards (no emission left behind)")
+    fee = usdc_out * FEE_BPS // 10_000
+    chk(usdc_of(seller.address) - bal["seller"] == usdc_out - fee and bal["filler"] - usdc_of(filler.address) == usdc_out
+        and usdc_of(k["treasury"].address) - bal["treasury"] == fee,
+        "seller got the bid minus the 0.5% fee; filler-a paid its bid; treasury got the fee")
+    chk(usdc_of(dep["escrow"]) == 0, "nothing left in the escrow")
+    results["flows"][flow].update(alpha=alpha / RAO, usdc_bid=usdc_out / USDC, fee_usdc=fee / USDC)
+    return {"fee": fee}
+
+
+# ---------- C match ----------
+
+def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> dict:
+    section("C  match: 200 USDC against a seller's alpha, burned into the buyer's Gamma; settled by hash locks")
+    flow = "C_match"
+    results["flows"][flow] = {}
+    buyer, seller, hk, out = k["buyer3"], k["seller_evm"], k["seller_hk"], k["outsider"]
+    x = 200 * USDC
+    spot = eth_call(ALPHA, "getAlphaPrice(uint16)", (NETUID,), ("uint256",)) // RAO
+    limit = S3.rao_to_usdc(spot) * 998 // 1_000
+    alpha = -(-(x * (10_000 - FEE_BPS) // 10_000) * RAO // limit)
+    min_gamma = sim_mint_gamma_with_stake(NETUID, alpha)[2] * 9_950 // 10_000
+    s, h = new_secret()
+    bal = {"buyer": usdc_of(buyer.address), "seller": usdc_of(seller.address), "outsider": usdc_of(out.address),
+           "treasury": usdc_of(k["treasury"].address), "deposit": gamma_deposit(NETUID, buyer_hk)["balance"]}
+    say(f"  seller sells {alpha / RAO:.6f} alpha at {limit / USDC:,.2f} USD/alpha; buyer gets at least "
+        f"{gamma_str(min_gamma)} Gamma")
+    t1 = S3.base_now() + 600
+    bid = lock_usdc(flow, buyer, h, seller.address, x, t1, "buyer")
+    lk = base_lock(bid)
+    chk(lk["payee"] == seller.address.lower() and lk["amount"] == x and lk["hashlock"] == h,
+        "seller checked the buyer's lock on Base")
+    note(flow, "approve alpha for HashPayIn (seller)", "bittensor",
+         BT.tx(seller, STAKING, "approve(address,uint256,uint256)", (dep["hashpayin"], NETUID, alpha)))
+    t2 = bt_now() + 300
+    rc = note(flow, "lockAlphaForGamma (seller)", "bittensor",
+              BT.tx(seller, dep["hashpayin"], "lockAlphaForGamma(bytes32,bytes32,bytes32,bytes32,uint64,uint64,uint64)",
+                    (h, buyer_cold, buyer_hk, hk, alpha, min_gamma, t2)))
+    check_ok(rc, "seller locked its alpha on Bittensor, to be burned into the buyer's Gamma")
+    sid = lock_id(seller.address, h)
+    bl = bt_lock(sid)
+    chk(bl["kind"] == "AlphaToGamma" and bl["coldkey"] == buyer_cold and bl["hotkey"] == buyer_hk
+        and bl["min_gamma"] >= min_gamma and bl["hashlock"] == h and bl["deadline"] + 120 <= t1,
+        "buyer checked the seller's lock: its deposit, the minimum Gamma, the hash, the deadline")
+    rc_r = note(flow, "reveal (buyer)", "bittensor", BT.tx(buyer, dep["hashpayin"], "reveal(bytes32,bytes32)", (sid, s)))
+    rc_d = note(flow, "deliver (buyer)", "bittensor", BT.tx(buyer, dep["hashpayin"], "deliver(bytes32)", (sid,)))
+    chk(rc_r["status_ok"] and rc_d["status_ok"], "buyer revealed; the seller's alpha was burned into its Gamma")
+    # Anyone may send the claim; only the payee is paid. Here an outsider sends it.
+    rc_c = note(flow, "claim for the seller (sent by an outsider)", "base",
+                BASE.tx(out, dep["escrow"], "claim(bytes32,bytes32)", (bid, revealed_secret(sid))))
+    check_ok(rc_c, "an outsider sent the seller's claim with the public secret")
+    fee = x * FEE_BPS // 10_000
+    got = gamma_deposit(NETUID, buyer_hk)["balance"] - bal["deposit"]
+    chk(got >= min_gamma, f"buyer's deposit got {gamma_str(got)} Gamma, at least the minimum")
+    chk(usdc_of(seller.address) - bal["seller"] == x - fee and usdc_of(out.address) == bal["outsider"]
+        and usdc_of(k["treasury"].address) - bal["treasury"] == fee and usdc_of(buyer.address) - bal["buyer"] == -x,
+        "the seller got 199.00 USDC, the outsider who sent the claim got nothing, the treasury got the fee")
+    b = rc_d["block"]
+    delta = pool_deltas(NETUID, b)
+    chk(delta[b]["volume"] == delta[b - 1]["volume"] and delta[b]["tao_in"] == delta[b - 1]["tao_in"],
+        "no trade in the subnet's pool in the burn block")
+    hp_self = mapped_account(dep["hashpayin"])
+    chk(stake_of(hk, hp_self, NETUID) == 0 and eth_call(dep["hashpayin"], "poolBalance(uint16)", (NETUID,),
+                                                        ("uint64",)) == 0, "HashPayIn holds no alpha and no Gamma")
+    results["flows"][flow].update(usdc=x / USDC, alpha=bl["amount"] / RAO, gamma=got / RAO,
+                                  min_gamma=min_gamma / RAO, fee_usdc=fee / USDC)
+    return {"fee": fee}
+
+
+# ---------- D failures ----------
+
+def scenario_failures(k: dict, buyer_cold: bytes, buyer_hk: bytes, feeder_stop: threading.Event) -> int:
+    buyer, filler = k["buyer3"], k["filler-a"]
+    x = 100 * USDC
+
+    section("D1 the filler never locks: the buyer takes its USDC back after the deadline")
+    flow = "D1_no_filler_lock"
+    results["flows"][flow] = {}
+    s, h = new_secret()
+    before = usdc_of(buyer.address)
+    bid = lock_usdc(flow, buyer, h, filler.address, x, S3.base_now() + 60, "buyer")
+    BASE.rpc_result("evm_increaseTime", [61])
+    BASE.rpc_result("evm_mine", [])
+    rc = note(flow, "refund (buyer)", "base", BASE.tx(buyer, dep["escrow"], "refund(bytes32)", (bid,)))
+    chk(rc["status_ok"] and usdc_of(buyer.address) == before, "refund after the deadline: the buyer has all 100 USDC back")
+    err = call_error(BASE, dep["escrow"], filler.address, "claim(bytes32,bytes32)", (bid, s))
+    chk(err == "AlreadySettled", f"even with the secret, nobody can claim it afterwards: reverts {err}")
+
+    section("D2 the buyer never reveals: both locks go back after their deadlines")
+    flow = "D2_no_reveal"
+    results["flows"][flow] = {}
+    s, h = new_secret()
+    before = {"buyer": usdc_of(buyer.address), "filler_tao": BT.balance_wei(filler.address)}
+    bid = lock_usdc(flow, buyer, h, filler.address, x, S3.base_now() + 120, "buyer")
+    rao = S3.usdc_to_rao(x) // 2
+    rc_l = note(flow, "lockTao (filler-a, 20 s deadline)", "bittensor",
+                BT.tx(filler, dep["hashpayin"], "lockTao(bytes32,bytes32,bytes32,uint64,uint64)",
+                      (h, buyer_cold, buyer_hk, 0, bt_now() + 20), value_wei=rao * WEI_PER_RAO))
+    tid = lock_id(filler.address, h)
+    while bt_now() <= bt_lock(tid)["deadline"]:
+        time.sleep(1)
+    err = call_error(BT, dep["hashpayin"], buyer.address, "reveal(bytes32,bytes32)", (tid, s))
+    chk(err == "DeadlinePassed", f"a reveal after the filler's deadline: reverts {err}")
+    rc_f = note(flow, "refund (filler-a)", "bittensor", BT.tx(filler, dep["hashpayin"], "refund(bytes32)", (tid,)))
+    paid = (before["filler_tao"] - BT.balance_wei(filler.address)) // WEI_PER_RAO
+    chk(rc_f["status_ok"] and abs(paid - (rc_l["fee_wei"] + rc_f["fee_wei"]) // WEI_PER_RAO) <= 2,
+        "filler-a got its TAO back (it paid only gas)")
+    BASE.rpc_result("evm_increaseTime", [121])
+    BASE.rpc_result("evm_mine", [])
+    rc = note(flow, "refund (buyer)", "base", BASE.tx(buyer, dep["escrow"], "refund(bytes32)", (bid,)))
+    chk(rc["status_ok"] and usdc_of(buyer.address) == before["buyer"], "the buyer got its 100 USDC back")
+
+    section("D3 the Gamma can't be minted when the buyer reveals (stale price): the buyer gets the TAO instead")
+    flow = "D3_mint_fails"
+    results["flows"][flow] = {}
+    s, h = new_secret()
+    rao = S3.usdc_to_rao(x * (10_000 - FEE_BPS) * (10_000 - SPREAD_BPS) // 10_000**2)
+    quote = sim_mint_gamma(NETUID, rao)[2]
+    bid = lock_usdc(flow, buyer, h, filler.address, x, S3.base_now() + 900, "buyer")
+    note(flow, "lockTao (filler-a)", "bittensor",
+         BT.tx(filler, dep["hashpayin"], "lockTao(bytes32,bytes32,bytes32,uint64,uint64)",
+               (h, buyer_cold, buyer_hk, quote, bt_now() + 600), value_wei=rao * WEI_PER_RAO))
+    tid = lock_id(filler.address, h)
+    feeder_stop.set()
+    say("  the price feed stops; waiting for it to be more than 300 blocks old")
+    while price_age() <= 300:
+        time.sleep(5)
+    rc_r = note(flow, "reveal (buyer, price stale)", "bittensor",
+                BT.tx(buyer, dep["hashpayin"], "reveal(bytes32,bytes32)", (tid, s)))
+    chk(rc_r["status_ok"], "the reveal succeeds although no Gamma can be minted now")
+    rc_d = note(flow, "deliver (buyer, price stale)", "bittensor",
+                BT.tx(buyer, dep["hashpayin"], "deliver(bytes32)", (tid,), gas=1_000_000))
+    chk(not rc_d["status_ok"] and bt_lock(tid)["state"] == "Revealed",
+        "deliver fails while the price is stale and changes nothing; it can be retried")
+    rc_c = note(flow, "claim (filler-a)", "base",
+                BASE.tx(filler, dep["escrow"], "claim(bytes32,bytes32)", (bid, revealed_secret(tid))))
+    check_ok(rc_c, "filler-a claimed the USDC with the revealed secret, as it is owed")
+    err = call_error(BT, dep["hashpayin"], buyer.address, "deliverPlain(bytes32)", (tid,))
+    chk(err == "TooEarly", f"the plain TAO fallback before {FALLBACK_DELAY_S} s: reverts {err}")
+    while bt_now() < bt_lock(tid)["revealed_at"] + FALLBACK_DELAY_S:
+        time.sleep(1)
+    before_tao = tao_free(ss58_of("buyer"))
+    rc_p = note(flow, "deliverPlain (anyone; TAO to the buyer's coldkey)", "bittensor",
+                BT.tx(k["outsider_bt"], dep["hashpayin"], "deliverPlain(bytes32)", (tid,)))
+    got = tao_free(ss58_of("buyer")) - before_tao
+    chk(rc_p["status_ok"] and got == rao, f"the buyer's coldkey got the {rao / RAO:.6f} TAO the filler locked")
+    chk(BT.balance_wei(dep["hashpayin"]) == 0, "nothing left in HashPayIn")
+    feed_price()
+    results["flows"][flow].update(tao_to_buyer=rao / RAO, fallback_delay_s=FALLBACK_DELAY_S)
+    return x * FEE_BPS // 10_000
+
+
+def main() -> int:
+    RUN.mkdir(parents=True, exist_ok=True)
+    S3.RUN = RUN
+    stop_feed = threading.Event()
+
+    def feeder():
+        while not stop_feed.wait(15):
+            try:
+                feed_price()
+            except Exception as e:
+                say(f"  (price feed failed: {e})")
+
+    ok = False
+    try:
+        k = setup()
+        k["outsider_bt"] = k["payer"]  # a third party on Bittensor, not part of any trade
+        threading.Thread(target=feeder, daemon=True).start()
+        buyer_cold = pub(ss58_of("buyer"))
+        hk_name = f"h{secrets.token_hex(3)}"
+        buyer_hk = pub(ensure_hotkey("buyer", hk_name))
+        say(f"\n  buyer: Base {k['buyer3'].address}; Gamma to {ss58_of('buyer')} at buyer/{hk_name}")
+        scenario_no_access()
+        fees = scenario_pay_in(k, buyer_cold, buyer_hk)["fee"]
+        fees += scenario_cash_out(k)["fee"]
+        fees += scenario_match(k, buyer_cold, buyer_hk)["fee"]
+        fees += scenario_failures(k, buyer_cold, buyer_hk, stop_feed)
+        chk(usdc_of(k["treasury"].address) == fees, f"treasury holds exactly the fees ({fees / USDC} USDC); "
+            "it received nothing else")
+        ok = all(c["ok"] for c in results["checks"])
+        section("STEP 3h PASS" if ok else "STEP 3h FAIL")
+    except CheckFailed as e:
+        section(f"STEP 3h FAIL: {e}")
+    finally:
+        stop_feed.set()
+        for n in list(S3.procs):
+            S3.stop(n)
+        results["deployment"] = dep
+        (RUN / "step3h.json").write_text(json.dumps(results, indent=1, default=hx))
+        say(f"  results: {RUN.relative_to(ROOT)}/step3h.json")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
