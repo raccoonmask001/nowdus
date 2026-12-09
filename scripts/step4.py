@@ -4,7 +4,7 @@ Runs the step 3 setup (anvil as Base, Escrow, PLACEHOLDER validator, gateway, fi
 fills, and scores them with score.py after each phase:
 
   1 fillers at their usual spreads (filler-a 1%, filler-b 3%): a pay-in, a cash-out and a match.
-  2 filler-b restarts quoting 1% better than the pool (it pays to win weight): a pay-in and a
+  2 filler-b restarts quoting 2% better than the pool (it pays to win weight): a pay-in and a
     cash-out; the buyer then spends some of its Gamma at the service.
   3 attack: filler-w quotes 3% better than the pool and fills only orders from its own second
     wallet (filler-w2 on Base, the native wallet 'wash' on Bittensor): one pay-in, one cash-out.
@@ -48,7 +48,7 @@ RUN = ROOT / "runs" / f"step4-{STAMP}"
 FEE_BPS = S3.FEE_BPS
 # Base gas has no price on anvil. Assumed for the cost only: 0.01 gwei gas, 3,000 USD per ETH.
 BASE_GAS_USD = 0.01e-9 * 3_000
-HONEST_SPREAD_BPS = -100  # filler-b in phase 2
+HONEST_SPREAD_BPS = -200  # filler-b in phase 2
 ATTACK_SPREAD_BPS = -300  # filler-w
 
 results = S3.results

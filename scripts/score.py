@@ -3,8 +3,10 @@
 Reads both chains and scores every completed fill (an escrow lock that was claimed):
 
   size         USD of the order: the USDC locked in the escrow.
-  improvement  what the customer got against what the subnet's pool would have given, at the
-               block before the delivery and the chain's TAO/USD price at that block.
+  improvement  what the customer got against what the subnet's pool would have given at the block
+               the order was awarded (`after` in the terms, so it is bound to the escrow lock), at
+               the chain's TAO/USD price at that block. The price is fixed at the award; the
+               delivery comes later, and in a cash-out the seller decides when.
                pay-in:   Gamma delivered vs Gamma from paying the same USD as TAO (simMintGamma).
                cash-out: USDC the seller received vs USD of the TAO the pool pays for the alpha.
   seconds      order created (the gateway's record) to the delivery block's timestamp.
@@ -144,12 +146,13 @@ def score(run: Path = ROOT / "runs", base_from: int = 0, base_to: int | None = N
             other.append({**row, "status": f"claimed, but the delivery does not check out: {e}"})
             continue
         b = d["block"]
-        price = tao_usd(b - 1)
+        ref_block = int(t["after"])
+        price = tao_usd(ref_block)
         by = (order or {}).get("award", {}).get("by")
         is_match = t["kind"] == "gamma_burn" or (by or "").startswith("match:")
         if t["kind"] in ("gamma", "gamma_burn"):
             ref = eth_call(GAMMA, "simMintGamma(uint16,uint64)", (netuid, usdc_to_rao(lk["amount"], price)),
-                           ("uint64", "uint64", "uint64"), block=b - 1)[2]
+                           ("uint64", "uint64", "uint64"), block=ref_block)[2]
             got = d["gamma"]
             spent = spent_of_fill(netuid, b32(t["b"]), b, got, svcs)
             share = spent / got
@@ -159,7 +162,8 @@ def score(run: Path = ROOT / "runs", base_from: int = 0, base_to: int | None = N
                      "deposit_hotkey": t["b"], "delivery": rec["evidence"]["evm_tx"]}
         else:
             alpha = d["alpha"]
-            ref_rao = eth_call(ALPHA, "simSwapAlphaForTao(uint16,uint64)", (netuid, alpha), ("uint256",), block=b - 1)
+            ref_rao = eth_call(ALPHA, "simSwapAlphaForTao(uint16,uint64)", (netuid, alpha), ("uint256",),
+                               block=ref_block)
             ref, got = rao_to_usdc(ref_rao, price), to_payee
             share, credit = None, 1.0
             filler = lk["payer"]
@@ -172,7 +176,8 @@ def score(run: Path = ROOT / "runs", base_from: int = 0, base_to: int | None = N
         s = size * max(improvement, 0.0) * speed * credit if fee_paid else 0.0
         fills.append({**row, "kind": "pay_in" if t["kind"] != "alpha" else "cash_out", "match": is_match,
                       "filler": None if is_match else filler, "filler_name": None if is_match else by,
-                      "bittensor_block": b, "tao_usd": price / RAO, "improvement_pct": round(improvement * 100, 4),
+                      "bittensor_block": b, "award_block": ref_block, "tao_usd": price / RAO,
+                      "improvement_pct": round(improvement * 100, 4),
                       "seconds": round(secs, 1) if secs is not None else None, "speed": round(speed, 4),
                       "fee_paid": fee_paid, "fee_usdc": fee / USDC, "to_payee_usdc": to_payee / USDC,
                       "spent_share": round(share, 4) if share is not None else None, "spent_credit": round(credit, 4),
