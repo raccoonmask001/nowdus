@@ -13,7 +13,9 @@ exec > >(tee "$NOWDUS_ROOT/runs/step0-$(date +%Y%m%d-%H%M%S).log") 2>&1
 
 log "start local chain ($NOWDUS_IMAGE)"
 docker rm -f "$NOWDUS_CONTAINER" >/dev/null 2>&1 || true
+# chain/localnet.sh is the image's own start script with the RPC node as an archive node.
 docker run -d --name "$NOWDUS_CONTAINER" \
+  -v "$NOWDUS_ROOT/chain/localnet.sh:/scripts/localnet.sh:ro" \
   -p 127.0.0.1:19944:9944 -p 127.0.0.1:19945:9945 "$NOWDUS_IMAGE" >/dev/null
 for _ in $(seq 1 60); do
   spec=$(curl -s -H 'Content-Type: application/json' \
