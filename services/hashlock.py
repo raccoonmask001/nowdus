@@ -115,7 +115,9 @@ def lock_id(locker: str, hashlock: bytes) -> bytes:
 
 
 def base_now(chain: str = "base") -> int:
-    return int(OUTSIDE[chain].rpc_result("eth_getBlockByNumber", ["latest", False])["timestamp"], 16)
+    """The chain's time now: the pending block's timestamp. The latest block can be minutes old on a
+    quiet chain (Arbitrum and anvil make blocks only for transactions), which would cut deadlines short."""
+    return int(OUTSIDE[chain].rpc_result("eth_getBlockByNumber", ["pending", False])["timestamp"], 16)
 
 
 def bt_now() -> int:
