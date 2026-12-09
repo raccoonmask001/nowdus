@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
-/// A plain ERC-20 standing in for USDC in local tests. Anyone can mint. Never deploy outside a local chain.
-contract MockUSDC {
-    string public constant name = "Mock USDC";
-    string public constant symbol = "mUSDC";
-    uint8 public constant decimals = 6;
-
+/// An ERC-20 for local tests; anyone can mint. With `returnsBool` false its transfers return
+/// nothing (as USDT's do); `feeBps` burns a fee on every transfer. Never deploy outside a local chain.
+contract MockToken {
+    string public symbol;
+    uint8 public immutable decimals;
+    bool private immutable returnsBool;
+    uint16 private immutable feeBps;
     uint256 public totalSupply;
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
 
     event Transfer(address indexed from, address indexed to, uint256 value);
     event Approval(address indexed owner, address indexed spender, uint256 value);
+
+    constructor(string memory symbol_, uint8 decimals_, bool returnsBool_, uint16 feeBps_) {
+        (symbol, decimals, returnsBool, feeBps) = (symbol_, decimals_, returnsBool_, feeBps_);
+    }
 
     function mint(address to, uint256 value) external {
         totalSupply += value;
@@ -27,8 +32,7 @@ contract MockUSDC {
     }
 
     function transfer(address to, uint256 value) external returns (bool) {
-        _transfer(msg.sender, to, value);
-        return true;
+        return _transfer(msg.sender, to, value);
     }
 
     function transferFrom(address from, address to, uint256 value) external returns (bool) {
@@ -37,14 +41,21 @@ contract MockUSDC {
             require(allowed >= value, "allowance");
             allowance[from][msg.sender] = allowed - value;
         }
-        _transfer(from, to, value);
-        return true;
+        return _transfer(from, to, value);
     }
 
-    function _transfer(address from, address to, uint256 value) private {
+    function _transfer(address from, address to, uint256 value) private returns (bool) {
         require(balanceOf[from] >= value, "balance");
+        uint256 fee = value * feeBps / 10_000;
         balanceOf[from] -= value;
-        balanceOf[to] += value;
-        emit Transfer(from, to, value);
+        balanceOf[to] += value - fee;
+        totalSupply -= fee;
+        emit Transfer(from, to, value - fee);
+        if (!returnsBool) {
+            assembly {
+                return(0, 0)
+            }
+        }
+        return true;
     }
 }

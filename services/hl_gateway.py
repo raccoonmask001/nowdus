@@ -6,17 +6,18 @@ The money moves only through the parties' own hash locks (HashEscrow on Base, Ha
 Bittensor); see hashlock.py.
 
 Orders (the customer makes the secret and sends only its hash)
-  pay_in   a buyer pays USDC on Base for, on subnet `netuid`:
+  pay_in   a buyer pays `amount` of a coin on Base (`token`: USDC, USDT, DAI, ETH, ...; default
+           USDC) for, on subnet `netuid`:
              gamma  Gamma in its deposit (coldkey, hotkey)    subnets with Gamma on
              alpha  alpha staked on `hotkey` for its coldkey   any subnet
              tao    TAO to its coldkey                        any subnet
            `want` defaults to gamma where the subnet has Gamma on, else alpha.
-  cash_out a seller sells alpha (locked from its EVM key) for USDC to `payout` on Base.
+  cash_out a seller sells alpha (locked from its EVM key) for a coin (`token`) to `payout` on Base.
 
-Pay-in:   open -> awarded -> locked (buyer's USDC on Base) -> counter_locked (winner's TAO or
+Pay-in:   open -> awarded -> locked (buyer's coin on Base) -> counter_locked (winner's TAO or
           alpha on Bittensor) -> revealed (buyer took it) -> delivered -> settled (winner claimed).
 Cash-out: open -> awarded -> locked (seller's alpha on Bittensor) -> counter_locked (filler's
-          USDC on Base) -> claimed (seller took it; secret public) -> settled (filler took the alpha).
+          coin on Base) -> claimed (seller took it; secret public) -> settled (filler took the alpha).
           A cash-out whose best quote is below the seller's limit rests ("resting") until pay-ins on
           its subnet match it: the seller locks alpha under each buyer's hash.
 Ends: settled | unfilled | expired (customer never locked) | no_counter_lock | bad_lock |
@@ -68,22 +69,25 @@ def create(_m, b: dict):
     with mu:
         if any(o["hashlock"] == h for o in orders.values()):
             return 409, {"error": "hashlock already used: make a new secret for every order"}
+    token = b.get("token", "USDC")
+    if token not in dep["tokens"]:
+        return 400, {"error": f"token must be one of {sorted(dep['tokens'])}"}
     o = {"id": secrets.token_hex(8), "kind": kind, "netuid": netuid, "created": time.time(), "status": "open",
-         "quotes": [], "award": None, "history": [], "hashlock": h}
+         "quotes": [], "award": None, "history": [], "hashlock": h, "token": token}
     if kind == "pay_in":
         want = b.get("want") or ("gamma" if H.gamma_on(netuid) else "alpha")
         if want not in ("gamma", "alpha", "tao"):
             return 400, {"error": "want must be gamma, alpha or tao"}
         if want == "gamma" and not H.gamma_on(netuid):
             return 400, {"error": f"subnet {netuid} has Gamma off: want alpha or tao"}
-        o.update(usdc=int(b["usdc"]), buyer=to_checksum_address(b["buyer"]), coldkey=hx(b32(b["coldkey"])),
+        o.update(amount=int(b["amount"]), buyer=to_checksum_address(b["buyer"]), coldkey=hx(b32(b["coldkey"])),
                  hotkey=hx(b32(b["hotkey"])) if b.get("hotkey") else None, want=want, min_out=int(b.get("min_out", 0)))
         if want != "tao" and not o["hotkey"]:
             return 400, {"error": "hotkey needed: the deposit (gamma) or the hotkey to stake on (alpha)"}
     elif kind == "cash_out":
         o.update(alpha=int(b["alpha"]), remaining_alpha=int(b["alpha"]), stake_hotkey=hx(b32(b["stake_hotkey"])),
                  seller=to_checksum_address(b["seller"]), payout=to_checksum_address(b["payout"]),
-                 min_usdc=int(b.get("min_usdc", 0)), rest=bool(b.get("rest")), matches=[])
+                 min_amount=int(b.get("min_amount", 0)), rest=bool(b.get("rest")), matches=[])
     else:
         return 400, {"error": "kind must be pay_in or cash_out"}
     with mu:
@@ -107,7 +111,7 @@ def get_order(m, _b):
 def quote(m, b: dict):
     """A filler's quote. pay_in: `out` (Gamma, alpha or rao of TAO, as the order wants), its Base
     `payee`, its Bittensor `locker`, and `via` alpha_to_gamma with `stake_hotkey` when it delivers
-    Gamma from alpha it holds; cash_out: `usdc_out`, its Base `payer` and `deliver_to`
+    Gamma from alpha it holds; cash_out: `amount_out` of the order's coin, its Base `payer` and `deliver_to`
     (the coldkey that gets the alpha)."""
     with mu:
         o = orders.get(m.group(1))
@@ -119,7 +123,7 @@ def quote(m, b: dict):
                      locker=to_checksum_address(b["locker"]), via=b.get("via", ""),
                      stake_hotkey=hx(b32(b["stake_hotkey"])) if b.get("stake_hotkey") else None)
         else:
-            q.update(usdc_out=int(b["usdc_out"]), payer=to_checksum_address(b["payer"]),
+            q.update(amount_out=int(b["amount_out"]), payer=to_checksum_address(b["payer"]),
                      deliver_to=hx(b32(b["deliver_to"])))
         o["quotes"] = [x for x in o["quotes"] if x["filler"] != q["filler"]] + [q]
         save()
@@ -142,18 +146,19 @@ def cancel(m, _b):
 
 def match_candidate(o: dict) -> dict | None:
     """The best resting seller on the subnet, for a buyer who wants Gamma or alpha: the seller
-    locks alpha (burned into the buyer's Gamma, or sent as alpha) and is paid the buyer's USDC
-    minus the fee, at the seller's limit price. No pool trade."""
+    locks alpha (burned into the buyer's Gamma, or sent as alpha) and is paid the buyer's coin
+    minus the fee, at the seller's limit price (in the same coin). No pool trade."""
     if o["want"] == "tao":
         return None
     best = None
-    to_seller = o["usdc"] * (10_000 - FEE_BPS) // 10_000
+    to_seller = o["amount"] * (10_000 - FEE_BPS) // 10_000
     for co in orders.values():
-        if co["kind"] != "cash_out" or co["status"] != "resting" or co["netuid"] != o["netuid"] or not co["min_usdc"]:
+        if (co["kind"] != "cash_out" or co["status"] != "resting" or co["netuid"] != o["netuid"]
+                or co["token"] != o["token"] or not co["min_amount"]):
             continue
         if o["want"] == "alpha" and co["stake_hotkey"] != o["hotkey"]:
             continue
-        alpha = -(-to_seller * co["alpha"] // co["min_usdc"])  # the seller's limit price, rounded for the seller
+        alpha = -(-to_seller * co["alpha"] // co["min_amount"])  # the seller's limit price, rounded for the seller
         if alpha > co["remaining_alpha"]:
             continue
         if o["want"] == "gamma":
@@ -190,7 +195,7 @@ def award_pay_in(o: dict) -> None:
     if w["out"] < o["min_out"]:
         set_status(o, "unfilled", reason="no quote reached min_out")
         return
-    w.update(payer=o["buyer"], usdc=o["usdc"], awarded_at=time.time(), after=BT.block_number(),
+    w.update(payer=o["buyer"], amount=o["amount"], awarded_at=time.time(), after=BT.block_number(),
              best_filler_out=best_filler["out"] if best_filler else None, match_out=m["out"] if m else None)
     o["award"] = w
     if use_match:
@@ -202,15 +207,15 @@ def award_pay_in(o: dict) -> None:
 
 
 def award_cash_out(o: dict) -> None:
-    fillers = sorted(o["quotes"], key=lambda q: -q["usdc_out"])
+    fillers = sorted(o["quotes"], key=lambda q: -q["amount_out"])
     best = fillers[0] if fillers else None
-    if o["rest"] or not best or best["usdc_out"] < o["min_usdc"]:
-        set_status(o, "resting", best_filler_usdc=best["usdc_out"] if best else None)
+    if o["rest"] or not best or best["amount_out"] < o["min_amount"]:
+        set_status(o, "resting", best_filler_amount=best["amount_out"] if best else None)
         return
-    o["award"] = {"by": best["filler"], "payer": best["payer"], "payee": o["payout"], "usdc": best["usdc_out"],
+    o["award"] = {"by": best["filler"], "payer": best["payer"], "payee": o["payout"], "amount": best["amount_out"],
                   "deliver_to": best["deliver_to"], "locker": o["seller"], "lock_kind": "alpha",
                   "awarded_at": time.time(), "after": BT.block_number()}
-    set_status(o, "awarded", by=best["filler"], usdc_out=best["usdc_out"])
+    set_status(o, "awarded", by=best["filler"], amount_out=best["amount_out"])
 
 
 def release_match(o: dict, status: str) -> None:
@@ -249,7 +254,7 @@ def follow(o: dict) -> bool:
                 return True
             return False
         if first == "base":
-            err = H.check_base_lock(dep, base_id, a["payee"], a["usdc"], b32(o["hashlock"]),
+            err = H.check_base_lock(dep, base_id, a["payee"], o["token"], a["amount"], b32(o["hashlock"]),
                                     H.COUNTER_DEADLINE_S + H.MARGIN_S, settled_ok=True)
             deadline = H.base_lock(dep, base_id)["deadline"]
         else:
@@ -278,7 +283,8 @@ def follow(o: dict) -> bool:
             err = H.check_bt_lock(dep, bt_id, H.want_bt(o), 120, a["customer_deadline"] - H.MARGIN_S,
                                   progressed_ok=True)
         else:
-            err = H.check_base_lock(dep, base_id, o["payout"], a["usdc"], b32(o["hashlock"]), 120, settled_ok=True)
+            err = H.check_base_lock(dep, base_id, o["payout"], o["token"], a["amount"], b32(o["hashlock"]), 120,
+                                    settled_ok=True)
             if not err and H.base_lock(dep, base_id)["deadline"] > a["customer_deadline"] - H.MARGIN_S:
                 err = "the Base lock outlives the customer's lock"
         if err:

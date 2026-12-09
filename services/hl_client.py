@@ -2,8 +2,8 @@
 uses only its own key, makes its own secret, and checks the other side's lock on the chain
 itself before revealing anything; the gateway is only used to find a counterparty.
 
-  buy()            pay USDC on Base for Gamma, alpha or TAO of any subnet
-  sell()           sell alpha for USDC (the seller's alpha must be on an EVM key's coldkey)
+  buy()            pay a coin on Base (USDC, USDT, DAI, ETH, ...) for Gamma, alpha or TAO of any subnet
+  sell()           sell alpha for a coin on Base (the seller's alpha must be on an EVM key's coldkey)
   MatchServer      a resting seller that locks its alpha for each buyer the gateway matches it with
 
 Each returns or records what happened, with every transaction, for tests and reports.
@@ -35,15 +35,15 @@ def _wait_status(oid: str, statuses: tuple, timeout: float) -> dict | None:
     return H.wait(f, timeout, 0.3)
 
 
-def buy(acct, netuid: int, usdc: int, coldkey: bytes, hotkey: bytes | None = None, want: str | None = None,
-        min_out: int = 0, reveal: bool = True, deliver: bool = True) -> dict:
-    """A buyer pays `usdc` from `acct` (its EVM key: USDC and gas on Base, a little TAO for gas on
-    Bittensor). Returns the record; rec["status"] says how far it got."""
+def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = None, want: str | None = None,
+        min_out: int = 0, reveal: bool = True, deliver: bool = True, token: str = "USDC") -> dict:
+    """A buyer pays `amount` of `token` from `acct` (its EVM key: the coin and gas on Base, a little
+    TAO for gas on Bittensor). Returns the record; rec["status"] says how far it got."""
     dep = H.deployment()
     s, h = H.new_secret()
     rec = {"t0": time.time(), "secret_hash": hx(h)}
-    body = {"kind": "pay_in", "netuid": netuid, "usdc": usdc, "buyer": acct.address, "coldkey": hx(coldkey),
-            "hashlock": hx(h), "min_out": min_out}
+    body = {"kind": "pay_in", "netuid": netuid, "token": token, "amount": amount, "buyer": acct.address,
+            "coldkey": hx(coldkey), "hashlock": hx(h), "min_out": min_out}
     if hotkey:
         body["hotkey"] = hx(hotkey)
     if want:
@@ -59,10 +59,8 @@ def buy(acct, netuid: int, usdc: int, coldkey: bytes, hotkey: bytes | None = Non
     rec["t_awarded"] = time.time()
 
     deadline = H.base_now() + H.CUSTOMER_DEADLINE_S
-    _tx(rec, "base", "approve USDC (buyer)", BASE.tx(acct, dep["usdc"], "approve(address,uint256)",
-                                                     (dep["escrow"], usdc)))
-    rc = _tx(rec, "base", "lock USDC (buyer)", BASE.tx(acct, dep["escrow"], "lock(bytes32,address,uint128,uint64)",
-                                                       (h, a["payee"], usdc, deadline)))
+    for to, sig, args, value in H.base_lock_calls(dep, token, h, a["payee"], amount, deadline):
+        rc = _tx(rec, "base", f"{sig.split('(')[0]} {token} (buyer)", BASE.tx(acct, to, sig, args, value_wei=value))
     if not rc["status_ok"]:
         return {**rec, "status": "lock_failed"}
     rec.update(base_lock=hx(H.lock_id(acct.address, h)), base_deadline=deadline, t_locked=time.time())
@@ -95,8 +93,9 @@ def buy(acct, netuid: int, usdc: int, coldkey: bytes, hotkey: bytes | None = Non
     return {**rec, "status": "delivered", "delivered": out, "delivery_block": rc["block"], "t_delivered": time.time()}
 
 
-def sell(acct, netuid: int, alpha: int, stake_hotkey: bytes, payout, min_usdc: int = 0, rest: bool = False) -> dict:
-    """A seller sells `alpha` of its EVM key's stake on `stake_hotkey`, paid in USDC to `payout`'s
+def sell(acct, netuid: int, alpha: int, stake_hotkey: bytes, payout, min_amount: int = 0, rest: bool = False,
+         token: str = "USDC") -> dict:
+    """A seller sells `alpha` of its EVM key's stake on `stake_hotkey`, paid in `token` to `payout`'s
     address on Base (`payout` also sends the claim). A resting order returns at once: see
     MatchServer."""
     dep = H.deployment()
@@ -104,7 +103,7 @@ def sell(acct, netuid: int, alpha: int, stake_hotkey: bytes, payout, min_usdc: i
     rec = {"t0": time.time(), "secret_hash": hx(h)}
     st, o = http("POST", gateway_url("/orders"), {
         "kind": "cash_out", "netuid": netuid, "alpha": alpha, "stake_hotkey": hx(stake_hotkey), "seller": acct.address,
-        "payout": payout.address, "min_usdc": min_usdc, "rest": rest, "hashlock": hx(h)})
+        "payout": payout.address, "token": token, "min_amount": min_amount, "rest": rest, "hashlock": hx(h)})
     if st != 200:
         return {**rec, "status": "rejected", "error": o.get("error")}
     rec["order"] = o["id"]
@@ -119,8 +118,7 @@ def sell(acct, netuid: int, alpha: int, stake_hotkey: bytes, payout, min_usdc: i
     _tx(rec, "bittensor", "approve alpha (seller)", BT.tx(acct, STAKING, "approve(address,uint256,uint256)",
                                                           (hp, netuid, alpha)))
     rc = _tx(rec, "bittensor", "lockAlpha (seller)", BT.tx(
-        acct, hp, "lockAlpha(bytes32,uint16,bytes32,bytes32,uint64,uint64)",
-        (h, netuid, b32(a["deliver_to"]), stake_hotkey, alpha, deadline)))
+        acct, hp, H.LOCK_ALPHA, (h, netuid, b32(a["deliver_to"]), H.ZERO32, stake_hotkey, alpha, 0, deadline)))
     if not rc["status_ok"]:
         return {**rec, "status": "lock_failed"}
     bt_id = H.lock_id(acct.address, h)
@@ -130,7 +128,7 @@ def sell(acct, netuid: int, alpha: int, stake_hotkey: bytes, payout, min_usdc: i
     rec["base_lock"] = hx(base_id)
     if not H.wait(lambda: H.base_lock(dep, base_id)["exists"], 90, 0.3):
         return {**rec, "status": "no_counter_lock"}
-    err = H.check_base_lock(dep, base_id, payout.address, a["usdc"], h, 120)
+    err = H.check_base_lock(dep, base_id, payout.address, token, a["amount"], h, 120)
     if not err and H.base_lock(dep, base_id)["deadline"] > deadline - H.MARGIN_S:
         err = "the Base lock outlives the seller's lock"
     if err:
@@ -139,13 +137,13 @@ def sell(acct, netuid: int, alpha: int, stake_hotkey: bytes, payout, min_usdc: i
     rc = _tx(rec, "base", "claim (seller)", BASE.tx(payout, dep["escrow"], "claim(bytes32,bytes32)", (base_id, s)))
     if not rc["status_ok"]:
         return {**rec, "status": "claim_failed"}
-    return {**rec, "status": "claimed", "usdc": a["usdc"], "t_claimed": time.time()}
+    return {**rec, "status": "claimed", "amount": a["amount"], "t_claimed": time.time()}
 
 
 class MatchServer:
     """A resting seller online: for each pay-in the gateway matches with its order, it checks the
-    buyer's USDC lock on Base, locks its alpha on Bittensor under the buyer's hash (burned into
-    the buyer's Gamma, or sent as alpha), and claims the USDC once the buyer reveals."""
+    buyer's lock on Base, locks its alpha on Bittensor under the buyer's hash (burned into
+    the buyer's Gamma, or sent as alpha), and claims the buyer's coin once the buyer reveals."""
 
     def __init__(self, name: str, acct, payout, order_id: str):
         self.name, self.acct, self.payout, self.order_id = name, acct, payout, order_id
@@ -180,7 +178,8 @@ class MatchServer:
     def _fill_inner(self, o: dict, rec: dict) -> None:
         dep, a, h, netuid = H.deployment(), o["award"], b32(o["hashlock"]), o["netuid"]
         base_id = H.lock_id(o["buyer"], h)
-        err = H.check_base_lock(dep, base_id, self.payout.address, o["usdc"], h, H.COUNTER_DEADLINE_S + H.MARGIN_S)
+        err = H.check_base_lock(dep, base_id, self.payout.address, o["token"], o["amount"], h,
+                                H.COUNTER_DEADLINE_S + H.MARGIN_S)
         if err:
             rec.update(status="not_locked", error=err)
             return
@@ -188,12 +187,9 @@ class MatchServer:
         deadline = H.bt_now() + H.COUNTER_DEADLINE_S
         _tx(rec, "bittensor", "approve alpha (seller)", BT.tx(self.acct, STAKING, "approve(address,uint256,uint256)",
                                                               (hp, netuid, alpha)))
-        if a["lock_kind"] == "alpha_to_gamma":
-            rc = BT.tx(self.acct, hp, "lockAlphaForGamma(bytes32,uint16,bytes32,bytes32,bytes32,uint64,uint64,uint64)",
-                       (h, netuid, b32(o["coldkey"]), b32(o["hotkey"]), shk, alpha, a["out"], deadline))
-        else:
-            rc = BT.tx(self.acct, hp, "lockAlpha(bytes32,uint16,bytes32,bytes32,uint64,uint64)",
-                       (h, netuid, b32(o["coldkey"]), shk, alpha, deadline))
+        gamma = a["lock_kind"] == "alpha_to_gamma"
+        rc = BT.tx(self.acct, hp, H.LOCK_ALPHA, (h, netuid, b32(o["coldkey"]), b32(o["hotkey"]) if gamma else H.ZERO32,
+                                                 shk, alpha, a["out"] if gamma else 0, deadline))
         _tx(rec, "bittensor", f"{a['lock_kind']} lock (seller)", rc)
         bt_id = H.lock_id(self.acct.address, h)
         rec.update(status="locked", bt_lock=hx(bt_id))
@@ -210,4 +206,4 @@ class MatchServer:
         rc = _tx(rec, "base", "claim (seller)", BASE.tx(self.payout, dep["escrow"], "claim(bytes32,bytes32)",
                                                         (base_id, s)))
         rec["status"] = "claimed" if rc["status_ok"] else "claim_failed"
-        log(self.name, f"claimed the USDC for matched pay_in {o['id']}: {rc['transactionHash']}")
+        log(self.name, f"claimed the {o['token']} for matched pay_in {o['id']}: {rc['transactionHash']}")

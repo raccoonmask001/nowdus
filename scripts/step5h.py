@@ -51,8 +51,7 @@ def chk(ok: bool, what: str) -> None:
     T.chk(ok, what)
 
 
-def usdc_of(addr: str) -> int:
-    return T.usdc_of(addr)
+usdc_of, coin_of = S3H.usdc_of, S3H.coin_of
 
 
 def fee_of(x: int) -> int:
@@ -88,12 +87,14 @@ def show_history(o: dict) -> None:
 
 def setup() -> dict:
     S3H.RUN = RUN
-    k = S3H.setup()  # anvil, MockUSDC, HashEscrow, HashPayIn, the second subnet, filler-a's funds
+    k = S3H.setup()  # anvil, mock coins, HashEscrow, HashPayIn, the second subnet, filler-a's funds
     for n in ("filler-b", "filler-x", "buyer4"):
         k[n] = evm_key(n)
         BASE.rpc_result("anvil_setBalance", [k[n].address, hex(100 * 10**18)])
     for n, amount in (("filler-b", 5_000), ("buyer4", 1_000)):
-        BASE.tx(k["base_deployer"], dep["usdc"], "mint(address,uint256)", (k[n].address, amount * USDC))
+        for sym in S3H.MOCK_TOKENS:
+            BASE.tx(k["base_deployer"], dep["tokens"][sym], "mint(address,uint256)",
+                    (k[n].address, amount * 10 ** H.TOKENS[sym]["decimals"]))
     for n, tao in (("filler-b", 30), ("buyer4", 1)):
         T.fund_bt(k[n], tao)
 
@@ -149,11 +150,11 @@ def scenario_gamma(k: dict, flow: str, title: str, x: int, buyer_cold: bytes, bu
 
 def scenario_alpha(k: dict, buyer_cold: bytes) -> int:
     plain, plain_hk = k["plain"], k["plain_hk"]
-    section(f"B  pay-in for alpha on subnet {plain} (Gamma off): the default there")
+    section(f"B  pay-in for alpha on subnet {plain} (Gamma off): the default there; paid in DAI (18 decimals)")
     flow = "B_pay_in_alpha"
-    x = 50 * USDC
-    before = stake_of(plain_hk, buyer_cold, plain)
-    rec = C.buy(k["buyer3"], plain, x, buyer_cold, plain_hk)
+    x = 50 * 10**18
+    before, fee0 = stake_of(plain_hk, buyer_cold, plain), coin_of("DAI", k["treasury"].address)
+    rec = C.buy(k["buyer3"], plain, x, buyer_cold, plain_hk, token="DAI")
     o = wait_status(rec["order"], {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "expired"}, 120)
     show_history(o)
     a = o["award"]
@@ -162,18 +163,19 @@ def scenario_alpha(k: dict, buyer_cold: bytes) -> int:
     got = stake_of(plain_hk, buyer_cold, plain) - before
     chk(got >= a["out"] - 1, f"the buyer's coldkey got {got / RAO:.9f} alpha staked on the hotkey it chose "
         f"(quote {a['out'] / RAO:.9f})")
-    record(flow, rec, o, netuid=plain, usdc=x / USDC, alpha=got / RAO, quote=a["out"] / RAO,
+    chk(coin_of("DAI", k["treasury"].address) - fee0 == fee_of(x), "the fee was taken in DAI")
+    record(flow, rec, o, netuid=plain, dai=x / 10**18, alpha=got / RAO, quote=a["out"] / RAO,
            quotes={q["filler"]: q["out"] / RAO for q in o["quotes"]})
-    return fee_of(x)
+    return 0
 
 
 def scenario_tao(k: dict, buyer_cold: bytes) -> int:
     plain = k["plain"]
-    section(f"C  pay-in for TAO on subnet {plain}")
+    section(f"C  pay-in for TAO on subnet {plain}, paid in the native coin (ETH)")
     flow = "C_pay_in_tao"
-    x = 50 * USDC
-    before = S3H.tao_free(ss58_of("buyer"))
-    rec = C.buy(k["buyer3"], plain, x, buyer_cold, want="tao")
+    x = H.from_usd6("ETH", 50 * USDC)
+    before, fee0 = S3H.tao_free(ss58_of("buyer")), coin_of("ETH", k["treasury"].address)
+    rec = C.buy(k["buyer3"], plain, x, buyer_cold, want="tao", token="ETH")
     o = wait_status(rec["order"], {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "expired"}, 120)
     show_history(o)
     a = o["award"]
@@ -181,34 +183,36 @@ def scenario_tao(k: dict, buyer_cold: bytes) -> int:
     chk(rec["status"] == "delivered" and o["status"] == "settled" and a["lock_kind"] == "tao",
         f"order settled with a TAO lock ({o['status']})")
     chk(got == a["out"], f"the buyer's coldkey got exactly the {got / RAO:.9f} TAO quoted")
-    record(flow, rec, o, netuid=plain, usdc=x / USDC, tao=got / RAO, quotes={q["filler"]: q["out"] / RAO
-                                                                            for q in o["quotes"]})
-    return fee_of(x)
+    chk(coin_of("ETH", k["treasury"].address) - fee0 == fee_of(x), "the fee was taken in ETH")
+    record(flow, rec, o, netuid=plain, eth=x / 10**18, tao=got / RAO, quotes={q["filler"]: q["out"] / RAO
+                                                                             for q in o["quotes"]})
+    return 0
 
 
 def scenario_cash_out(k: dict) -> int:
-    section("D  cash-out: a seller sells about 75 USD of alpha to the best filler")
+    section("D  cash-out: a seller sells about 75 USD of alpha to the best filler, paid in USDT")
     flow = "D_cash_out"
     seller, hk = k["seller_evm"], k["seller_hk"]
     alpha = T.alpha_for_usd(75)
     filler_ck = mapped_account(k["filler-a"].address)
     held0 = stake_of(hk, filler_ck, NETUID)
-    bal = {n: usdc_of(k[n].address) for n in ("seller_evm", "filler-a", "treasury")}
-    rec = C.sell(seller, NETUID, alpha, hk, seller)
+    bal = {n: coin_of("USDT", k[n].address) for n in ("seller_evm", "filler-a", "treasury")}
+    rec = C.sell(seller, NETUID, alpha, hk, seller, token="USDT")
     o = wait_status(rec["order"], {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "expired"}, 120)
     show_history(o)
     a = o["award"]
     chk(rec["status"] == "claimed" and o["status"] == "settled" and a["by"] == "filler-a",
-        f"seller claimed the USDC; filler-a took the alpha with the secret ({o['status']})")
+        f"seller claimed the USDT; filler-a took the alpha with the secret ({o['status']})")
     got = stake_of(hk, filler_ck, NETUID) - held0
     chk(got >= alpha - 1, f"filler-a's coldkey holds the {got / RAO:.6f} alpha (and its emission while locked)")
-    chk(usdc_of(seller.address) - bal["seller_evm"] == a["usdc"] - fee_of(a["usdc"])
-        and bal["filler-a"] - usdc_of(k["filler-a"].address) == a["usdc"]
-        and usdc_of(k["treasury"].address) - bal["treasury"] == fee_of(a["usdc"]),
-        f"seller got {(a['usdc'] - fee_of(a['usdc'])) / USDC:,.2f} USDC; filler-a paid its bid; treasury got the fee")
-    record(flow, rec, o, alpha=alpha / RAO, usdc=a["usdc"] / USDC,
-           quotes={q["filler"]: q["usdc_out"] / USDC for q in o["quotes"]})
-    return fee_of(a["usdc"])
+    x = a["amount"]
+    chk(coin_of("USDT", seller.address) - bal["seller_evm"] == x - fee_of(x)
+        and bal["filler-a"] - coin_of("USDT", k["filler-a"].address) == x
+        and coin_of("USDT", k["treasury"].address) - bal["treasury"] == fee_of(x),
+        f"seller got {(x - fee_of(x)) / USDC:,.2f} USDT; filler-a paid its bid; the fee was taken in USDT")
+    record(flow, rec, o, alpha=alpha / RAO, usdt=x / USDC,
+           quotes={q["filler"]: q["amount_out"] / USDC for q in o["quotes"]})
+    return 0
 
 
 def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
@@ -219,8 +223,7 @@ def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     alpha = T.alpha_for_usd(150)
     spot = eth_call(ALPHA, "getAlphaPrice(uint16)", (NETUID,), ("uint256",)) // RAO
     limit = T.rao_to_usdc(spot) * 998 // 1_000
-    min_usdc = alpha * limit // RAO
-    rest = C.sell(seller, NETUID, alpha, hk, seller, min_usdc=min_usdc, rest=True)
+    rest = C.sell(seller, NETUID, alpha, hk, seller, min_amount=alpha * limit // RAO, rest=True)
     chk(rest["status"] == "resting", f"the seller's order rests at {limit / USDC:,.2f} USD per alpha")
     server = C.MatchServer("seller", seller, seller, rest["order"]).start()
     bal = {n: usdc_of(k[n].address) for n in ("buyer3", "seller_evm", "treasury")}
@@ -275,8 +278,10 @@ def scenario_never_locks(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> None:
 
 def totals(k: dict, fees: int) -> None:
     section("Z  totals")
-    chk(usdc_of(k["treasury"].address) == fees, f"the treasury holds exactly the fees ({fees / USDC} USDC)")
-    chk(usdc_of(dep["escrow"]) == 0, "nothing left in HashEscrow")
+    chk(usdc_of(k["treasury"].address) == fees, f"the fees held for the treasury are exactly the USDC trades' fees "
+        f"({fees / USDC} USDC)")
+    chk(all(coin_of(t, dep["escrow"]) == 0 for t in dep["tokens"]), "nothing left in HashEscrow but the fees, in "
+        f"any coin ({', '.join(dep['tokens'])})")
     hp_ck = mapped_account(dep["hashpayin"])
     chk(BT.balance_wei(dep["hashpayin"]) == 0 and stake_of(k["seller_hk"], hp_ck, NETUID) == 0
         and stake_of(k["plain_hk"], hp_ck, k["plain"]) == 0, "nothing left in HashPayIn: no TAO, no alpha")

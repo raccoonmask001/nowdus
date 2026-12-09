@@ -11,13 +11,14 @@ and the Bittensor lock delivered.
 Whoever locked first is the customer. Only registered fillers (the miners' EVM addresses) get
 weight; other pairs, such as a resting seller matched with a buyer, are listed only.
 
-  size         USD locked on Base
+  size         USD value of the coin locked on Base (USDC, USDT, DAI, ETH, ...: config "tokens";
+               a lock in an unlisted coin is not scored)
   improvement  what the customer got against the subnet's pool at its own lock (the last
                Bittensor block at or before it), at the chain's TAO/USD price at that block:
-                 Gamma pay-in  Gamma delivered vs simMintGamma(the USDC as TAO)
-                 alpha pay-in  alpha delivered vs simSwapTaoForAlpha(the USDC as TAO)
-                 TAO pay-in    TAO delivered vs the USDC as TAO
-                 cash-out      USDC to the seller vs USD of simSwapAlphaForTao(the alpha)
+                 Gamma pay-in  Gamma delivered vs simMintGamma(the coin's USD as TAO)
+                 alpha pay-in  alpha delivered vs simSwapTaoForAlpha(the coin's USD as TAO)
+                 TAO pay-in    TAO delivered vs the coin's USD as TAO
+                 cash-out      USD of the coin to the seller vs USD of simSwapAlphaForTao(the alpha)
   speed        1 + speed_bonus x max(0, 1 - s / speed_window_s), s = the filler's time to lock
                after the customer locked
   credit       only spending at a service ties a fill to real demand:
@@ -124,9 +125,11 @@ def bt_block_at(ts: int) -> int:
 def base_locks(dep: dict, to_block: int | None) -> dict:
     out = {}
     for lg in _logs(BASE, dep["escrow"], [H.LOCKED_BASE], to_block):
-        amount, deadline, h = decode(["uint128", "uint64", "bytes32"], bytes.fromhex(lg["data"][2:]))
+        token, amount, deadline, h = decode(["address", "uint128", "uint64", "bytes32"], bytes.fromhex(lg["data"][2:]))
+        sym = H.symbol_of(dep, token)  # None: a coin validators do not price
         out[lg["topics"][1].lower()] = {"id": lg["topics"][1].lower(), "payer": "0x" + lg["topics"][2][-40:],
-                                        "payee": "0x" + lg["topics"][3][-40:], "amount": amount, "hashlock": hx(h),
+                                        "payee": "0x" + lg["topics"][3][-40:], "token": sym, "amount": amount,
+                                        "usd6": H.usd6(sym, amount) if sym else 0, "hashlock": hx(h),
                                         "block": int(lg["blockNumber"], 16), "claimed": None}
     for lg in _logs(BASE, dep["escrow"], [H.CLAIMED], to_block):
         lk = out.get(lg["topics"][1].lower())
@@ -173,9 +176,9 @@ def pair(base: dict, bt: dict, fillers: dict[str, str]) -> tuple[list, list]:
     for h, g in by_hash.items():
         used = set()
         for b in g["base"]:
-            if not b["claimed"]:
-                rest.append({"hashlock": h, "usd": b["amount"] / USDC, "status": "Base lock not claimed (refunded or "
-                                                                                 "open)"})
+            if not b["claimed"] or not b["token"]:
+                rest.append({"hashlock": h, "usd": b["usd6"] / USDC, "status": "Base lock not claimed (refunded or "
+                             "open)" if b["token"] else "a coin validators do not price"})
                 continue
             mirror = mapped_account(b["payer"])
             found = None
@@ -195,7 +198,7 @@ def pair(base: dict, bt: dict, fillers: dict[str, str]) -> tuple[list, list]:
                     found = (t, "pay_in" if pay_in else "cash_out")
                     break
             if not found:
-                rest.append({"hashlock": h, "usd": b["amount"] / USDC,
+                rest.append({"hashlock": h, "usd": b["usd6"] / USDC,
                              "status": "claimed, but no delivered Bittensor lock under the hash from its filler"})
                 continue
             used.add(found[0]["id"])
@@ -222,17 +225,17 @@ def score(fillers: dict[str, str], base_to: int | None = None, bt_to: int | None
             filler, ref_block = b["payer"].lower(), t["block"]
             secs = b["ts"] - t["ts"]
         price = tao_usd(ref_block)
-        rao = usdc_to_rao(b["amount"], price)
+        rao = usdc_to_rao(b["usd6"], price)
         row = {"hashlock": p["hashlock"], "kind": p["kind"], "lock_kind": t["kind"], "netuid": netuid,
-               "usd": b["amount"] / USDC, "filler": filler, "filler_name": fillers.get(filler),
+               "token": b["token"], "usd": b["usd6"] / USDC, "filler": filler, "filler_name": fillers.get(filler),
                "ref_block": ref_block, "tao_usd": price / RAO, "delivery_block": d["block"], "plain": d["plain"],
                "claim_tx": b["claimed"]["tx"], "delivery_tx": d["tx"], "bt_lock_block": t["block"]}
         if p["kind"] == "cash_out":
             ref_rao = eth_call(ALPHA, "simSwapAlphaForTao(uint16,uint64)", (netuid, t["amount"]), ("uint256",),
                                block=ref_block)
-            got, ref = b["claimed"]["to_payee"], rao_to_usdc(ref_rao, price)
-            row.update(alpha=t["amount"] / RAO, alpha_received=d["amount"] / RAO, seller_usdc=got / USDC,
-                       pool_usdc=ref / USDC, stake_hotkey=hx(t["stake_hotkey"]), credit_basis="cash-out lot")
+            got, ref = H.usd6(b["token"], b["claimed"]["to_payee"]), rao_to_usdc(ref_rao, price)
+            row.update(alpha=t["amount"] / RAO, alpha_received=d["amount"] / RAO, seller_usd=got / USDC,
+                       pool_usd=ref / USDC, stake_hotkey=hx(t["stake_hotkey"]), credit_basis="cash-out lot")
             credit = None  # set from the filler's later alpha_to_gamma pay-ins
         elif t["kind"] in GAMMA_KINDS and not d["plain"]:
             ref = eth_call(GAMMA, "simMintGamma(uint16,uint64)", (netuid, rao), ("uint64", "uint64", "uint64"),
@@ -263,8 +266,8 @@ def score(fillers: dict[str, str], base_to: int | None = None, bt_to: int | None
         improvement = got / ref - 1 if ref else 0.0
         speed = 1 + sc["speed_bonus"] * max(0.0, 1 - secs / sc["speed_window_s"])
         row.update(improvement_pct=round(improvement * 100, 4), seconds=secs, speed=round(speed, 4),
-                   fee_paid=fee_paid, fee_usdc=b["claimed"]["fee"] / USDC, credit=credit,
-                   raw=b["amount"] / USDC * max(improvement, 0.0) * speed if fee_paid else 0.0)
+                   fee_paid=fee_paid, fee_usd=H.usd6(b["token"], b["claimed"]["fee"]) / USDC, credit=credit,
+                   raw=b["usd6"] / USDC * max(improvement, 0.0) * speed if fee_paid else 0.0)
         fills.append(row)
     fills.sort(key=lambda f: f["bt_lock_block"])
     anchor_cash_outs(fills, sc["cash_out_credit"])

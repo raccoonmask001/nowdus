@@ -2,15 +2,16 @@
 its own money, on any subnet. One EVM key, the same address on both chains; nobody else's key
 is involved and no attester exists.
 
-pay_in   quote what it will lock on Bittensor for the buyer's USDC (minus the fee and its spread):
+pay_in   quote what it will lock on Bittensor for the buyer's coin (USDC, USDT, DAI, ETH, ... at its
+         USD price, minus the fee and its spread):
            gamma  TAO minted into the buyer's Gamma, or, if it holds alpha on the subnet (bought in
                   cash-outs), that alpha burned into the buyer's Gamma (no pool trade)
            alpha  alpha staked on the buyer's hotkey (from what it holds, or staked just before)
            tao    TAO
-         after the buyer's USDC is locked for it (checked on Base itself), it locks on Bittensor
-         under the buyer's hash, waits for the buyer's reveal there and claims the USDC with it.
-cash_out quote what the pool would pay for the alpha, in USDC, minus its spread; after the seller's
-         alpha is locked for its coldkey (checked on Bittensor itself), it locks the USDC on Base
+         after the buyer's coin is locked for it (checked on Base itself), it locks on Bittensor
+         under the buyer's hash, waits for the buyer's reveal there and claims the coin with it.
+cash_out quote what the pool would pay for the alpha, in the coin the seller wants, minus its spread;
+         after the seller's alpha is locked for its coldkey (checked on Bittensor itself), it locks the coin on Base
          under the seller's hash; when the seller claims it, the secret is public and the filler
          takes the alpha with it. It keeps that alpha to fill later Gamma pay-ins.
 Either way, if the other side stops, its own lock comes back after its deadline (it refunds).
@@ -60,10 +61,6 @@ def rao_to_usdc(rao: int) -> int:
     return rao * TAO_USD_PRICE * USDC // (RAO * RAO)
 
 
-def usdc_balance() -> int:
-    return BASE.call(dep["usdc"], "balanceOf(address)", (key.address,), ("uint256",))
-
-
 def bt_tx(to: str, sig: str, args: tuple, value_wei: int = 0, **kw) -> dict:
     with send_lock["bt"]:
         rc = BT.tx(key, to, sig, args, value_wei=value_wei, **kw)
@@ -72,9 +69,9 @@ def bt_tx(to: str, sig: str, args: tuple, value_wei: int = 0, **kw) -> dict:
     return rc
 
 
-def base_tx(to: str, sig: str, args: tuple) -> dict:
+def base_tx(to: str, sig: str, args: tuple, value_wei: int = 0) -> dict:
     with send_lock["base"]:
-        rc = BASE.tx(key, to, sig, args)
+        rc = BASE.tx(key, to, sig, args, value_wei=value_wei)
     if not rc["status_ok"]:
         raise RuntimeError(f"{sig.split('(')[0]} failed on Base: {rc['transactionHash']}")
     return rc
@@ -94,7 +91,7 @@ def alpha_worth(netuid: int, rao: int) -> int:
 
 def quote_pay_in(o: dict) -> dict | None:
     netuid, want = o["netuid"], o["want"]
-    rao = usdc_to_rao(o["usdc"] * (10_000 - FEE_BPS) * (10_000 - SPREAD) // 10_000**2)
+    rao = usdc_to_rao(H.usd6(o["token"], o["amount"]) * (10_000 - FEE_BPS) * (10_000 - SPREAD) // 10_000**2)
     body = {"filler": NAME, "payee": key.address, "locker": key.address}
     if want == "tao":
         return {**body, "out": rao}
@@ -117,15 +114,15 @@ def quote(o: dict) -> None:
         body = quote_pay_in(o)
     else:
         tao = sim_sell_alpha(o["netuid"], o["alpha"])
-        usdc_out = rao_to_usdc(tao) * (10_000 - SPREAD) // 10_000 if tao else 0
+        out = H.from_usd6(o["token"], rao_to_usdc(tao) * (10_000 - SPREAD) // 10_000) if tao else 0
         body = None
-        if usdc_out and usdc_out <= usdc_balance():
-            body = {"filler": NAME, "usdc_out": usdc_out, "payer": key.address, "deliver_to": hx(mirror)}
+        if out and out <= H.balance(dep, o["token"], key.address):
+            body = {"filler": NAME, "amount_out": out, "payer": key.address, "deliver_to": hx(mirror)}
     if not body:
         return
     plans[o["id"]] = body
     st, _ = http("POST", gateway_url(f"/orders/{o['id']}/quote"), {k: v for k, v in body.items() if k[0] != "_"})
-    log(NAME, f"quoted {o['kind']} {o['id']}: {body.get('out') or body.get('usdc_out')} {body.get('via', '')} ({st})")
+    log(NAME, f"quoted {o['kind']} {o['id']}: {body.get('out') or body.get('amount_out')} {body.get('via', '')} ({st})")
 
 
 # ---------- filling ----------
@@ -140,25 +137,25 @@ def wait_order(oid: str, statuses: tuple, timeout: float) -> dict | None:
 def fill_pay_in(o: dict) -> None:
     a, h, netuid = o["award"], b32(o["hashlock"]), o["netuid"]
     base_id = H.lock_id(o["buyer"], h)
-    err = H.check_base_lock(dep, base_id, key.address, o["usdc"], h, H.COUNTER_DEADLINE_S + H.MARGIN_S)
+    err = H.check_base_lock(dep, base_id, key.address, o["token"], o["amount"], h, H.COUNTER_DEADLINE_S + H.MARGIN_S)
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
     deadline = H.bt_now() + H.COUNTER_DEADLINE_S
     hp, kind, out = dep["hashpayin"], a["lock_kind"], a["out"]
-    coldkey, hotkey = b32(o["coldkey"]), b32(o["hotkey"]) if o["hotkey"] else b""
+    coldkey, hotkey = b32(o["coldkey"]), b32(o["hotkey"]) if o["hotkey"] else H.ZERO32
+    usd = H.usd6(o["token"], o["amount"])
     if kind == "tao_to_gamma":
-        rao = plans.get(o["id"], {}).get("_rao") or usdc_to_rao(o["usdc"])
+        rao = plans.get(o["id"], {}).get("_rao") or usdc_to_rao(usd)
         for _ in range(6):  # lock enough TAO that the promised Gamma holds with a cushion
             sim = sim_mint_gamma(netuid, rao)
             if sim and sim[2] * 10_000 >= out * (10_000 + CUSHION_BPS):
                 break
             rao = rao * (10_000 + CUSHION_BPS) // 10_000 + 1
-        rc = bt_tx(hp, "lockTaoForGamma(bytes32,uint16,bytes32,bytes32,uint64,uint64)",
-                   (h, netuid, coldkey, hotkey, out, deadline), value_wei=rao * WEI_PER_RAO)
+        rc = bt_tx(hp, H.LOCK_TAO, (h, netuid, coldkey, hotkey, out, deadline), value_wei=rao * WEI_PER_RAO)
         what = f"{rao / RAO:.6f} TAO for {out / RAO:.6f} Gamma"
     elif kind == "alpha_to_gamma":
         shk = b32(a["stake_hotkey"])
-        alpha = plans.get(o["id"], {}).get("_alpha") or alpha_worth(netuid, usdc_to_rao(o["usdc"]))
+        alpha = plans.get(o["id"], {}).get("_alpha") or alpha_worth(netuid, usdc_to_rao(usd))
         for _ in range(6):
             sim = sim_mint_gamma_with_stake(netuid, alpha)
             if sim and sim[2] * 10_000 >= out * (10_000 + CUSHION_BPS):
@@ -166,8 +163,7 @@ def fill_pay_in(o: dict) -> None:
             alpha = alpha * (10_000 + CUSHION_BPS) // 10_000 + 1
         alpha = min(alpha, held(netuid, shk))
         bt_tx(STAKING, "approve(address,uint256,uint256)", (hp, netuid, alpha))
-        rc = bt_tx(hp, "lockAlphaForGamma(bytes32,uint16,bytes32,bytes32,bytes32,uint64,uint64,uint64)",
-                   (h, netuid, coldkey, hotkey, shk, alpha, out, deadline))
+        rc = bt_tx(hp, H.LOCK_ALPHA, (h, netuid, coldkey, hotkey, shk, alpha, out, deadline))
         what = f"{alpha / RAO:.6f} alpha it holds, for {out / RAO:.6f} Gamma"
     elif kind == "alpha":
         short = out - held(netuid, hotkey)
@@ -177,16 +173,15 @@ def fill_pay_in(o: dict) -> None:
             bt_tx(STAKING, "addStake(bytes32,uint256,uint256)", (hotkey, rao, netuid))
             inventory.setdefault(netuid, set()).add(hotkey)
         bt_tx(STAKING, "approve(address,uint256,uint256)", (hp, netuid, out))
-        rc = bt_tx(hp, "lockAlpha(bytes32,uint16,bytes32,bytes32,uint64,uint64)",
-                   (h, netuid, coldkey, hotkey, out, deadline))
+        rc = bt_tx(hp, H.LOCK_ALPHA, (h, netuid, coldkey, H.ZERO32, hotkey, out, 0, deadline))
         what = f"{out / RAO:.6f} alpha"
     else:
-        rc = bt_tx(hp, "lockTao(bytes32,bytes32,uint64)", (h, coldkey, deadline), value_wei=out * WEI_PER_RAO)
+        rc = bt_tx(hp, H.LOCK_TAO, (h, 0, coldkey, H.ZERO32, 0, deadline), value_wei=out * WEI_PER_RAO)
         what = f"{out / RAO:.6f} TAO"
     bt_id = H.lock_id(key.address, h)
     log(NAME, f"locked {what} for pay_in {o['id']} on subnet {netuid}: {rc['transactionHash']}")
 
-    # Wait for the buyer's reveal; then claim the USDC with the secret before the Base deadline.
+    # Wait for the buyer's reveal; then claim the coin with the secret before the Base deadline.
     while True:
         s = H.revealed_secret(dep, bt_id, max(0, rc["block"] - 1))
         if s:
@@ -197,7 +192,7 @@ def fill_pay_in(o: dict) -> None:
             return
         time.sleep(0.5)
     rc = base_tx(dep["escrow"], "claim(bytes32,bytes32)", (base_id, s))
-    log(NAME, f"claimed {o['usdc'] / USDC:,.2f} USDC for {o['id']}: {rc['transactionHash']} gas {rc['gas']}")
+    log(NAME, f"claimed {o['amount']} {o['token']} (base units) for {o['id']}: {rc['transactionHash']} gas {rc['gas']}")
     time.sleep(3)
     if H.bt_lock(dep, bt_id)["state"] == "revealed":  # the buyer has not delivered yet: anyone may
         try:
@@ -215,17 +210,17 @@ def fill_cash_out(o: dict) -> None:
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
     deadline = H.base_now() + H.COUNTER_DEADLINE_S
-    base_tx(dep["usdc"], "approve(address,uint256)", (dep["escrow"], a["usdc"]))
-    rc = base_tx(dep["escrow"], "lock(bytes32,address,uint128,uint64)", (h, o["payout"], a["usdc"], deadline))
+    for to, sig, args, value in H.base_lock_calls(dep, o["token"], h, o["payout"], a["amount"], deadline):
+        rc = base_tx(to, sig, args, value)
     base_id = H.lock_id(key.address, h)
-    log(NAME, f"locked {a['usdc'] / USDC:,.2f} USDC for cash_out {o['id']}: {rc['transactionHash']}")
+    log(NAME, f"locked {a['amount']} {o['token']} (base units) for cash_out {o['id']}: {rc['transactionHash']}")
     while True:
         s = H.claimed_secret(dep, base_id)
         if s:
             break
         if H.base_now() > deadline:
             rc = base_tx(dep["escrow"], "refund(bytes32)", (base_id,))
-            log(NAME, f"no claim for {o['id']}: took its USDC back {rc['transactionHash']}")
+            log(NAME, f"no claim for {o['id']}: took its coin back {rc['transactionHash']}")
             return
         time.sleep(0.5)
     bt_tx(dep["hashpayin"], "reveal(bytes32,bytes32)", (bt_id, s))

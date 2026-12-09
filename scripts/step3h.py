@@ -55,10 +55,8 @@ RUN = ROOT / "runs" / f"step3h-{STAMP}"
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
 FALLBACK_DELAY_S = 30  # test value; in production something like a day
 SPREAD_BPS = 100  # filler-a's spread
-LOCK_TAO_FOR_GAMMA = "lockTaoForGamma(bytes32,uint16,bytes32,bytes32,uint64,uint64)"
-LOCK_TAO = "lockTao(bytes32,bytes32,uint64)"
-LOCK_ALPHA_FOR_GAMMA = "lockAlphaForGamma(bytes32,uint16,bytes32,bytes32,bytes32,uint64,uint64,uint64)"
-LOCK_ALPHA = "lockAlpha(bytes32,uint16,bytes32,bytes32,uint64,uint64)"
+# Mock coins on the Base stand-in: symbol -> transfers return a bool (USDT's return nothing).
+MOCK_TOKENS = {"USDC": True, "USDT": False, "DAI": True}
 
 results = T.results
 results.update(step="3h", flows={}, txs={})
@@ -75,10 +73,8 @@ def note(flow: str, name: str, chain: str, rc: dict) -> dict:
 
 
 def lock_usdc(flow: str, payer, hashlock: bytes, payee: str, amount: int, deadline: int, who: str) -> bytes:
-    note(flow, f"approve USDC ({who})", "base",
-         BASE.tx(payer, dep["usdc"], "approve(address,uint256)", (dep["escrow"], amount)))
-    rc = note(flow, f"lock USDC ({who})", "base",
-              BASE.tx(payer, dep["escrow"], "lock(bytes32,address,uint128,uint64)", (hashlock, payee, amount, deadline)))
+    for to, sig, args, value in H.base_lock_calls(dep, "USDC", hashlock, payee, amount, deadline):
+        rc = note(flow, f"{sig.split('(')[0]} USDC ({who})", "base", BASE.tx(payer, to, sig, args, value_wei=value))
     check_ok(rc, f"{flow}: {who} locked {amount / USDC:,.2f} USDC on Base under the hash")
     return H.lock_id(payer.address, hashlock)
 
@@ -121,8 +117,15 @@ def hp_alpha(netuid: int, hotkey: bytes) -> int:
     return stake_of(hotkey, mapped_account(dep["hashpayin"]), netuid)
 
 
+def coin_of(token: str, addr: str) -> int:
+    """`token` held by an address. The escrow keeps the fees for the treasury until anyone sends
+    them on, so the treasury's count includes them and the escrow's leaves them out."""
+    held = BASE.call(dep["escrow"], "fees(address)", (dep["tokens"][token],), ("uint256",))
+    return H.balance(dep, token, addr) + {dep["treasury"]: held, dep["escrow"]: -held}.get(addr, 0)
+
+
 def usdc_of(addr: str) -> int:
-    return T.usdc_of(addr)
+    return coin_of("USDC", addr)
 
 
 _native = None
@@ -149,16 +152,20 @@ def setup() -> dict:
     k["seller_evm"] = seller_evm
     for acct in k.values():
         BASE.rpc_result("anvil_setBalance", [acct.address, hex(100 * 10**18)])
-    rc = BASE.deploy(k["base_deployer"], "MockUSDC", [], [])
-    note("setup", "deploy MockUSDC", "base", rc)
-    usdc = rc["contractAddress"]
-    rc = BASE.deploy(k["base_deployer"], "HashEscrow", ["address", "address", "uint16"],
-                     [usdc, k["treasury"].address, FEE_BPS])
+    tokens = {"ETH": H.NATIVE}
+    for sym, returns_bool in MOCK_TOKENS.items():
+        rc = BASE.deploy(k["base_deployer"], "MockToken", ["string", "uint8", "bool", "uint16"],
+                         [sym, H.TOKENS[sym]["decimals"], returns_bool, 0])
+        note("setup", f"deploy mock {sym}", "base", rc)
+        tokens[sym] = rc["contractAddress"]
+        for n, amount in (("buyer3", 10_000), ("filler-a", 5_000), ("outsider", 1_000)):
+            BASE.tx(k["base_deployer"], tokens[sym], "mint(address,uint256)",
+                    (k[n].address, amount * 10 ** H.TOKENS[sym]["decimals"]))
+    usdc = tokens["USDC"]
+    rc = BASE.deploy(k["base_deployer"], "HashEscrow", ["address", "uint16"], [k["treasury"].address, FEE_BPS])
     note("setup", "deploy HashEscrow", "base", rc)
     escrow = rc["contractAddress"]
-    for n, amount in (("buyer3", 10_000), ("filler-a", 5_000), ("outsider", 1_000)):
-        BASE.tx(k["base_deployer"], usdc, "mint(address,uint256)", (k[n].address, amount * USDC))
-    say(f"  USDC {usdc}, HashEscrow {escrow} (fee {FEE_BPS} bps)")
+    say(f"  coins {tokens}, HashEscrow {escrow} (fee {FEE_BPS} bps)")
 
     section("Bittensor chain: HashPayIn (one for every subnet), filler funds, a second subnet without Gamma")
     feed_price()
@@ -177,7 +184,7 @@ def setup() -> dict:
     note("setup", "deploy HashPayIn", "bittensor", rc)
     hp = rc["contractAddress"]
     say(f"  HashPayIn {hp} (fallback after {FALLBACK_DELAY_S} s, test value)")
-    dep.update(usdc=usdc, escrow=escrow, hashpayin=hp, treasury=k["treasury"].address, netuid=NETUID,
+    dep.update(usdc=usdc, tokens=tokens, escrow=escrow, hashpayin=hp, treasury=k["treasury"].address, netuid=NETUID,
                plain_netuid=plain, base_chain_id=CONFIG["base_chain_id"], pool_hotkey=hx(pool), fee_bps=FEE_BPS,
                fallback_delay_s=FALLBACK_DELAY_S)
     H.DEPLOY_FILE.write_text(json.dumps(dep, indent=1, default=hx))
@@ -202,10 +209,9 @@ def opcodes(code: bytes) -> set[int]:
 
 def scenario_no_access() -> None:
     section("E  no access: what the contracts can do with locked money")
-    want = {"HashEscrow": {"usdc", "treasury", "feeBps", "locks", "lockId", "lock", "claim", "refund"},
-            "HashPayIn": {"fallbackDelay", "locks", "lockedAlpha", "lockId", "lockTaoForGamma", "lockTao",
-                          "lockAlphaForGamma", "lockAlpha", "reveal", "deliver", "deliverPlain", "refund", "poolHotkey",
-                          "self", "poolBalance"}}
+    want = {"HashEscrow": {"treasury", "feeBps", "locks", "fees", "lock", "claim", "refund", "sendFees"},
+            "HashPayIn": {"fallbackDelay", "locks", "alphaShares", "lockTao", "lockAlpha", "reveal", "deliver",
+                          "deliverPlain", "refund", "poolHotkey", "self", "poolBalance"}}
     for name, chain, addr in (("HashEscrow", BASE, dep["escrow"]), ("HashPayIn", BT, dep["hashpayin"])):
         fns = {e["name"] for e in artifact(name)["abi"] if e["type"] == "function"}
         say(f"  {name} functions: {', '.join(sorted(fns))}")
@@ -236,12 +242,12 @@ def scenario_pay_in(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> dict:
     bid = lock_usdc(flow, buyer, h, filler.address, x, t1, "buyer")
 
     # The filler checks the lock on Base itself, then locks its TAO on Bittensor.
-    chk_none(H.check_base_lock(dep, bid, filler.address, x, h, H.COUNTER_DEADLINE_S + H.MARGIN_S),
+    chk_none(H.check_base_lock(dep, bid, filler.address, "USDC", x, h, H.COUNTER_DEADLINE_S + H.MARGIN_S),
              "filler checked the buyer's lock on Base: payee, amount, hash, deadline")
     locked_rao = rao * 1_005 // 1_000  # a small cushion for the price moving before the reveal
     t2 = bt_now() + 300
     rc = note(flow, "lockTao (filler-a)", "bittensor",
-              BT.tx(filler, dep["hashpayin"], LOCK_TAO_FOR_GAMMA,
+              BT.tx(filler, dep["hashpayin"], H.LOCK_TAO,
                     (h, NETUID, buyer_cold, buyer_hk, quote, t2), value_wei=locked_rao * WEI_PER_RAO))
     check_ok(rc, "filler-a locked its TAO on Bittensor for the buyer's deposit, under the same hash")
     tid = lock_id(filler.address, h)
@@ -281,7 +287,7 @@ def scenario_pay_in(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> dict:
         and eth_call(dep["hashpayin"], "poolBalance(uint16)", (NETUID,), ("uint64",)) == 0,
         "nothing left in either contract")
     err = call_error(BASE, dep["escrow"], out.address, "claim(bytes32,bytes32)", (bid, s))
-    chk(err == "AlreadySettled", f"claiming again with the now public secret: reverts {err}")
+    chk(err == "WrongState", f"claiming again with the now public secret: reverts {err}")
     results["flows"][flow].update(usdc=x / USDC, gamma=got / RAO, quote_gamma=quote / RAO, pool_gamma=ref / RAO,
                                   tao_locked=locked_rao / RAO, fee_usdc=fee / USDC)
     return {"fee": fee}
@@ -306,7 +312,7 @@ def scenario_cash_out(k: dict) -> dict:
          BT.tx(seller, STAKING, "approve(address,uint256,uint256)", (dep["hashpayin"], NETUID, alpha)))
     t1 = bt_now() + 600
     rc = note(flow, "lockAlpha (seller)", "bittensor",
-              BT.tx(seller, dep["hashpayin"], LOCK_ALPHA, (h, NETUID, filler_cold, hk, alpha, t1)))
+              BT.tx(seller, dep["hashpayin"], H.LOCK_ALPHA, (h, NETUID, filler_cold, H.ZERO32, hk, alpha, 0, t1)))
     check_ok(rc, "seller locked its alpha on Bittensor for filler-a's coldkey, under the hash")
     sid = lock_id(seller.address, h)
 
@@ -317,7 +323,7 @@ def scenario_cash_out(k: dict) -> dict:
              "filler-a checked the seller's lock on Bittensor: its coldkey, the alpha, the hash, the deadline")
     t2 = T.base_now() + 300
     fid = lock_usdc(flow, filler, h, seller.address, usdc_out, t2, "filler-a")
-    chk_none(H.check_base_lock(dep, fid, seller.address, usdc_out, h, 120), "seller checked filler-a's lock on Base")
+    chk_none(H.check_base_lock(dep, fid, seller.address, "USDC", usdc_out, h, 120), "seller checked filler-a's lock on Base")
 
     rc_c = note(flow, "claim (seller)", "base", BASE.tx(seller, dep["escrow"], "claim(bytes32,bytes32)", (fid, s)))
     check_ok(rc_c, "seller claimed the USDC on Base with its secret")
@@ -363,13 +369,13 @@ def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> dict:
         f"{gamma_str(min_gamma)} Gamma")
     t1 = T.base_now() + 600
     bid = lock_usdc(flow, buyer, h, seller.address, x, t1, "buyer")
-    chk_none(H.check_base_lock(dep, bid, seller.address, x, h, H.COUNTER_DEADLINE_S + H.MARGIN_S),
+    chk_none(H.check_base_lock(dep, bid, seller.address, "USDC", x, h, H.COUNTER_DEADLINE_S + H.MARGIN_S),
              "seller checked the buyer's lock on Base")
     note(flow, "approve alpha for HashPayIn (seller)", "bittensor",
          BT.tx(seller, STAKING, "approve(address,uint256,uint256)", (dep["hashpayin"], NETUID, alpha)))
     t2 = bt_now() + 300
     rc = note(flow, "lockAlphaForGamma (seller)", "bittensor",
-              BT.tx(seller, dep["hashpayin"], LOCK_ALPHA_FOR_GAMMA,
+              BT.tx(seller, dep["hashpayin"], H.LOCK_ALPHA,
                     (h, NETUID, buyer_cold, buyer_hk, hk, alpha, min_gamma, t2)))
     check_ok(rc, "seller locked its alpha on Bittensor, to be burned into the buyer's Gamma")
     sid = lock_id(seller.address, h)
@@ -407,7 +413,7 @@ def buyer_locks_usdc(flow: str, k: dict, h: bytes, x: int) -> tuple[bytes, int]:
     """The buyer locks USDC for filler-a; filler-a checks it. Returns (lock id, buyer's deadline)."""
     t1 = T.base_now() + H.CUSTOMER_DEADLINE_S
     bid = lock_usdc(flow, k["buyer3"], h, k["filler-a"].address, x, t1, "buyer")
-    chk_none(H.check_base_lock(dep, bid, k["filler-a"].address, x, h, H.COUNTER_DEADLINE_S + H.MARGIN_S),
+    chk_none(H.check_base_lock(dep, bid, k["filler-a"].address, "USDC", x, h, H.COUNTER_DEADLINE_S + H.MARGIN_S),
              "filler-a checked the buyer's lock on Base")
     return bid, t1
 
@@ -461,8 +467,8 @@ def scenario_any_subnet(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     note(flow, "approve alpha for HashPayIn (filler-a)", "bittensor",
          BT.tx(filler, STAKING, "approve(address,uint256,uint256)", (dep["hashpayin"], plain, alpha)))
     rc = note(flow, "lockAlpha (filler-a)", "bittensor",
-              BT.tx(filler, dep["hashpayin"], LOCK_ALPHA, (h, plain, buyer_cold, plain_hk, alpha,
-                                                           bt_now() + H.COUNTER_DEADLINE_S)))
+              BT.tx(filler, dep["hashpayin"], H.LOCK_ALPHA, (h, plain, buyer_cold, H.ZERO32, plain_hk, alpha, 0,
+                                                             bt_now() + H.COUNTER_DEADLINE_S)))
     check_ok(rc, f"filler-a locked alpha of subnet {plain} for the buyer's coldkey, under the same hash")
     tid = lock_id(filler.address, h)
     want = {"kind": "alpha", "netuid": plain, "coldkey": buyer_cold, "stake_hotkey": plain_hk, "hashlock": h,
@@ -488,7 +494,7 @@ def scenario_any_subnet(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     bal = usdc_bal(k)
     bid, t1 = buyer_locks_usdc(flow, k, h, x)
     rc = note(flow, "lockTao (filler-a)", "bittensor",
-              BT.tx(filler, dep["hashpayin"], LOCK_TAO, (h, buyer_cold, bt_now() + H.COUNTER_DEADLINE_S),
+              BT.tx(filler, dep["hashpayin"], H.LOCK_TAO, (h, 0, buyer_cold, H.ZERO32, 0, bt_now() + H.COUNTER_DEADLINE_S),
                     value_wei=rao * WEI_PER_RAO))
     check_ok(rc, "filler-a locked TAO for the buyer's coldkey, under the same hash")
     tid = lock_id(filler.address, h)
@@ -513,7 +519,7 @@ def scenario_any_subnet(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     bal = usdc_bal(k)
     bid, t1 = buyer_locks_usdc(flow, k, h, x)
     rc = note(flow, "lockTaoForGamma (filler-a)", "bittensor",
-              BT.tx(filler, dep["hashpayin"], LOCK_TAO_FOR_GAMMA,
+              BT.tx(filler, dep["hashpayin"], H.LOCK_TAO,
                     (h, plain, buyer_cold, buyer_hk, 0, bt_now() + H.COUNTER_DEADLINE_S), value_wei=rao * WEI_PER_RAO))
     check_ok(rc, "filler-a locked TAO for Gamma on the subnet without Gamma (as if Gamma were turned off later)")
     tid = lock_id(filler.address, h)
@@ -554,7 +560,7 @@ def scenario_failures(k: dict, buyer_cold: bytes, buyer_hk: bytes, feeder_stop: 
     rc = note(flow, "refund (buyer)", "base", BASE.tx(buyer, dep["escrow"], "refund(bytes32)", (bid,)))
     chk(rc["status_ok"] and usdc_of(buyer.address) == before, "refund after the deadline: the buyer has all 100 USDC back")
     err = call_error(BASE, dep["escrow"], filler.address, "claim(bytes32,bytes32)", (bid, s))
-    chk(err == "AlreadySettled", f"even with the secret, nobody can claim it afterwards: reverts {err}")
+    chk(err == "WrongState", f"even with the secret, nobody can claim it afterwards: reverts {err}")
 
     section("D2 the buyer never reveals: both locks go back after their deadlines")
     flow = "D2_no_reveal"
@@ -564,7 +570,7 @@ def scenario_failures(k: dict, buyer_cold: bytes, buyer_hk: bytes, feeder_stop: 
     bid = lock_usdc(flow, buyer, h, filler.address, x, T.base_now() + 120, "buyer")
     rao = T.usdc_to_rao(x) // 2
     rc_l = note(flow, "lockTao (filler-a, 20 s deadline)", "bittensor",
-                BT.tx(filler, dep["hashpayin"], LOCK_TAO_FOR_GAMMA,
+                BT.tx(filler, dep["hashpayin"], H.LOCK_TAO,
                       (h, NETUID, buyer_cold, buyer_hk, 0, bt_now() + 20), value_wei=rao * WEI_PER_RAO))
     tid = lock_id(filler.address, h)
     while bt_now() <= bt_lock(tid)["deadline"]:
@@ -588,7 +594,7 @@ def scenario_failures(k: dict, buyer_cold: bytes, buyer_hk: bytes, feeder_stop: 
     quote = sim_mint_gamma(NETUID, rao)[2]
     bid = lock_usdc(flow, buyer, h, filler.address, x, T.base_now() + 900, "buyer")
     note(flow, "lockTao (filler-a)", "bittensor",
-         BT.tx(filler, dep["hashpayin"], LOCK_TAO_FOR_GAMMA,
+         BT.tx(filler, dep["hashpayin"], H.LOCK_TAO,
                (h, NETUID, buyer_cold, buyer_hk, quote, bt_now() + 600), value_wei=rao * WEI_PER_RAO))
     tid = lock_id(filler.address, h)
     feeder_stop.set()
@@ -647,8 +653,12 @@ def main() -> int:
         fees += scenario_match(k, buyer_cold, buyer_hk)["fee"]
         fees += scenario_any_subnet(k, buyer_cold, buyer_hk)
         fees += scenario_failures(k, buyer_cold, buyer_hk, stop_feed)
-        chk(usdc_of(k["treasury"].address) == fees, f"treasury holds exactly the fees ({fees / USDC} USDC); "
-            "it received nothing else")
+        chk(usdc_of(k["treasury"].address) == fees, f"the fees held for the treasury are exactly the trades' fees "
+            f"({fees / USDC} USDC)")
+        note("fees", "sendFees USDC (anyone)", "base",
+             BASE.tx(k["outsider"], dep["escrow"], "sendFees(address)", (dep["usdc"],)))
+        chk(T.usdc_of(k["treasury"].address) == fees and T.usdc_of(dep["escrow"]) == 0,
+            "anyone can send the fees on: the treasury got exactly them, and the escrow is empty")
         ok = all(c["ok"] for c in results["checks"])
         section("STEP 3h PASS" if ok else "STEP 3h FAIL")
     except CheckFailed as e:

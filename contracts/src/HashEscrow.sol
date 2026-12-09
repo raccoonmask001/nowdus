@@ -2,47 +2,43 @@
 pragma solidity 0.8.24;
 
 interface IERC20 {
+    function balanceOf(address) external view returns (uint256);
     function transfer(address to, uint256 value) external returns (bool);
     function transferFrom(address from, address to, uint256 value) external returns (bool);
 }
 
-/// USDC hash lock on the outside chain (Base; anvil in the prototype). No attester.
+/// Hash lock on an outside EVM chain (Base, Ethereum, Arbitrum, ...) for any ERC-20 token, or
+/// the chain's native coin (token = address(0)). No attester.
 ///
-/// A payer locks USDC for a payee under `hashlock = keccak256(secret)`. Anyone who shows the
-/// secret before the deadline pays the payee (minus the fee, which goes to the treasury). After
-/// the deadline, if nobody did, anyone can send the USDC back to the payer. The other side of
-/// the trade is locked on Bittensor under the same hash (HashPayIn), so the secret revealed on
-/// one chain settles the other.
+/// A payer locks coins for a payee under `hashlock = keccak256(secret)`. Anyone who shows the
+/// secret before the deadline pays the payee, minus the fee, which is kept for the treasury.
+/// After the deadline, if nobody did, anyone can send the coins back to the payer. The other
+/// side of the trade is locked on Bittensor under the same hash (HashPayIn), so the secret
+/// revealed on one chain settles the other.
 ///
-/// Locked USDC can only ever go to the payee or back to the payer. The contract has no owner,
-/// no admin, no upgrade path and no other way to move funds; its settings are fixed at
-/// deployment.
+/// Locked coins can only ever go to the payee or back to the payer, and fees only to the
+/// treasury. No owner, no admin, no upgrade path; settings are fixed at deployment. A lock must
+/// receive exactly its amount, so tokens that take a fee on transfer or rebase are refused.
 contract HashEscrow {
-    uint256 private constant BPS = 10_000;
-
     struct Lock {
         address payer;
         uint64 deadline;
         bool settled;
         address payee;
+        address token;
         uint128 amount;
         bytes32 hashlock;
     }
 
-    IERC20 public immutable usdc;
-    /// Receives only the fee on each claim.
     address public immutable treasury;
     uint16 public immutable feeBps;
-
     mapping(bytes32 => Lock) public locks;
+    /// Fees held for the treasury, per token. Kept apart so that no claim depends on the treasury.
+    mapping(address => uint256) public fees;
 
     event Locked(
-        bytes32 indexed id,
-        address indexed payer,
-        address indexed payee,
-        uint128 amount,
-        uint64 deadline,
-        bytes32 hashlock
+        bytes32 indexed id, address indexed payer, address indexed payee, address token, uint128 amount,
+        uint64 deadline, bytes32 hashlock
     );
     event Claimed(bytes32 indexed id, address indexed payee, uint128 toPayee, uint128 fee, bytes32 secret);
     event Refunded(bytes32 indexed id, address indexed payer, uint128 amount);
@@ -50,64 +46,82 @@ contract HashEscrow {
     error FeeTooHigh();
     error BadLock();
     error IdTaken();
-    error NotLocked();
-    error AlreadySettled();
+    error WrongState();
     error DeadlinePassed();
     error DeadlineNotPassed();
     error WrongSecret();
-    error TokenTransferFailed();
+    error TransferFailed();
 
-    constructor(IERC20 usdc_, address treasury_, uint16 feeBps_) {
+    constructor(address treasury_, uint16 feeBps_) {
         if (feeBps_ > 1_000) revert FeeTooHigh();
-        usdc = usdc_;
         treasury = treasury_;
         feeBps = feeBps_;
     }
 
-    /// A lock's id: one lock per payer and hash, so nobody else can take a payer's id.
-    function lockId(address payer, bytes32 hashlock) public pure returns (bytes32) {
-        return keccak256(abi.encode(payer, hashlock));
-    }
-
-    /// Locks `amount` USDC (approve this contract first) for `payee` until `deadline`.
-    function lock(bytes32 hashlock, address payee, uint128 amount, uint64 deadline) external returns (bytes32 id) {
+    /// Locks `amount` of `token` (approve this contract first), or of the native coin sent with
+    /// the call, for `payee` until `deadline`. The id is keccak256(abi.encode(payer, hashlock)).
+    function lock(address token, bytes32 hashlock, address payee, uint128 amount, uint64 deadline)
+        external
+        payable
+        returns (bytes32 id)
+    {
         if (payee == address(0) || amount == 0 || deadline <= block.timestamp) revert BadLock();
-        id = lockId(msg.sender, hashlock);
+        if (msg.value != (token == address(0) ? amount : 0)) revert BadLock();
+        id = keccak256(abi.encode(msg.sender, hashlock));
         if (locks[id].payer != address(0)) revert IdTaken();
-        locks[id] = Lock(msg.sender, deadline, false, payee, amount, hashlock);
-        if (!usdc.transferFrom(msg.sender, address(this), amount)) revert TokenTransferFailed();
-        emit Locked(id, msg.sender, payee, amount, deadline, hashlock);
+        locks[id] = Lock(msg.sender, deadline, false, payee, token, amount, hashlock);
+        if (token != address(0)) {
+            uint256 before = IERC20(token).balanceOf(address(this));
+            _call(token, abi.encodeCall(IERC20.transferFrom, (msg.sender, address(this), amount)));
+            if (IERC20(token).balanceOf(address(this)) - before != amount) revert BadLock();
+        }
+        emit Locked(id, msg.sender, payee, token, amount, deadline, hashlock);
     }
 
     /// Pays the payee (minus the fee) when `secret` matches the hash, before the deadline.
     /// Anyone may send it; only the payee is paid. The secret is published in the event.
     function claim(bytes32 id, bytes32 secret) external {
-        Lock storage l = locks[id];
-        if (l.payer == address(0)) revert NotLocked();
-        if (l.settled) revert AlreadySettled();
+        Lock storage l = _open(id);
         if (block.timestamp > l.deadline) revert DeadlinePassed();
         if (keccak256(abi.encodePacked(secret)) != l.hashlock) revert WrongSecret();
-
-        l.settled = true;
-        uint128 fee = uint128(uint256(l.amount) * feeBps / BPS);
-        uint128 toPayee = l.amount - fee;
-        _send(l.payee, toPayee);
-        if (fee > 0) _send(treasury, fee);
-        emit Claimed(id, l.payee, toPayee, fee, secret);
+        uint128 fee = uint128(uint256(l.amount) * feeBps / 10_000);
+        fees[l.token] += fee;
+        _send(l.token, l.payee, l.amount - fee);
+        emit Claimed(id, l.payee, l.amount - fee, fee, secret);
     }
 
-    /// After the deadline, returns unclaimed USDC to the payer. Anyone may send it.
+    /// After the deadline, returns the coins to the payer. Anyone may send it.
     function refund(bytes32 id) external {
-        Lock storage l = locks[id];
-        if (l.payer == address(0)) revert NotLocked();
-        if (l.settled) revert AlreadySettled();
+        Lock storage l = _open(id);
         if (block.timestamp <= l.deadline) revert DeadlineNotPassed();
-        l.settled = true;
-        _send(l.payer, l.amount);
+        _send(l.token, l.payer, l.amount);
         emit Refunded(id, l.payer, l.amount);
     }
 
-    function _send(address to, uint256 amount) private {
-        if (!usdc.transfer(to, amount)) revert TokenTransferFailed();
+    /// Sends the fees held in `token` to the treasury. Anyone may send it.
+    function sendFees(address token) external {
+        uint256 amount = fees[token];
+        fees[token] = 0;
+        _send(token, treasury, amount);
+    }
+
+    /// An unsettled lock, marked settled: each lock pays out once.
+    function _open(bytes32 id) private returns (Lock storage l) {
+        l = locks[id];
+        if (l.payer == address(0) || l.settled) revert WrongState();
+        l.settled = true;
+    }
+
+    function _send(address token, address to, uint256 amount) private {
+        if (token != address(0)) return _call(token, abi.encodeCall(IERC20.transfer, (to, amount)));
+        (bool ok,) = to.call{value: amount}("");
+        if (!ok) revert TransferFailed();
+    }
+
+    /// A token call that must succeed and return true or nothing (as USDT does). `lock` reads the
+    /// token's balance first, which fails if the token has no code.
+    function _call(address token, bytes memory data) private {
+        (bool ok, bytes memory ret) = token.call(data);
+        if (!ok || (ret.length != 0 && !abi.decode(ret, (bool)))) revert TransferFailed();
     }
 }

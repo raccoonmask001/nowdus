@@ -14,27 +14,30 @@ import json
 import secrets
 import time
 
-from common import ROOT, b32, hx
+from common import CONFIG, ROOT, b32, hx
 from eth_abi import decode, encode
 from eth_utils import keccak
 
 from nowdus import BASE, BT, calldata, selector, sim_mint_gamma, sim_mint_gamma_with_stake, subnet_gamma_on
 
 DEPLOY_FILE = ROOT / "runs" / "hashlock-deploy.json"
-BASE_LOCK = ("address", "uint64", "bool", "address", "uint128", "bytes32")
-BT_LOCK = ("uint8", "uint8", "uint16", "address", "uint64", "uint64", "uint64", "uint64", "bytes32", "bytes32",
-           "bytes32", "bytes32")
+BASE_LOCK = ("address", "uint64", "bool", "address", "address", "uint128", "bytes32")
+BT_LOCK = ("uint8", "uint8", "uint16", "address", "uint64", "uint64", "uint64", "uint64", "uint64", "bytes32",
+           "bytes32", "bytes32", "bytes32")
 KINDS = {1: "tao_to_gamma", 2: "alpha_to_gamma", 3: "alpha", 4: "tao"}
 STATES = {0: "none", 1: "locked", 2: "revealed", 3: "delivered", 4: "refunded"}
 ERRORS = {"0x" + selector(f"{e}()").hex(): e for e in (
-    "BadLock", "IdTaken", "NotLocked", "AlreadySettled", "DeadlinePassed", "DeadlineNotPassed", "WrongSecret",
-    "WrongState", "TooEarly", "NoFallback", "RefundFailed", "NothingMinted", "NoAlphaReceived", "NotWholeRao")}
+    "BadLock", "IdTaken", "WrongState", "DeadlinePassed", "DeadlineNotPassed", "WrongSecret", "TooEarly", "NoFallback",
+    "NothingMinted", "TransferFailed", "FeeTooHigh", "PoolHotkeyNotOwned")}
 REVEALED = "0x" + keccak(text="Revealed(bytes32,bytes32)").hex()
 CLAIMED = "0x" + keccak(text="Claimed(bytes32,address,uint128,uint128,bytes32)").hex()
-LOCKED_BASE = "0x" + keccak(text="Locked(bytes32,address,address,uint128,uint64,bytes32)").hex()
+LOCKED_BASE = "0x" + keccak(text="Locked(bytes32,address,address,address,uint128,uint64,bytes32)").hex()
 REFUNDED_BASE = "0x" + keccak(text="Refunded(bytes32,address,uint128)").hex()
 LOCKED_BT = "0x" + keccak(text="Locked(bytes32,address,uint8,uint16,bytes32,uint64,uint64)").hex()
 DELIVERED_BT = "0x" + keccak(text="Delivered(bytes32,uint64,bool)").hex()
+LOCK_TAO = "lockTao(bytes32,uint16,bytes32,bytes32,uint64,uint64)"  # hotkey 0: plain TAO
+LOCK_ALPHA = "lockAlpha(bytes32,uint16,bytes32,bytes32,bytes32,uint64,uint64,uint64)"  # hotkey 0: plain alpha
+ZERO32 = bytes(32)
 
 # Deadlines (seconds). The customer's lock must outlive the other side's by MARGIN, and a party
 # reveals or claims only while at least SAFE remains before the deadline it depends on.
@@ -44,8 +47,45 @@ MARGIN_S = 180
 SAFE_S = 60
 
 
+# Coins accepted on Base: symbol -> decimals and a USD price (a fixed test price here; a price
+# feed in production). The deployment maps each symbol to its token address; the native coin
+# (ETH) is address 0.
+TOKENS = CONFIG["tokens"]
+NATIVE = "0x" + "00" * 20
+
+
 def deployment() -> dict:
     return json.loads(DEPLOY_FILE.read_text())
+
+
+def usd6(token: str, amount: int) -> int:
+    """USD value, in millionths of a dollar, of `amount` base units of `token`."""
+    return amount * round(TOKENS[token]["usd"] * 10**6) // 10 ** TOKENS[token]["decimals"]
+
+
+def from_usd6(token: str, usd: int) -> int:
+    """Base units of `token` worth `usd` millionths of a dollar."""
+    return usd * 10 ** TOKENS[token]["decimals"] // round(TOKENS[token]["usd"] * 10**6)
+
+
+def symbol_of(dep: dict, address: str) -> str | None:
+    return next((t for t, a in dep["tokens"].items() if a.lower() == address.lower()), None)
+
+
+def balance(dep: dict, token: str, owner: str) -> int:
+    addr = dep["tokens"][token]
+    if addr == NATIVE:
+        return int(BASE.rpc_result("eth_getBalance", [owner, "latest"]), 16)
+    return BASE.call(addr, "balanceOf(address)", (owner,), ("uint256",))
+
+
+def base_lock_calls(dep: dict, token: str, hashlock: bytes, payee: str, amount: int, deadline: int) -> list:
+    """The Base calls that lock `amount` of `token` for `payee`: (to, signature, args, value in wei)."""
+    addr = dep["tokens"][token]
+    lock = (dep["escrow"], "lock(address,bytes32,address,uint128,uint64)", (addr, b32(hashlock), payee, amount, deadline))
+    if addr == NATIVE:
+        return [(*lock, amount)]
+    return [(addr, "approve(address,uint256)", (dep["escrow"], amount), 0), (*lock, 0)]
 
 
 def new_secret() -> tuple[bytes, bytes]:
@@ -70,14 +110,15 @@ def bt_now() -> int:
 
 
 def base_lock(dep: dict, lid: bytes) -> dict:
-    payer, deadline, settled, payee, amount, h = BASE.call(dep["escrow"], "locks(bytes32)", (b32(lid),), BASE_LOCK)
+    payer, deadline, settled, payee, token, amount, h = BASE.call(dep["escrow"], "locks(bytes32)", (b32(lid),),
+                                                                  BASE_LOCK)
     return {"exists": int(payer, 16) != 0, "payer": payer.lower(), "deadline": deadline, "settled": settled,
-            "payee": payee.lower(), "amount": amount, "hashlock": h}
+            "payee": payee.lower(), "token": symbol_of(dep, token), "amount": amount, "hashlock": h}
 
 
 def bt_lock(dep: dict, lid: bytes) -> dict:
     r = BT.call(dep["hashpayin"], "locks(bytes32)", (b32(lid),), BT_LOCK)
-    keys = ("kind", "state", "netuid", "locker", "deadline", "amount", "min_gamma", "revealed_at", "hashlock",
+    keys = ("kind", "state", "netuid", "locker", "deadline", "amount", "min_gamma", "revealed_at", "shares", "hashlock",
             "coldkey", "hotkey", "stake_hotkey")
     d = dict(zip(keys, r))
     d["kind"], d["state"], d["locker"] = KINDS.get(d["kind"]), STATES[d["state"]], d["locker"].lower()
@@ -121,9 +162,9 @@ def claimed_secret(dep: dict, lid: bytes) -> bytes | None:
 
 # ---------- checks a party makes before acting ----------
 
-def check_base_lock(dep: dict, lid: bytes, payee: str, amount: int, hashlock: bytes, min_left_s: int,
+def check_base_lock(dep: dict, lid: bytes, payee: str, token: str, amount: int, hashlock: bytes, min_left_s: int,
                     settled_ok: bool = False) -> str | None:
-    """None if the Base lock pays `payee` exactly `amount` under `hashlock` and is open for at
+    """None if the Base lock pays `payee` exactly `amount` of `token` under `hashlock` and is open for at
     least `min_left_s` more seconds; otherwise what is wrong. An observer (the gateway) passes
     settled_ok: a lock already claimed or refunded is then checked for its terms only."""
     lk = base_lock(dep, lid)
@@ -133,8 +174,8 @@ def check_base_lock(dep: dict, lid: bytes, payee: str, amount: int, hashlock: by
         return "the Base lock is already settled"
     if lk["payee"] != payee.lower():
         return "the Base lock pays someone else"
-    if lk["amount"] != amount:
-        return f"the Base lock holds {lk['amount']}, not {amount}"
+    if lk["token"] != token or lk["amount"] != amount:
+        return f"the Base lock holds {lk['amount']} {lk['token']}, not {amount} {token}"
     if lk["hashlock"] != b32(hashlock):
         return "the Base lock uses another hash"
     if not lk["settled"] and lk["deadline"] < base_now() + min_left_s:
