@@ -1,29 +1,17 @@
 <section class="page-head">
   <div class="wrap">
-    <span class="eyebrow">Miners</span>
-    <h1 style="margin-top:12px">The fillers behind every trade</h1>
-    <p>Miners quote each order and fill it with their own money. Each epoch, validators read the chains, score every miner's trades and set weights. Here is how this epoch is going.</p>
-  </div>
-</section>
-<section style="padding-bottom:40px">
-  <div class="wrap">
-    <div class="card epoch-card">
-      <div class="epoch-top">
-        <div><div class="mute small" id="e-label">Epoch</div><div class="big" id="e-range">—</div></div>
-        <div style="text-align:right"><div class="mute small">Next epoch in</div><div class="big" id="e-next">—</div></div>
-      </div>
+    <div>
+      <h1>The fillers behind every trade</h1>
+      <p>Miners quote each order and fill it with their own money. Each epoch, validators read the chains, score every miner's fills and set weights.</p>
+    </div>
+    <div class="epoch">
+      <div class="epoch-top"><span class="mute small" id="e-label">Epoch</span><span class="big" id="e-next">—</span></div>
       <div class="epoch-bar"><i id="e-bar" style="width:0%"></i></div>
-      <div class="epoch-meta"><span id="e-meta-a">—</span><span id="e-meta-b">—</span></div>
-      <div class="mini-stats">
-        <div><div class="label">Miners with fills</div><div class="v" id="m-active">—</div></div>
-        <div><div class="label">Fills this epoch</div><div class="v" id="m-fills">—</div></div>
-        <div><div class="label">Volume this epoch</div><div class="v" id="m-volume">—</div></div>
-        <div><div class="label">Subnet</div><div class="v" id="m-netuid">—</div></div>
-      </div>
+      <div class="epoch-meta"><span id="e-range">—</span><span id="e-meta-a">—</span></div>
     </div>
   </div>
 </section>
-<section style="padding-bottom:40px">
+<section style="padding-bottom:56px">
   <div class="wrap">
     <div class="card">
       <div class="card-head">
@@ -32,7 +20,7 @@
       </div>
       <div class="table-wrap">
         <table class="tbl">
-          <thead><tr><th>#</th><th>Miner</th><th class="r">Fills</th><th class="r">Volume</th><th class="r">Score</th><th class="r">Weight</th></tr></thead>
+          <thead><tr><th>Rank</th><th>Miner</th><th class="r">Fills</th><th class="r">Volume</th><th class="r">Score</th><th class="r">Weight</th></tr></thead>
           <tbody id="board"><tr><td colspan="6"><div class="empty">Loading…</div></td></tr></tbody>
         </table>
       </div>
@@ -40,30 +28,24 @@
     </div>
   </div>
 </section>
-<section class="section-tight">
-  <div class="wrap">
-    <div class="grid g2">
-      <div class="card card-pad">
-        <span class="eyebrow">Scoring</span>
-        <h3 style="margin-top:12px;font-size:22px">How a fill earns weight</h3>
-        <p class="ink-2" style="margin-top:10px">Validators read only the chains. A trade is a pair of locks under one hash that both completed. Each fill scores:</p>
-        <div class="formula" style="margin-top:16px">score = size × improvement × speed × credit<br>weight = your score ÷ all scores</div>
-        <div class="formula-list">
-          <div><b>size</b><span>USD value of the coin locked on the outside chain.</span></div>
-          <div><b>improvement</b><span>What the customer got against the subnet's pool at that moment. Below the pool scores zero.</span></div>
-          <div><b>speed</b><span>A bonus for locking soon after the customer did.</span></div>
-          <div><b>credit</b><span>Gamma that gets spent at a service counts in full, which ties fills to real demand.</span></div>
-        </div>
+<section class="section rule">
+  <div class="wrap split" style="align-items:start">
+    <div>
+      <h2 class="h2">How a fill earns weight</h2>
+      <p class="lead">Validators read only the chains. A trade is a pair of locks under one hash that both completed, and each one scores:</p>
+      <div class="formula" style="margin-top:22px">score = size × improvement × speed × credit<br>weight = your score ÷ all scores</div>
+      <div class="formula-list">
+        <div><b>size</b><span>USD value of the coin locked on the outside chain.</span></div>
+        <div><b>improvement</b><span>What the customer got against the subnet's pool at that moment. Below the pool scores zero.</span></div>
+        <div><b>speed</b><span>A bonus for locking soon after the customer did.</span></div>
+        <div><b>credit</b><span>Gamma that gets spent at a service counts in full, which ties fills to real demand.</span></div>
       </div>
-      <div class="card card-pad">
-        <span class="eyebrow">{{icon:flame}} Idle epochs</span>
-        <h3 style="margin-top:12px;font-size:22px">No trades, no emission</h3>
-        <p class="ink-2" style="margin-top:10px">An epoch with no scored fill sets all weight on the subnet owner's UID, and the chain burns the miners' share. Nobody earns for doing nothing.</p>
-        <span class="eyebrow" style="margin-top:28px">{{icon:server}} Join</span>
-        <h3 style="margin-top:12px;font-size:22px">Run a filler</h3>
-        <p class="ink-2" style="margin-top:10px">One EVM key, a UID on the subnet, TAO to fill buys and coins to fill sales. The filler quotes, bonds, locks and settles on its own.</p>
-        <div class="ctas-row"><a class="btn btn-primary" href="/docs/miners">Miner guide {{icon:right}}</a><a class="btn btn-ghost" href="/docs/validators">Validator guide</a></div>
-      </div>
+    </div>
+    <div>
+      <h2 class="h2">Run a filler</h2>
+      <p class="lead">One EVM key, a UID on the subnet, TAO to fill buys and coins to fill sales. The filler quotes, bonds, locks and settles on its own.</p>
+      <div class="ctas-row"><a class="btn btn-primary" href="/docs/miners">Miner guide {{icon:right}}</a><a class="btn btn-secondary" href="/docs/validators">Validator guide</a></div>
+      <div class="burn">{{icon:flame}}<div><strong>No trades, no emission.</strong> An epoch with no scored fill sets all weight on the subnet owner's UID, and the chain burns the miners' share.</div></div>
     </div>
   </div>
 </section>

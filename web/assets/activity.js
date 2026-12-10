@@ -48,7 +48,7 @@ async function head() {
   if (!s) return;
   $("#a-live").textContent = s.live_orders ?? "—";
   $("#a-volume").textContent = usd(s.volume_usd, true);
-  $("#a-blocks").textContent = `last ${Number(s.blocks).toLocaleString("en-US")} blocks`;
+  $("#a-blocks").textContent = `settled on chain in the last ${Number(s.blocks).toLocaleString("en-US")} blocks`;
   $("#a-trades").textContent = num(s.trades);
   $("#a-speed").textContent = duration(s.median_s);
 }
