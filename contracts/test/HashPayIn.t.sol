@@ -49,7 +49,7 @@ abstract contract PayInSetup {
 }
 
 /// HashPayIn's own logic, on precompile stand-ins: locked TAO or alpha only ever goes to the
-/// lock's recipient or back to its locker, once; alpha locks share emission fairly; bonds pay TAO.
+/// lock's recipient or back to its locker, once; locked alpha is safe from hotkey swaps; bonds pay TAO.
 contract HashPayInTest is PayInSetup {
     address private constant FILLER = address(0xF111);
     address private constant SELLER = address(0x5E11);
@@ -66,6 +66,7 @@ contract HashPayInTest is PayInSetup {
         vm.warp(1_000_000);
         t0 = uint64(block.timestamp);
         _deploy();
+        hub.setOwner(STAKE_HK, keccak256("a validator's coldkey"));
         vm.deal(FILLER, 10 ether);
         vm.deal(BUYER, 1 ether);
     }
@@ -146,8 +147,8 @@ contract HashPayInTest is PayInSetup {
         bytes32 a = hp.lockAlpha(h2, NET, BUYER_CK, 0, STAKE_HK, 5e9, 0, t0 + 300);
         hp.reveal(a, keccak256("s2"));
         hp.deliver(a);
-        _eq(hub.stake(NET, STAKE_HK, BUYER_CK), 5e9, "plain alpha to the coldkey");
-        _eq(hub.stake(NET, STAKE_HK, hp.self()), 0, "none left with the contract");
+        _eq(hub.stake(NET, STAKE_HK, BUYER_CK), 5e9, "plain alpha to the coldkey, on the stake hotkey");
+        _eq(hub.stake(NET, STAKE_HK, hp.self()) + hub.stake(NET, POOL, hp.self()), 0, "none left with the contract");
     }
 
     function test_alphaToGammaBurns() public {
@@ -158,36 +159,80 @@ contract HashPayInTest is PayInSetup {
         hp.reveal(id, SECRET);
         hp.deliver(id);
         _eq(hub.gamma(NET, BUYER_HK), 3e9, "the alpha became the buyer's Gamma");
-        _eq(hub.stake(NET, STAKE_HK, hp.self()), 0, "burned, none left");
-        _eq(hp.alphaShares(NET, STAKE_HK), 0, "no shares left");
+        _eq(hub.stake(NET, STAKE_HK, hp.self()) + hub.stake(NET, POOL, hp.self()), 0, "burned, none left");
     }
 
-    /// Two locks on one hotkey: emission earned while both are locked is split by alpha put in,
-    /// and emission earned before the second lock stays with the first.
-    function test_alphaLocksShareEmissionFairly() public {
-        address second = address(0x5E12);
-        bytes32 ck2 = keccak256("second recipient");
-        hub.addStake(NET, STAKE_HK, hub.mapped(SELLER), 100e9);
-        hub.addStake(NET, STAKE_HK, hub.mapped(second), 100e9);
-        _approve(SELLER, NET, 100e9);
-        _approve(second, NET, 100e9);
-        vm.prank(SELLER);
-        bytes32 a = hp.lockAlpha(HASH, NET, BUYER_CK, 0, STAKE_HK, 100e9, 0, t0 + 300);
-        hub.addStake(NET, STAKE_HK, hp.self(), 50e9); // emission while only the first is locked
-        bytes32 h2 = keccak256(abi.encodePacked(keccak256("s2")));
-        vm.prank(second);
-        bytes32 b = hp.lockAlpha(h2, NET, ck2, 0, STAKE_HK, 100e9, 0, t0 + 300);
-        hub.addStake(NET, STAKE_HK, hp.self(), 50e9); // emission while both are locked
+    function _lockAlpha(address who, bytes32 h, bytes32 ck, bytes32 hotkey, uint64 alpha) private returns (bytes32) {
+        hub.addStake(NET, STAKE_HK, hub.mapped(who), alpha);
+        _approve(who, NET, alpha);
+        vm.prank(who);
+        return hp.lockAlpha(h, NET, ck, hotkey, STAKE_HK, alpha, 0, t0 + 300);
+    }
+
+    /// The stake hotkey's owner swaps it (its stakers' stake follows): the locked alpha is on the
+    /// contract's own hotkey, so nothing moves, and a lock on the new hotkey gets only its own.
+    function test_hotkeySwapCannotTakeLockedAlpha() public {
+        bytes32 a = _lockAlpha(SELLER, HASH, BUYER_CK, 0, 100e9);
+        _eq(hub.stake(NET, STAKE_HK, hp.self()), 0, "nothing held on the stake hotkey");
+        _eq(hub.stake(NET, POOL, hp.self()), 100e9, "held on the contract's own hotkey");
+        bytes32 newHk = keccak256("swapped hotkey");
+        bytes32[] memory stakers = new bytes32[](2);
+        (stakers[0], stakers[1]) = (hp.self(), hub.mapped(SELLER));
+        hub.swapHotkey(NET, STAKE_HK, newHk, stakers);
+        address attacker = address(0xBAD);
+        bytes32 attackerCk = keccak256("attacker coldkey");
+        hub.addStake(NET, newHk, hub.mapped(attacker), 1e3);
+        _approve(attacker, NET, 1e3);
+        bytes32 s = keccak256("attacker secret");
+        vm.prank(attacker);
+        bytes32 b = hp.lockAlpha(keccak256(abi.encodePacked(s)), NET, attackerCk, 0, newHk, 1e3, 0, t0 + 300);
+        hp.reveal(b, s);
+        hp.deliver(b);
+        _eq(hub.stake(NET, newHk, attackerCk), 1e3, "the attacker got only its own alpha");
+        // The buyer's alpha can't go to the swapped-away hotkey; the fallback sends it on the pool's.
+        hp.reveal(a, SECRET);
+        vm.expectRevert();
+        hp.deliver(a);
+        vm.warp(block.timestamp + FALLBACK);
+        hp.deliverPlain(a);
+        _eq(hub.stake(NET, POOL, BUYER_CK), 100e9, "the buyer got all its alpha, staked on the pool hotkey");
+        _eq(hub.stake(NET, POOL, hp.self()), 0, "none left");
+    }
+
+    /// Stake moves that round down: every lock still pays out, the last a rao or two short.
+    function test_moveRoundingLeavesNoLockStuck() public {
+        hub.setMoveLoss(1);
+        bytes32 a = _lockAlpha(SELLER, HASH, BUYER_CK, 0, 5e9);
+        bytes32 s2 = keccak256("s2");
+        bytes32 b = _lockAlpha(SELLER, keccak256(abi.encodePacked(s2)), keccak256("ck2"), BUYER_HK, 5e9);
+        hp.reveal(b, s2);
+        hp.deliver(b);
         hp.reveal(a, SECRET);
         hp.deliver(a);
-        hp.reveal(b, keccak256("s2"));
-        hp.deliver(b);
-        // first: 100 + 50 + 50 x 150/250 = 180; second: 100 + 50 x 100/250 = 120 (to the rao)
-        uint256 got1 = hub.stake(NET, STAKE_HK, BUYER_CK);
-        uint256 got2 = hub.stake(NET, STAKE_HK, ck2);
-        require(got1 >= 180e9 - 1 && got1 <= 180e9, "first lock's alpha and emission");
-        _eq(got1 + got2, 300e9, "every rao went out");
-        _eq(hub.stake(NET, STAKE_HK, hp.self()), 0, "none left");
+        _eq(hub.stake(NET, POOL, hp.self()), 0, "none left");
+        require(hub.stake(NET, STAKE_HK, BUYER_CK) >= 5e9 - 3, "the last lock out is at most a few rao short");
+    }
+
+    /// A refund of alpha goes to the locker's account, staked on the pool hotkey: it works even
+    /// if the stake hotkey is gone.
+    function test_alphaRefundWorksWithoutTheStakeHotkey() public {
+        bytes32 a = _lockAlpha(SELLER, HASH, BUYER_CK, 0, 5e9);
+        bytes32[] memory none = new bytes32[](0);
+        hub.swapHotkey(NET, STAKE_HK, keccak256("other"), none);
+        vm.warp(t0 + 301);
+        hp.refund(a);
+        _eq(hub.stake(NET, POOL, hub.mapped(SELLER)), 5e9, "back to the seller's account, on the pool hotkey");
+    }
+
+    function test_tooSmallOrPoolHotkeyLocksRefused() public {
+        vm.prank(FILLER);
+        vm.expectRevert(HashPayIn.BadLock.selector);
+        hp.lockTao{value: 999 gwei}(HASH, NET, BUYER_CK, 0, 0, t0 + 300); // under MIN_AMOUNT
+        hub.addStake(NET, POOL, hub.mapped(SELLER), 5e9);
+        _approve(SELLER, NET, 5e9);
+        vm.prank(SELLER);
+        vm.expectRevert(HashPayIn.BadLock.selector);
+        hp.lockAlpha(HASH, NET, BUYER_CK, 0, POOL, 5e9, 0, t0 + 300);
     }
 
     function test_bondPaysTaoToTheLocker() public {

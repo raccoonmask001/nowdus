@@ -63,17 +63,26 @@ contract EscrowHandler {
         secretOf[id] = secret;
     }
 
+    /// The first lock from `i` that is open and, for a claim, before its deadline, or for a
+    /// refund, past it (so most runs claim and refund; the contract still checks both).
+    function _pick(uint256 i, bool expired) private view returns (bytes32) {
+        for (uint256 k; k < lockIds.length; k++) {
+            bytes32 id = lockIds[(i + k) % lockIds.length];
+            (, uint64 deadline, bool settled,,,,,,) = escrow.locks(id);
+            if (!settled && (block.timestamp > deadline) == expired) return id;
+        }
+        return lockIds.length > 0 ? lockIds[i % lockIds.length] : bytes32(0);
+    }
+
     function claim(uint256 i, bool wrong) external {
-        if (lockIds.length == 0) return;
-        bytes32 id = lockIds[i % lockIds.length];
+        bytes32 id = _pick(i, false);
         try escrow.claim(id, wrong ? bytes32(uint256(1)) : secretOf[id]) {
             claims++;
         } catch {}
     }
 
     function refund(uint256 i) external {
-        if (lockIds.length == 0) return;
-        try escrow.refund(lockIds[i % lockIds.length]) {
+        try escrow.refund(_pick(i, true)) {
             refunds++;
         } catch {}
     }
@@ -81,7 +90,7 @@ contract EscrowHandler {
     function bond(uint256 who, uint256 i, uint128 amount, uint32 lockBy, uint32 window, uint256 tok) external {
         bytes32 lid = lockIds.length > 0 && i % 4 != 0 ? lockIds[i % lockIds.length] : keccak256(abi.encode("none", i));
         vm.prank(actors[who % 3]);
-        try escrow.bond{value: (1 + amount % 1e9) * 1 gwei}(lid, keccak256(abi.encode(tokenOf(tok), actors[who % 3])),
+        try escrow.bond{value: (1000 + amount % 1e9) * 1 gwei}(lid, keccak256(abi.encode(tokenOf(tok), actors[who % 3])),
             amount % 1e12, uint64(block.timestamp + lockBy % 600), 1 + window % 600) returns (bytes32 id) {
             bondIds.push(id);
         } catch {}
@@ -146,13 +155,14 @@ contract EscrowInvariants {
 }
 
 /// Random actions on HashPayIn: TAO and alpha locks (with and without Gamma), reveals,
-/// deliveries, plain fallbacks, refunds, bonds, emission and time passing.
+/// deliveries, plain fallbacks, refunds, bonds, stake hotkey swaps and time passing.
 contract PayInHandler {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
     HashPayIn public hp;
     SubtensorHub public hub;
     address[3] public actors = [address(0xA1), address(0xA2), address(0xA3)];
     bytes32[2] public stakeHotkeys = [keccak256("hk1"), keccak256("hk2")];
+    bytes32[] public allHotkeys;
     bytes32[] public lockIds;
     bytes32[] public bondIds;
     mapping(bytes32 => bytes32) public secretOf;
@@ -167,6 +177,10 @@ contract PayInHandler {
     constructor(HashPayIn hp_, SubtensorHub hub_) {
         hp = hp_;
         hub = hub_;
+        for (uint256 k; k < 2; k++) {
+            hub.setOwner(stakeHotkeys[k], keccak256("a validator"));
+            allHotkeys.push(stakeHotkeys[k]);
+        }
         for (uint256 i; i < 3; i++) {
             vm.deal(actors[i], 1e30);
             for (uint256 k; k < 2; k++) {
@@ -191,8 +205,12 @@ contract PayInHandler {
         secretOf[h] = secret;
     }
 
+    function hotkeyCount() external view returns (uint256) {
+        return allHotkeys.length;
+    }
+
     function lockTao(uint256 who, uint64 rao, bool gamma, uint64 minGamma, uint32 life) external {
-        rao = 1 + rao % 1e12;
+        rao = 1000 + rao % 1e12;
         bytes32 h = _hash();
         vm.prank(actors[who % 3]);
         bytes32 id = hp.lockTao{value: uint256(rao) * 1e9}(h, NET, keccak256(abi.encode("ck", who)),
@@ -202,7 +220,7 @@ contract PayInHandler {
     }
 
     function lockAlpha(uint256 who, uint256 hk, uint64 alpha, bool gamma, uint64 minGamma, uint32 life) external {
-        alpha = 1 + alpha % 1e12;
+        alpha = 1000 + alpha % 1e12;
         bytes32 h = _hash();
         vm.prank(actors[who % 3]);
         try hp.lockAlpha(h, NET, keccak256(abi.encode("ck", who)), gamma ? keccak256(abi.encode("dep", who)) : bytes32(0),
@@ -243,7 +261,7 @@ contract PayInHandler {
     function bond(uint256 who, uint256 i, uint64 amount, uint32 lockBy, uint32 window) external {
         bytes32 lid = lockIds.length > 0 && i % 4 != 0 ? lockIds[i % lockIds.length] : keccak256(abi.encode("none", i));
         vm.prank(actors[who % 3]);
-        try hp.bond{value: (1 + amount % 1e9) * 1 gwei}(lid, keccak256(abi.encode(i)), amount % 1e12,
+        try hp.bond{value: (1000 + amount % 1e9) * 1 gwei}(lid, keccak256(abi.encode(i)), amount % 1e12,
             uint64(block.timestamp + lockBy % 600), 1 + window % 600) returns (bytes32 id) {
             bondIds.push(id);
         } catch {}
@@ -256,10 +274,19 @@ contract PayInHandler {
         } catch {}
     }
 
-    /// Emission to the contract's stake on a hotkey (only while some lock holds alpha there).
-    function emission(uint256 hk, uint64 amount) external {
-        bytes32 k = stakeHotkeys[hk % 2];
-        if (hp.alphaShares(NET, k) > 0) hub.addStake(NET, k, hp.self(), amount % 1e10);
+    /// The owner of a stake hotkey swaps it: its stakers' stake, the contract's too if it held any
+    /// there, follows (as swap_hotkey does), and locks naming the old one can't deliver to it.
+    function swap(uint256 hk) external {
+        uint256 k = hk % 2;
+        bytes32 next = keccak256(abi.encode(stakeHotkeys[k], "swapped"));
+        bytes32[] memory stakers = new bytes32[](4);
+        for (uint256 i; i < 3; i++) {
+            stakers[i] = hub.mapped(actors[i]);
+        }
+        stakers[3] = hp.self();
+        hub.swapHotkey(NET, stakeHotkeys[k], next, stakers);
+        stakeHotkeys[k] = next;
+        allHotkeys.push(next);
     }
 
     function setRates(uint64 perTao, uint64 perAlpha) external {
@@ -272,7 +299,8 @@ contract PayInHandler {
 }
 
 /// HashPayIn always holds exactly what it owes: the TAO of open TAO locks and unpaid bonds, and
-/// for each stake hotkey, shares that add up to its open alpha locks' (and no alpha without them).
+/// on its own pool hotkey the alpha of open alpha locks, with none on any other hotkey (where a
+/// hotkey swap could move it).
 contract PayInInvariants is PayInSetup {
     PayInHandler private handler;
 
@@ -289,24 +317,22 @@ contract PayInInvariants is PayInSetup {
 
     function invariant_holdsExactlyWhatItOwes() public view {
         uint256 tao;
-        uint256[2] memory shares;
+        uint256 alpha;
         for (uint256 i; i < handler.lockCount(); i++) {
-            (HashPayIn.Kind kind, HashPayIn.State state,,,, uint64 amount,,, uint64 sh,,,,, bytes32 stakeHk) =
-                hp.locks(handler.lockIds(i));
+            (HashPayIn.Kind kind, HashPayIn.State state,,,, uint64 amount,,,,,,,) = hp.locks(handler.lockIds(i));
             bool open = state == HashPayIn.State.Locked || state == HashPayIn.State.Revealed;
             if (!open) continue;
             if (kind == HashPayIn.Kind.TaoToGamma || kind == HashPayIn.Kind.Tao) tao += uint256(amount) * 1e9;
-            else shares[stakeHk == handler.stakeHotkeys(0) ? 0 : 1] += sh;
+            else alpha += amount;
         }
         for (uint256 i; i < handler.bondCount(); i++) {
             (,,, uint128 amount,,,) = hp.bonds(handler.bondIds(i));
             tao += amount;
         }
         require(address(hp).balance == tao, "holds exactly the open TAO locks and bonds");
-        for (uint256 k; k < 2; k++) {
-            bytes32 hk = handler.stakeHotkeys(k);
-            require(hp.alphaShares(2, hk) == shares[k], "shares add up to the open alpha locks'");
-            if (shares[k] == 0) require(hub.stake(2, hk, hp.self()) == 0, "no alpha left without a lock");
+        require(hub.stake(2, hp.poolHotkey(), hp.self()) == alpha, "holds exactly the open alpha locks' on its hotkey");
+        for (uint256 k; k < handler.hotkeyCount(); k++) {
+            require(hub.stake(2, handler.allHotkeys(k), hp.self()) == 0, "no alpha on any other hotkey");
         }
     }
 

@@ -22,6 +22,8 @@ contract SubtensorHub {
     /// Gamma per TAO and per alpha, in parts per 1e9; 0 stops minting (Gamma off, or a stale price).
     uint256 public gammaPerTao = 1e9;
     uint256 public gammaPerAlpha = 1e9;
+    /// Rao a stake move loses to rounding (share-based stake can round down).
+    uint256 public moveLoss;
 
     function mapped(address a) public pure returns (bytes32) {
         return keccak256(abi.encodePacked("evm:", a));
@@ -37,6 +39,21 @@ contract SubtensorHub {
 
     function setOwner(bytes32 hotkey, bytes32 coldkey) external {
         owner[hotkey] = coldkey;
+    }
+
+    function setMoveLoss(uint256 loss) external {
+        moveLoss = loss;
+    }
+
+    /// The owner swaps `oldHk` for `newHk`: every listed staker's stake on it moves along, as
+    /// swap_hotkey does, and `oldHk` no longer exists.
+    function swapHotkey(uint16 netuid, bytes32 oldHk, bytes32 newHk, bytes32[] calldata stakers) external {
+        for (uint256 i; i < stakers.length; i++) {
+            stake[netuid][newHk][stakers[i]] += stake[netuid][oldHk][stakers[i]];
+            stake[netuid][oldHk][stakers[i]] = 0;
+        }
+        owner[newHk] = owner[oldHk];
+        owner[oldHk] = 0;
     }
 
     // ---- forwarded calls; `caller` is whoever called the precompile ----
@@ -59,6 +76,15 @@ contract SubtensorHub {
 
     function transferStake(address caller, bytes32 coldkey, bytes32 hotkey, uint256 netuid, uint256 amount) external {
         _move(uint16(netuid), hotkey, mapped(caller), coldkey, amount);
+    }
+
+    /// Moves the caller's stake between two hotkeys on one subnet; both must exist.
+    function moveStake(address caller, bytes32 fromHk, bytes32 toHk, uint256 netuid, uint256 amount) external {
+        require(owner[fromHk] != 0 && owner[toHk] != 0 && fromHk != toHk, "hotkey");
+        bytes32 ck = mapped(caller);
+        require(stake[uint16(netuid)][fromHk][ck] >= amount, "stake");
+        stake[uint16(netuid)][fromHk][ck] -= amount;
+        stake[uint16(netuid)][toHk][ck] += amount > moveLoss ? amount - moveLoss : 0;
     }
 
     function credit(bytes32 coldkey) external payable {
@@ -141,6 +167,11 @@ contract PrecompileMock {
     {
         require(netuid == toNetuid);
         hub.transferStake(msg.sender, coldkey, hotkey, netuid, amount);
+    }
+
+    function moveStake(bytes32 fromHk, bytes32 toHk, uint256 netuid, uint256 toNetuid, uint256 amount) external payable {
+        require(netuid == toNetuid);
+        hub.moveStake(msg.sender, fromHk, toHk, netuid, amount);
     }
 
     function getStake(bytes32 hotkey, bytes32 coldkey, uint256 netuid) external view returns (uint256) {

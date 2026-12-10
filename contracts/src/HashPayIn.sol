@@ -25,6 +25,8 @@ interface IStaking {
     ) external;
     function getStake(bytes32 hotkey, bytes32 coldkey, uint256 netuid) external view returns (uint256);
     function getHotkeyOwner(bytes32 hotkey) external view returns (bool exists, bytes32 owner);
+    function moveStake(bytes32 fromHotkey, bytes32 toHotkey, uint256 fromNetuid, uint256 toNetuid, uint256 amount)
+        external payable;
 }
 
 interface INeuron {
@@ -54,6 +56,11 @@ interface IBalanceTransfer {
 /// retry `deliver`, and `fallbackDelay` after the reveal anyone can send the plain TAO or alpha
 /// instead (`deliverPlain`).
 ///
+/// Locked alpha is held on `poolHotkey`, which only this contract owns, and each lock keeps its
+/// exact amount: no other hotkey's owner can swap or move it (a hotkey swap moves its stakers'
+/// stake). Plain alpha is moved to the stake hotkey named when it is delivered; refunds and the
+/// fallback leave it on `poolHotkey`, which works even if that hotkey is gone.
+///
 /// Locked TAO or alpha can only ever go to the lock's recipient or back to whoever locked it. No
 /// owner, no admin, no upgrade path; settings are fixed at deployment. Bonds (HashBond) are in
 /// TAO, paid to the EVM address's account; a lock's terms for a bond are its kind, subnet,
@@ -68,12 +75,10 @@ contract HashPayIn is HashBond {
         uint16 netuid;
         address locker;
         uint64 deadline;
-        /// Rao of TAO, or of alpha put in.
+        /// Rao of TAO, or of alpha held for it on `poolHotkey`.
         uint64 amount;
         uint64 minGamma;
         uint64 revealedAt;
-        /// Alpha kinds: the lock's shares of the alpha held on its subnet and stake hotkey.
-        uint64 shares;
         uint64 lockedAt;
         bytes32 hashlock;
         bytes32 coldkey;
@@ -84,18 +89,18 @@ contract HashPayIn is HashBond {
     IGamma private constant GAMMA = IGamma(0x0000000000000000000000000000000000000814);
     IStaking private constant STAKING = IStaking(0x0000000000000000000000000000000000000805);
     uint256 private constant WEI_PER_RAO = 1e9;
+    /// Least rao of TAO or alpha a lock holds: above the existential deposit, so a payout to a new
+    /// account cannot fail for being too small.
+    uint64 public constant MIN_AMOUNT = 1_000;
 
-    /// The hotkey of the contract's own Gamma deposits, owned on-chain by `self`, so no other
-    /// coldkey can open a deposit at it.
+    /// The hotkey of the contract's own Gamma deposits and of the alpha it holds, owned on-chain by
+    /// `self`, so no other coldkey can open a deposit at it, or swap it.
     bytes32 public immutable poolHotkey;
     bytes32 public immutable self;
     /// Seconds after a reveal before the plain TAO or alpha may be sent instead of Gamma.
     uint64 public immutable fallbackDelay;
 
     mapping(bytes32 => Lock) public locks;
-    /// Shares of the alpha held per subnet and stake hotkey. The stake earns emission while it is
-    /// locked; each lock takes its shares' part of what is held, so emission goes with its alpha.
-    mapping(uint16 => mapping(bytes32 => uint256)) public alphaShares;
 
     event Locked(
         bytes32 indexed id, address indexed locker, Kind kind, uint16 netuid, bytes32 hashlock, uint64 amount,
@@ -135,13 +140,14 @@ contract HashPayIn is HashBond {
         uint256 rao = msg.value / WEI_PER_RAO;
         if (msg.value % WEI_PER_RAO != 0 || rao > type(uint64).max) revert BadLock();
         Kind kind = hotkey == 0 ? Kind.Tao : Kind.TaoToGamma;
-        return _store(Lock(kind, State.Locked, netuid, msg.sender, deadline, uint64(rao), minGamma, 0, 0,
+        return _store(Lock(kind, State.Locked, netuid, msg.sender, deadline, uint64(rao), minGamma, 0,
             uint64(block.timestamp), hashlock, coldkey, hotkey, 0));
     }
 
     /// Locks `alpha` of the caller's stake on `stakeHotkey` in `netuid` (approve this contract on
     /// the staking precompile first), for `coldkey`: burned into at least `minGamma` Gamma at its
-    /// deposit at `hotkey`, or sent as alpha on the same stake hotkey when `hotkey` is zero.
+    /// deposit at `hotkey`, or sent as alpha on the same stake hotkey when `hotkey` is zero. The
+    /// alpha is moved to `poolHotkey` (same subnet: no pool trade).
     function lockAlpha(
         bytes32 hashlock,
         uint16 netuid,
@@ -152,15 +158,16 @@ contract HashPayIn is HashBond {
         uint64 minGamma,
         uint64 deadline
     ) external returns (bytes32) {
-        uint256 held = STAKING.getStake(stakeHotkey, self, netuid);
+        if (stakeHotkey == poolHotkey) revert BadLock();
+        uint256 had = STAKING.getStake(stakeHotkey, self, netuid);
         STAKING.transferStakeFrom(msg.sender, address(this), stakeHotkey, netuid, netuid, alpha);
-        uint256 got = STAKING.getStake(stakeHotkey, self, netuid) - held;
-        uint256 total = alphaShares[netuid][stakeHotkey];
-        uint256 shares = total == 0 ? got : got * total / held;
-        if (shares == 0 || got > type(uint64).max || shares > type(uint64).max) revert BadLock();
-        alphaShares[netuid][stakeHotkey] = total + shares;
+        uint256 moved = STAKING.getStake(stakeHotkey, self, netuid) - had;
+        uint256 held = STAKING.getStake(poolHotkey, self, netuid);
+        STAKING.moveStake(stakeHotkey, poolHotkey, netuid, netuid, moved);
+        uint256 got = STAKING.getStake(poolHotkey, self, netuid) - held;
+        if (got > type(uint64).max) revert BadLock();
         Kind kind = hotkey == 0 ? Kind.Alpha : Kind.AlphaToGamma;
-        return _store(Lock(kind, State.Locked, netuid, msg.sender, deadline, uint64(got), minGamma, 0, uint64(shares),
+        return _store(Lock(kind, State.Locked, netuid, msg.sender, deadline, uint64(got), minGamma, 0,
             uint64(block.timestamp), hashlock, coldkey, hotkey, stakeHotkey));
     }
 
@@ -177,12 +184,14 @@ contract HashPayIn is HashBond {
     /// Delivers a revealed lock. Anyone may send it, and retry it if it fails.
     function deliver(bytes32 id) external returns (uint64 out) {
         Lock storage l = _move(id, State.Revealed, State.Delivered);
-        if (l.kind == Kind.Tao || l.kind == Kind.Alpha) {
+        if (l.kind == Kind.Tao) {
             out = _plain(l, l.coldkey);
+        } else if (l.kind == Kind.Alpha) {
+            out = _sendAlpha(l, l.coldkey, l.stakeHotkey);
         } else {
             uint64 before = poolBalance(l.netuid);
             if (l.kind == Kind.TaoToGamma) GAMMA.mintGamma(poolHotkey, l.netuid, l.amount, l.minGamma, false, 0);
-            else GAMMA.mintGammaWithStake(l.stakeHotkey, poolHotkey, l.netuid, _releaseAlpha(l), l.minGamma, false, 0);
+            else GAMMA.mintGammaWithStake(poolHotkey, poolHotkey, l.netuid, _alphaOf(l), l.minGamma, false, 0);
             out = poolBalance(l.netuid) - before;
             if (out == 0) revert NothingMinted();
             GAMMA.transferGamma(l.coldkey, true, poolHotkey, true, l.hotkey, l.netuid, out);
@@ -190,11 +199,12 @@ contract HashPayIn is HashBond {
         emit Delivered(id, out, false);
     }
 
-    /// `fallbackDelay` after the reveal of a Gamma lock that was not delivered, sends the
-    /// recipient's coldkey the plain TAO or alpha instead. Anyone may send it.
+    /// `fallbackDelay` after the reveal of a lock that was not delivered, sends the recipient's
+    /// coldkey the plain TAO, or the alpha staked on `poolHotkey` (for a stake hotkey that is gone).
+    /// Anyone may send it.
     function deliverPlain(bytes32 id) external {
         Lock storage l = _move(id, State.Revealed, State.Delivered);
-        if (l.kind == Kind.Tao || l.kind == Kind.Alpha) revert NoFallback();
+        if (l.kind == Kind.Tao) revert NoFallback();
         if (block.timestamp < uint256(l.revealedAt) + fallbackDelay) revert TooEarly();
         emit Delivered(id, _plain(l, l.coldkey), true);
     }
@@ -224,7 +234,7 @@ contract HashPayIn is HashBond {
     }
 
     function _store(Lock memory l) private returns (bytes32 id) {
-        if (l.amount == 0 || l.deadline <= block.timestamp || l.coldkey == 0) revert BadLock();
+        if (l.amount < MIN_AMOUNT || l.deadline <= block.timestamp || l.coldkey == 0) revert BadLock();
         id = keccak256(abi.encode(msg.sender, l.hashlock));
         if (locks[id].state != State.None) revert IdTaken();
         locks[id] = l;
@@ -237,21 +247,34 @@ contract HashPayIn is HashBond {
         l.state = to;
     }
 
-    /// Sends the lock's TAO, or its alpha, to `coldkey`.
+    /// Sends the lock's TAO, or its alpha staked on `poolHotkey`, to `coldkey`.
     function _plain(Lock storage l, bytes32 coldkey) private returns (uint64 out) {
         if (l.kind == Kind.TaoToGamma || l.kind == Kind.Tao) {
             out = l.amount;
             IBalanceTransfer(0x0000000000000000000000000000000000000800).transfer{value: out * WEI_PER_RAO}(coldkey);
         } else {
-            out = _releaseAlpha(l);
-            STAKING.transferStake(coldkey, l.stakeHotkey, l.netuid, l.netuid, out);
+            out = _sendAlpha(l, coldkey, poolHotkey);
         }
     }
 
-    /// The lock's part of the alpha held on its subnet and stake hotkey; the last lock takes all.
-    function _releaseAlpha(Lock storage l) private returns (uint64 out) {
-        uint256 total = alphaShares[l.netuid][l.stakeHotkey];
-        out = uint64(STAKING.getStake(l.stakeHotkey, self, l.netuid) * l.shares / total);
-        alphaShares[l.netuid][l.stakeHotkey] = total - l.shares;
+    /// Sends the lock's alpha to `coldkey`, staked on `hotkey`: moved there from `poolHotkey` first
+    /// (same subnet: no pool trade).
+    function _sendAlpha(Lock storage l, bytes32 coldkey, bytes32 hotkey) private returns (uint64 out) {
+        out = _alphaOf(l);
+        if (hotkey != poolHotkey) {
+            uint256 had = STAKING.getStake(hotkey, self, l.netuid);
+            STAKING.moveStake(poolHotkey, hotkey, l.netuid, l.netuid, out);
+            // forge-lint: disable-next-line(unsafe-typecast) (what arrived: at most `out`)
+            out = uint64(STAKING.getStake(hotkey, self, l.netuid) - had);
+        }
+        STAKING.transferStake(coldkey, hotkey, l.netuid, l.netuid, out);
+    }
+
+    /// The lock's alpha: its amount, or what is left on `poolHotkey` if less (stake moves can round
+    /// down a rao, so the last lock out may find a rao or two short).
+    function _alphaOf(Lock storage l) private view returns (uint64) {
+        uint256 held = STAKING.getStake(poolHotkey, self, l.netuid);
+        // forge-lint: disable-next-line(unsafe-typecast) (held < l.amount, a uint64)
+        return held < l.amount ? uint64(held) : l.amount;
     }
 }
