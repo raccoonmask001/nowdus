@@ -100,12 +100,6 @@ def spent_of_fill(netuid: int, hotkey: bytes, block: int, gamma: int, svcs: list
     return max(0, min(gamma, since - held))
 
 
-def _logs(chain, address: str, topics: list, to_block: int | None) -> list:
-    return chain.rpc_result("eth_getLogs", [{"address": address, "fromBlock": "0x0",
-                                             "toBlock": hex(to_block) if to_block is not None else "latest",
-                                             "topics": [topics]}])
-
-
 @functools.lru_cache(maxsize=None)
 def _ts(chain_name: str, block: int) -> int:
     chain = BT if chain_name == "bt" else OUTSIDE[chain_name]
@@ -128,9 +122,9 @@ def coin_locks(dep: dict, base_to: int | None) -> dict:
     """The HashEscrow locks on every outside chain, keyed "chain:id". `base_to` caps Base only."""
     out = {}
     for chain in dep["chains"]:
-        rpc, escrow, to_block = OUTSIDE[chain], H.escrow(dep, chain), base_to if chain == "base" else None
+        to_block = base_to if chain == "base" else None
         locks = {}
-        for lg in _logs(rpc, escrow, [H.LOCKED_BASE], to_block):
+        for lg in H.logs(dep, chain, [H.LOCKED_BASE], to_block=to_block):
             token, amount, deadline, h = decode(["address", "uint128", "uint64", "bytes32"],
                                                 bytes.fromhex(lg["data"][2:]))
             sym = H.symbol_of(dep, token, chain)  # None: a coin validators do not price
@@ -139,7 +133,7 @@ def coin_locks(dep: dict, base_to: int | None) -> dict:
                 "payee": "0x" + lg["topics"][3][-40:], "token": sym, "amount": amount,
                 "usd6": H.usd6(sym, amount, chain) if sym else 0, "hashlock": hx(h),
                 "block": int(lg["blockNumber"], 16), "claimed": None}
-        for lg in _logs(rpc, escrow, [H.CLAIMED], to_block):
+        for lg in H.logs(dep, chain, [H.CLAIMED], to_block=to_block):
             lk = locks.get(lg["topics"][1].lower())
             if lk:
                 to_payee, fee, _ = decode(["uint128", "uint128", "bytes32"], bytes.fromhex(lg["data"][2:]))
@@ -152,7 +146,7 @@ def coin_locks(dep: dict, base_to: int | None) -> dict:
 
 def bt_locks(dep: dict, to_block: int | None) -> dict:
     out = {}
-    for lg in _logs(BT, dep["hashpayin"], [H.LOCKED_BT], to_block):
+    for lg in H.logs(dep, "bittensor", [H.LOCKED_BT], to_block=to_block):
         kind, netuid, h, amount, deadline = decode(["uint8", "uint16", "bytes32", "uint64", "uint64"],
                                                    bytes.fromhex(lg["data"][2:]))
         lid = lg["topics"][1].lower()
@@ -161,7 +155,7 @@ def bt_locks(dep: dict, to_block: int | None) -> dict:
                     "hashlock": hx(h), "amount": amount, "block": int(lg["blockNumber"], 16),
                     "coldkey": full["coldkey"], "hotkey": full["hotkey"], "stake_hotkey": full["stake_hotkey"],
                     "delivered": None}
-    for lg in _logs(BT, dep["hashpayin"], [H.DELIVERED_BT], to_block):
+    for lg in H.logs(dep, "bittensor", [H.DELIVERED_BT], to_block=to_block):
         lk = out.get(lg["topics"][1].lower())
         if lk:
             amount, plain = decode(["uint64", "bool"], bytes.fromhex(lg["data"][2:]))

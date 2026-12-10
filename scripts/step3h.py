@@ -168,7 +168,8 @@ def setup() -> dict:
                 ev.tx(k["base_deployer"], tokens[sym], "mint(address,uint256)", (k[n].address, amount * 10**decimals))
         rc = ev.deploy(k["base_deployer"], "HashEscrow", ["address", "uint16"], [k["treasury"].address, FEE_BPS])
         note("setup", f"deploy HashEscrow on {name}", name, rc)
-        chains[name] = {"chain_id": c["chain_id"], "escrow": rc["contractAddress"], "tokens": tokens}
+        chains[name] = {"chain_id": c["chain_id"], "escrow": rc["contractAddress"], "tokens": tokens,
+                        "from_block": rc["block"]}
         say(f"  {name} (chain id {c['chain_id']}): coins {sorted(tokens)}, HashEscrow {rc['contractAddress']} "
             f"(fee {FEE_BPS} bps)")
     dep["chains"] = chains
@@ -193,7 +194,7 @@ def setup() -> dict:
     say(f"  HashPayIn {hp} (fallback after {FALLBACK_DELAY_S} s, test value)")
     dep.update(usdc=usdc, tokens=tokens, escrow=escrow, hashpayin=hp, treasury=k["treasury"].address, netuid=NETUID,
                plain_netuid=plain, chains=chains, pool_hotkey=hx(pool), fee_bps=FEE_BPS,
-               fallback_delay_s=FALLBACK_DELAY_S)
+               fallback_delay_s=FALLBACK_DELAY_S, from_block=rc["block"])
     H.DEPLOY_FILE.write_text(json.dumps(dep, indent=1, default=hx))
     results["plain_netuid"] = plain
     k.update(seller_coldkey=seller, seller_hk=seller_hk, plain=plain, plain_hk=plain_hk)
