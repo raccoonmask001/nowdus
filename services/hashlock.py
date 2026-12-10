@@ -24,9 +24,9 @@ from nowdus import BT, CHAIN_CONFIG, OUTSIDE, calldata, selector, sim_mint_gamma
     subnet_gamma_on
 
 DEPLOY_FILE = ROOT / "runs" / "hashlock-deploy.json"
-BASE_LOCK = ("address", "uint64", "bool", "address", "address", "uint128", "bytes32")
-BT_LOCK = ("uint8", "uint8", "uint16", "address", "uint64", "uint64", "uint64", "uint64", "uint64", "bytes32",
-           "bytes32", "bytes32", "bytes32")
+BASE_LOCK = ("address", "uint64", "bool", "address", "uint64", "address", "uint64", "uint128", "bytes32")
+BT_LOCK = ("uint8", "uint8", "uint16", "address", "uint64", "uint64", "uint64", "uint64", "uint64", "uint64",
+           "bytes32", "bytes32", "bytes32", "bytes32")
 KINDS = {1: "tao_to_gamma", 2: "alpha_to_gamma", 3: "alpha", 4: "tao"}
 STATES = {0: "none", 1: "locked", 2: "revealed", 3: "delivered", 4: "refunded"}
 ERRORS = {"0x" + selector(f"{e}()").hex(): e for e in (
@@ -125,16 +125,17 @@ def bt_now() -> int:
 
 
 def base_lock(dep: dict, lid: bytes, chain: str = "base") -> dict:
-    payer, deadline, settled, payee, token, amount, h = OUTSIDE[chain].call(escrow(dep, chain), "locks(bytes32)",
-                                                                            (b32(lid),), BASE_LOCK)
+    payer, deadline, settled, payee, locked_at, token, claimed_at, amount, h = OUTSIDE[chain].call(
+        escrow(dep, chain), "locks(bytes32)", (b32(lid),), BASE_LOCK)
     return {"exists": int(payer, 16) != 0, "payer": payer.lower(), "deadline": deadline, "settled": settled,
-            "payee": payee.lower(), "token": symbol_of(dep, token, chain), "amount": amount, "hashlock": h}
+            "payee": payee.lower(), "locked_at": locked_at, "token": symbol_of(dep, token, chain),
+            "token_address": token.lower(), "claimed_at": claimed_at, "amount": amount, "hashlock": h}
 
 
 def bt_lock(dep: dict, lid: bytes) -> dict:
     r = BT.call(dep["hashpayin"], "locks(bytes32)", (b32(lid),), BT_LOCK)
-    keys = ("kind", "state", "netuid", "locker", "deadline", "amount", "min_gamma", "revealed_at", "shares", "hashlock",
-            "coldkey", "hotkey", "stake_hotkey")
+    keys = ("kind", "state", "netuid", "locker", "deadline", "amount", "min_gamma", "revealed_at", "shares", "locked_at",
+            "hashlock", "coldkey", "hotkey", "stake_hotkey")
     d = dict(zip(keys, r))
     d["kind"], d["state"], d["locker"] = KINDS.get(d["kind"]), STATES[d["state"]], d["locker"].lower()
     return d

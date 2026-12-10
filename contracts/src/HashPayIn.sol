@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
+import {HashBond} from "./HashBond.sol";
+
 // The Subtensor precompiles used (signatures from precompiles/src/solidity at release 498). Each
 // call acts as this contract's mapped Substrate account, `self`.
 interface IGamma {
@@ -53,8 +55,10 @@ interface IBalanceTransfer {
 /// instead (`deliverPlain`).
 ///
 /// Locked TAO or alpha can only ever go to the lock's recipient or back to whoever locked it. No
-/// owner, no admin, no upgrade path; settings are fixed at deployment.
-contract HashPayIn {
+/// owner, no admin, no upgrade path; settings are fixed at deployment. Bonds (HashBond) are in
+/// TAO, paid to the EVM address's account; a lock's terms for a bond are its kind, subnet,
+/// coldkey, hotkey, stake hotkey and minimum Gamma.
+contract HashPayIn is HashBond {
     enum Kind { None, TaoToGamma, AlphaToGamma, Alpha, Tao }
     enum State { None, Locked, Revealed, Delivered, Refunded }
 
@@ -70,6 +74,7 @@ contract HashPayIn {
         uint64 revealedAt;
         /// Alpha kinds: the lock's shares of the alpha held on its subnet and stake hotkey.
         uint64 shares;
+        uint64 lockedAt;
         bytes32 hashlock;
         bytes32 coldkey;
         bytes32 hotkey;
@@ -130,8 +135,8 @@ contract HashPayIn {
         uint256 rao = msg.value / WEI_PER_RAO;
         if (msg.value % WEI_PER_RAO != 0 || rao > type(uint64).max) revert BadLock();
         Kind kind = hotkey == 0 ? Kind.Tao : Kind.TaoToGamma;
-        return _store(Lock(kind, State.Locked, netuid, msg.sender, deadline, uint64(rao), minGamma, 0, 0, hashlock,
-            coldkey, hotkey, 0));
+        return _store(Lock(kind, State.Locked, netuid, msg.sender, deadline, uint64(rao), minGamma, 0, 0,
+            uint64(block.timestamp), hashlock, coldkey, hotkey, 0));
     }
 
     /// Locks `alpha` of the caller's stake on `stakeHotkey` in `netuid` (approve this contract on
@@ -156,7 +161,7 @@ contract HashPayIn {
         alphaShares[netuid][stakeHotkey] = total + shares;
         Kind kind = hotkey == 0 ? Kind.Alpha : Kind.AlphaToGamma;
         return _store(Lock(kind, State.Locked, netuid, msg.sender, deadline, uint64(got), minGamma, 0, uint64(shares),
-            hashlock, coldkey, hotkey, stakeHotkey));
+            uint64(block.timestamp), hashlock, coldkey, hotkey, stakeHotkey));
     }
 
     /// Commits the lock to its recipient when `secret` matches the hash, before the deadline.
@@ -205,6 +210,17 @@ contract HashPayIn {
     /// Gamma in the contract's own deposit on `netuid` (0 between calls).
     function poolBalance(uint16 netuid) public view returns (uint64 balance) {
         (,, balance,,,) = GAMMA.getGammaDeposit(netuid, poolHotkey);
+    }
+
+    function _lockFacts(bytes32 id) internal view override returns (address, bytes32, uint256, uint256, uint256, uint256) {
+        Lock storage l = locks[id];
+        bytes32 terms = keccak256(abi.encode(l.kind, l.netuid, l.coldkey, l.hotkey, l.stakeHotkey, l.minGamma));
+        return (l.locker, terms, l.amount, l.lockedAt, l.deadline, l.revealedAt);
+    }
+
+    function _payNative(address to, uint256 amount) internal override {
+        bytes32 account = IAddressMapping(0x000000000000000000000000000000000000080C).addressMapping(to);
+        IBalanceTransfer(0x0000000000000000000000000000000000000800).transfer{value: amount}(account);
     }
 
     function _store(Lock memory l) private returns (bytes32 id) {

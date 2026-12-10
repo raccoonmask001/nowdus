@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
+import {HashBond} from "./HashBond.sol";
+
 interface IERC20 {
     function balanceOf(address) external view returns (uint256);
     function transfer(address to, uint256 value) external returns (bool);
@@ -19,13 +21,16 @@ interface IERC20 {
 /// Locked coins can only ever go to the payee or back to the payer, and fees only to the
 /// treasury. No owner, no admin, no upgrade path; settings are fixed at deployment. A lock must
 /// receive exactly its amount, so tokens that take a fee on transfer or rebase are refused.
-contract HashEscrow {
+/// Bonds (HashBond) are in the native coin; a lock's terms for a bond are its token and payee.
+contract HashEscrow is HashBond {
     struct Lock {
         address payer;
         uint64 deadline;
         bool settled;
         address payee;
+        uint64 lockedAt;
         address token;
+        uint64 claimedAt;
         uint128 amount;
         bytes32 hashlock;
     }
@@ -69,7 +74,7 @@ contract HashEscrow {
         if (msg.value != (token == address(0) ? amount : 0)) revert BadLock();
         id = keccak256(abi.encode(msg.sender, hashlock));
         if (locks[id].payer != address(0)) revert IdTaken();
-        locks[id] = Lock(msg.sender, deadline, false, payee, token, amount, hashlock);
+        locks[id] = Lock(msg.sender, deadline, false, payee, uint64(block.timestamp), token, 0, amount, hashlock);
         if (token != address(0)) {
             uint256 before = IERC20(token).balanceOf(address(this));
             _call(token, abi.encodeCall(IERC20.transferFrom, (msg.sender, address(this), amount)));
@@ -84,6 +89,7 @@ contract HashEscrow {
         Lock storage l = _open(id);
         if (block.timestamp > l.deadline) revert DeadlinePassed();
         if (keccak256(abi.encodePacked(secret)) != l.hashlock) revert WrongSecret();
+        l.claimedAt = uint64(block.timestamp);
         uint128 fee = uint128(uint256(l.amount) * feeBps / 10_000);
         fees[l.token] += fee;
         _send(l.token, l.payee, l.amount - fee);
@@ -103,6 +109,15 @@ contract HashEscrow {
         uint256 amount = fees[token];
         fees[token] = 0;
         _send(token, treasury, amount);
+    }
+
+    function _lockFacts(bytes32 id) internal view override returns (address, bytes32, uint256, uint256, uint256, uint256) {
+        Lock storage l = locks[id];
+        return (l.payer, keccak256(abi.encode(l.token, l.payee)), l.amount, l.lockedAt, l.deadline, l.claimedAt);
+    }
+
+    function _payNative(address to, uint256 amount) internal override {
+        _send(address(0), to, amount);
     }
 
     /// An unsettled lock, marked settled: each lock pays out once.

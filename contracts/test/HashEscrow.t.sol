@@ -161,7 +161,7 @@ contract HashEscrowTest {
         vm.prank(OUTSIDER);
         bytes32 other = escrow.lock(address(usdc), HASH, OUTSIDER, AMOUNT, deadline);
         require(other != id, "a different payer gets a different id");
-        (address payer,,, address payee,,,) = escrow.locks(id);
+        (address payer,,, address payee,,,,,) = escrow.locks(id);
         require(payer == PAYER && payee == PAYEE, "the payer's lock is unchanged");
     }
 
