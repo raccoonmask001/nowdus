@@ -2,8 +2,8 @@
 register from their EVM keys: services/identity.py) and its validators score them from the chains
 and set weights (services/validator.py).
 
-Registers and starts the subnet (wallet "nowdus"), and registers and stakes a validator (hotkey
-"default" of wallet "validator", from EVM key "validator"), each once. The owner's hotkey holds
+Registers and starts the subnet (wallet "nowdus"), sets its tempo, and registers and stakes a
+validator (hotkey "default" of wallet "validator", from EVM key "validator"), each once. The owner's hotkey holds
 stake from the owner's cut and can validate too. Writes runs/subnet.json, which the services read
 when config identity.netuid is not set. Local chain only.
 
@@ -14,11 +14,12 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
-from nowdus import (BT, NEURON, RAO, ROOT, WEI_PER_RAO, WS, check, ensure_stake_evm,  # noqa: E402
+from nowdus import (BT, NEURON, RAO, ROOT, WEI_PER_RAO, WS, btcli_try, check, ensure_stake_evm,  # noqa: E402
                     ensure_subnet, ensure_wallet, evm_key, pub, say, section, ss58_of)
 
 OWNER = "nowdus"
@@ -26,6 +27,9 @@ CONFIG = json.loads((ROOT / "config" / "nowdus.json").read_text())
 VAL = CONFIG.get("validator", {})
 VALIDATOR, VAL_HOTKEY = VAL.get("wallet", "validator"), VAL.get("hotkey", "default")
 STAKE_TAO = 100
+# Blocks between epochs, less one: the mainnet default. Validators score one epoch and set weights
+# once per epoch, so an epoch must outlast the weights rate limit (100 blocks).
+TEMPO = 360
 OUT = ROOT / "runs" / "subnet.json"
 
 
@@ -40,6 +44,17 @@ def main() -> int:
     netuid, _ = ensure_subnet(OWNER, "our subnet")
     owner_hk = str(s.query(("SubtensorModule", "SubnetOwnerHotkey"), [netuid]))
     say(f"  subnet {netuid}, owner {ensure_wallet(OWNER)}, owner hotkey {owner_hk} (UID {uid(s, netuid, owner_hk)})")
+
+    def tempo() -> int:
+        return int(str(s.query(("SubtensorModule", "Tempo"), [netuid])))
+    for _ in range(60):  # root waits out the subnet's admin freeze window too
+        if tempo() == TEMPO:
+            break
+        btcli_try("call", "AdminUtils.sudo_set_tempo", "--args", json.dumps({"netuid": netuid, "tempo": TEMPO}),
+                  "--sudo", "-w", "alice", "-y")
+        if tempo() != TEMPO:
+            time.sleep(3)
+    check(tempo() == TEMPO, f"tempo {TEMPO}: an epoch every {TEMPO + 1} blocks")
 
     section("a validator")
     ensure_wallet(VALIDATOR)

@@ -2,14 +2,15 @@
 
   V1  a filler registers itself: filler-c starts with --register and its own hotkey, gets a
       miner UID on our subnet from its EVM key, and quotes once it has one
-  V2  trades: Gamma pay-ins through the gateway on the service subnet: filler-a wins the first,
-      filler-c (a better price) the next two; part of the first buyer's Gamma is spent at the
-      service
-  V3  two validators, the validator wallet's hotkey and the subnet owner's, one round each
-      (services/validator.py --once): each miner UID's weight is its share of the scores, the
-      same at both; both rows are revealed on chain (commit-reveal) and read back
+  V2  trades, all in one epoch of our subnet: Gamma pay-ins through the gateway on the service
+      subnet: filler-a wins the first, filler-c (a better price) the next two; part of the first
+      buyer's Gamma is spent at the service
+  V3  once that epoch ends, two validators, the validator wallet's hotkey and the subnet owner's,
+      score it (services/validator.py --once): each miner UID's weight is its share of the
+      scores, the same at both; both rows are revealed on chain (commit-reveal) and read back
   V4  after an epoch, filler-a's and filler-c's UIDs earn incentive in proportion to the weights
-  V5  idle: with no trade in the window, the weight goes to the subnet owner's UID
+  V5  idle: an epoch with no trade puts the weight on the subnet owner's UID; both validators set
+      it, and the chain burns the miners' incentive (MinerBurned 1, RecycleOrBurn Burn)
 
 Run after step0.sh (which runs subnet_setup.py). Usage: step8h.py [netuid]
 """
@@ -77,6 +78,12 @@ def close(a: dict[int, float], b: dict[int, float], tol: float = 1e-3) -> bool:
     return set(a) == set(b) and all(abs(a[u] - b[u]) <= tol for u in a)
 
 
+def epoch_s() -> float:
+    """About how long an epoch of our subnet takes, in seconds, with room to spare."""
+    tempo = int(str(chain().query(("SubtensorModule", "Tempo"), [OURS])))
+    return (tempo + 1) * 0.6
+
+
 def buy(k: dict, usd: int, cold: bytes, hk: bytes) -> tuple[dict, dict]:
     rec = C.buy(k["buyer3"], NETUID, usd * USDC, cold, hk)
     return rec, T.wait_order(rec["order"], DONE, 180)
@@ -115,6 +122,12 @@ def v1_v2(k: dict) -> dict:
         hks[n] = (name, pub(ensure_hotkey("buyer", name)))
 
     section("V2 a Gamma pay-in that filler-a wins (filler-c is not running yet)")
+    import validator as V
+    e0 = V.last_epoch(chain())
+    T.wait_for("an epoch of our subnet to start, so the trades fit in one", lambda: V.last_epoch(chain()) > e0,
+               epoch_s() * 1.5)
+    k["epoch_start"] = V.last_epoch(chain())
+    say(f"  an epoch of subnet {OURS} started at block {k['epoch_start']}")
     rec1, o1 = buy(k, 100, cold, hks["1"][1])
     chk(o1["status"] == "settled" and o1["award"]["by"] == "filler-a", f"T1 settled by filler-a ({o1['status']})")
     got1 = gamma_deposit(NETUID, hks["1"][1])["balance"]
@@ -145,7 +158,9 @@ def v1_v2(k: dict) -> dict:
         q = {x["filler"]: x.get("uid") for x in o["quotes"]}
         chk(o["status"] == "settled" and o["award"]["by"] == "filler-c" and q.get("filler-c") == uid_c,
             f"T{i} settled by filler-c, which quoted as UID {q.get('filler-c')} ({o['status']})")
+    k["last_trade_block"] = BT.block_number()
     for i, (rec, o) in enumerate(((rec1, o1), (rec2, o2), (rec3, o3)), 1):
+        results["last_trade_block"] = k["last_trade_block"]
         results["flows"][f"T{i}"] = {"order": o["id"], "status": o["status"], "by": o["award"]["by"],
                                      "usd": o["amount"] / USDC if "amount" in o else None, "hashlock": rec.get("hashlock")}
     return {"uid_a": k["uid_a"], "uid_c": uid_c, "h1": o1["hashlock"], "spent1": spend / got1}
@@ -168,13 +183,16 @@ def v3_v4(k: dict, uids: dict) -> None:
     vuids = {n: uid_of_hotkey(s, ss58_of(w, h)) for n, (w, h) in VALIDATORS.items()}
     chk(all(u is not None for u in vuids.values()), f"both validators have UIDs on subnet {OURS}: {vuids}")
     import validator as V
-    last = BT.block_number()  # the last trade's Bittensor lock is at or before this block
-    T.wait_for("the round with the last trade to end", lambda: V.round_end(BT.block_number()) >= last,
-               V.VAL["round_blocks"] * 2)
+    start, last = k["epoch_start"], k["last_trade_block"]  # every trade's Bittensor lock is in [start, last]
+    tempo = int(str(s.query(("SubtensorModule", "Tempo"), [OURS])))
+    end = start + tempo + 1  # the epoch after the one the trades are in
+    T.wait_for("the epoch of the trades to end", lambda: V.last_epoch(chain()) >= end, epoch_s() * 1.5)
+    lo, hi = V.epoch_window(chain(), end)
+    chk(lo <= start and last <= hi, f"every trade is in the epoch of blocks {lo}-{hi} (trades in blocks {start}-{last})")
     states = {}
     for n, (w, h) in VALIDATORS.items():
         for _ in range(12):  # a validator that set weights moments ago waits out the rate limit
-            st = run_validator(n, w, h)
+            st = run_validator(n, w, h, "--epoch-end", str(end))
             if st["set"]["ok"] or "rate" not in st["set"]["message"].lower():
                 break
             time.sleep(10)
@@ -191,8 +209,8 @@ def v3_v4(k: dict, uids: dict) -> None:
         chk(close(w, {u: sc[u] / sum(sc.values()) for u in sc}, 1e-12), f"{n}: each weight is the UID's share of the scores")
     wv = {int(u): x for u, x in states["validator"]["weights"].items()}
     wo = {int(u): x for u, x in states["validator-owner"]["weights"].items()}
-    chk(close(wv, wo, 1e-9), "both validators set the same weights (same chains; their windows end at a round's "
-        "end after the last trade)")
+    chk(close(wv, wo, 1e-9) and states["validator"]["to"] == states["validator-owner"]["to"] == hi,
+        f"both validators set the same weights (same chains, same epoch: blocks {lo}-{hi})")
     # The weights again, by hand from each fill's parts: size x improvement x speed x credit.
     import scoring
     r = scoring.score(None, bt_to=states["validator"]["to"], bt_from=states["validator"]["from"])
@@ -213,7 +231,7 @@ def v3_v4(k: dict, uids: dict) -> None:
     def revealed() -> bool:
         rows = weight_rows(chain())
         return all(close(rows.get(u, {}), wv) for u in vuids.values())
-    T.wait_for("both weight rows revealed on chain", revealed, 120)
+    T.wait_for("both weight rows revealed on chain", revealed, epoch_s() * 3)
     rows = weight_rows(chain())
     chk(True, "on chain: " + "; ".join(f"validator UID {u} -> " + ", ".join(f"UID {t} {x:.4f}" for t, x in
                                                                               sorted(rows[u].items())) for u in vuids.values()))
@@ -226,7 +244,7 @@ def v3_v4(k: dict, uids: dict) -> None:
     def earning() -> bool:
         inc = incentive()
         return len(inc) > max(a, c) and inc[a] > 0 and inc[c] > 0
-    T.wait_for("incentive on both miner UIDs", earning, 180)
+    T.wait_for("incentive on both miner UIDs", earning, epoch_s() * 3)
     inc = incentive()
     share = inc[c] / (inc[a] + inc[c])
     results["incentive"] = {"vector": inc, "share_c": share, "weight_c": wv[c]}
@@ -237,12 +255,36 @@ def v3_v4(k: dict, uids: dict) -> None:
 # ---------- V5 ----------
 
 def v5_idle() -> None:
-    section("V5 idle: no trade in the window, so the weight goes to the subnet owner's UID")
+    section("V5 idle: an epoch with no trade puts the weight on the subnet owner's UID; the chain burns it")
     import validator as V
-    st = V.round_weights(window=1)
-    owner = V.owner_uid(chain())
-    chk(st["fills"] == 0 and st["idle_to_owner"] and st["weights"] == {owner: 1.0},
-        f"a window of one block has no trades: weights {st['weights']} (the owner's UID is {owner})")
+    s = chain()
+    owner = V.owner_uid(s)
+    since = results["last_trade_block"]
+    T.wait_for("an epoch with no trade", lambda: V.epoch_window(chain())[0] > since, epoch_s() * 2)
+    states = {}
+    for n, (w, h) in VALIDATORS.items():
+        for _ in range(12):
+            st = run_validator(n, w, h)
+            if st["set"]["ok"] or "rate" not in st["set"]["message"].lower():
+                break
+            time.sleep(10)
+        states[n] = st
+        results["validators"][f"{n}-idle"] = st
+        chk(st["fills"] == 0 and st["idle_to_owner"] and {int(u): x for u, x in st["weights"].items()} == {owner: 1.0}
+            and st["set"]["ok"], f"{n}: no trade in blocks {st['from']}-{st['to']} (after block {since}), so all the "
+            f"weight goes to the owner's UID {owner}; set ({st['set']['message']})")
+    vuids = [uid_of_hotkey(s, ss58_of(w, h)) for w, h in VALIDATORS.values()]
+    T.wait_for("the owner's rows revealed on chain", lambda: all(weight_rows(chain()).get(u) == {owner: 1.0} for u in vuids),
+               epoch_s() * 3)
+
+    def burned() -> float:
+        return int(chain().query(("SubtensorModule", "MinerBurned"), [OURS])["bits"]) / 2**32
+    T.wait_for("an epoch that pays the miners by these weights", lambda: burned() > 0.99, epoch_s() * 3)
+    policy = chain().query(("SubtensorModule", "RecycleOrBurn"), [OURS])
+    inc = [int(str(x)) for x in chain().query(("SubtensorModule", "Incentive"), [OURS])]
+    chk(burned() > 0.99 and str(policy) == "Burn" and inc[owner] > 0 and sum(inc) == inc[owner],
+        f"the chain withheld {burned():.0%} of the miners' incentive, all of it on the owner's UID {owner}, and burned "
+        f"it (RecycleOrBurn {policy}); the subnet's emission share shrinks by that part until miners fill again")
 
 
 def main() -> int:
