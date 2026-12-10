@@ -189,6 +189,8 @@ contract HashBondTest {
         vm.expectRevert(HashBond.BadBond.selector);
         escrow.bond{value: 0}(lid, terms, AMOUNT, t0 + 30, WINDOW);
         vm.expectRevert(HashBond.BadBond.selector);
+        escrow.bond{value: 999 gwei}(lid, terms, AMOUNT, t0 + 30, WINDOW); // under MIN_BOND
+        vm.expectRevert(HashBond.BadBond.selector);
         escrow.bond{value: 1 gwei + 1}(lid, terms, AMOUNT, t0 + 30, WINDOW);
         vm.expectRevert(HashBond.BadBond.selector);
         escrow.bond{value: BOND}(lid, terms, AMOUNT, t0 + 30, 0);
@@ -200,6 +202,14 @@ contract HashBondTest {
         vm.stopPrank();
         vm.expectRevert(HashBond.BadBond.selector);
         escrow.settleBond(keccak256("no such bond"));
+    }
+
+    /// A bond on a lock already made could be past its window, and taken by the locker at once.
+    function test_aBondOnALockAlreadyMadeIsRefused() public {
+        _lock(DEPOSITOR, AMOUNT, t0 + 300);
+        vm.prank(DEPOSITOR);
+        vm.expectRevert(HashBond.BadBond.selector);
+        escrow.bond{value: BOND}(_lockId(LOCKER), _terms(address(usdc), DEPOSITOR), AMOUNT, t0 + 30, WINDOW);
     }
 
     function test_paysOnce() public {

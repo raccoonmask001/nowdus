@@ -14,6 +14,12 @@ pragma solidity 0.8.24;
 /// how long anyone can wait for free.
 ///
 /// A bond can only ever go back to its depositor or to the maker of the lock it names.
+///
+/// Who completes a lock is up to the secret holder, so the other side's bond only stays safe if
+/// it locks early enough to complete within its window however late the secret holder completes
+/// within its own; and the secret holder's bond must be the larger, or walking away would cost it
+/// nothing (the two bonds would just change hands). Both are for the parties to check: each
+/// contract sees one chain.
 abstract contract HashBond {
     struct Bond {
         address depositor;
@@ -24,6 +30,10 @@ abstract contract HashBond {
         bytes32 lockId;
         bytes32 terms;
     }
+
+    /// Least bond, in wei: 1000 rao on Bittensor, above the existential deposit, so paying it out to
+    /// a new account cannot fail for being too small.
+    uint256 public constant MIN_BOND = 1e12;
 
     mapping(bytes32 => Bond) public bonds;
 
@@ -36,14 +46,17 @@ abstract contract HashBond {
 
     /// Puts up the native coin sent (whole gwei) as a bond on the lock `lockId`, which the other
     /// side is to make by `lockBy` with `terms` (see `_lockFacts`) and at least `minAmount`. The
-    /// lock need not exist yet. The id is keccak256(abi.encode(depositor, lockId)).
+    /// lock must not exist yet: a bond comes before the lock it is on (one made after could be
+    /// past its window, and taken at once). The id is keccak256(abi.encode(depositor, lockId)).
     function bond(bytes32 lockId, bytes32 terms, uint128 minAmount, uint64 lockBy, uint32 window)
         external
         payable
         returns (bytes32 id)
     {
-        if (msg.value == 0 || msg.value % 1 gwei != 0 || msg.value > type(uint128).max || window == 0
+        if (msg.value < MIN_BOND || msg.value % 1 gwei != 0 || msg.value > type(uint128).max || window == 0
                 || lockBy < block.timestamp) revert BadBond();
+        (address locker,,,,,) = _lockFacts(lockId);
+        if (locker != address(0)) revert BadBond();
         id = keccak256(abi.encode(msg.sender, lockId));
         if (bonds[id].depositor != address(0)) revert BondTaken();
         bonds[id] = Bond(msg.sender, lockBy, window, uint128(msg.value), minAmount, lockId, terms);
