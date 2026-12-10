@@ -44,8 +44,13 @@ def hx(b: bytes) -> str:
 
 # ---------- tiny JSON HTTP ----------
 
+MAX_BODY = 64 * 1024
+
+
 class JsonServer:
-    """Routes: {("GET"|"POST", regex): handler(match, body) -> (status, json)}."""
+    """Routes: {("GET"|"POST", regex): handler(match, body) -> (status, json)}. A body must be a JSON
+    object of at most MAX_BODY bytes. A handler's KeyError, ValueError or TypeError is the caller's
+    fault (400); anything else is logged and answered 500 without details."""
 
     def __init__(self, name: str, host: str, port: int, routes: dict):
         self.name = name
@@ -55,21 +60,35 @@ class JsonServer:
         class Handler(BaseHTTPRequestHandler):
             def _do(self, method: str) -> None:
                 path = self.path.split("?")[0]
-                body = {}
+                status, out, body = 0, {}, {}
                 if method == "POST":
-                    n = int(self.headers.get("Content-Length") or 0)
-                    body = json.loads(self.rfile.read(n) or b"{}")
-                for m, rx, h in routes_c:
+                    try:
+                        n = int(self.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        n = -1
+                    if not 0 <= n <= MAX_BODY:
+                        status, out = 413, {"error": f"the body must be at most {MAX_BODY} bytes"}
+                    else:
+                        try:
+                            body = json.loads(self.rfile.read(n) or b"{}")
+                        except ValueError:
+                            body = None
+                        if not isinstance(body, dict):
+                            status, out = 400, {"error": "the body must be a JSON object"}
+                for m, rx, h in ([] if status else routes_c):
                     mt = rx.match(path)
                     if m == method and mt:
                         try:
                             status, out = h(mt, body)
+                        except (KeyError, ValueError, TypeError) as e:
+                            status, out = 400, {"error": f"bad request: {type(e).__name__}: {e}"}
                         except Exception as e:  # report, don't crash the service
                             log(svc.name, f"error on {method} {path}: {e}\n{traceback.format_exc()}")
-                            status, out = 500, {"error": str(e)}
+                            status, out = 500, {"error": "internal error"}
                         break
                 else:
-                    status, out = 404, {"error": "not found"}
+                    if not status:
+                        status, out = 404, {"error": "not found"}
                 data = json.dumps(out).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")

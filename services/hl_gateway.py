@@ -51,7 +51,7 @@ import subnets
 from common import CONFIG, ROOT, JsonServer, b32, hx, log, signer
 from eth_utils import to_checksum_address
 
-from nowdus import BT, sim_mint_gamma_with_stake
+from nowdus import BT, WEI_PER_RAO, mapped_account, sim_mint_gamma_with_stake, stake_of
 
 NAME = "hl-gateway"
 STATE_FILE = ROOT / "runs" / "hl-gateway-orders.json"
@@ -64,9 +64,79 @@ MATCH_TOLERANCE_BPS = 50  # burned Gamma may come in this much below the quote a
 DONE = ("settled", "unfilled", "expired", "no_counter_bond", "no_counter_lock", "bad_lock", "bad_counter_lock",
         "refunded", "cancelled", "filled")
 
+ARCHIVE_FILE = ROOT / "runs" / "hl-gateway-archive.jsonl"
+MAX_OPEN = CONFIG["gateway"].get("max_open", 5)  # live orders per address
+CHECK_FUNDS = CONFIG["gateway"].get("check_funds", True)  # an order needs the coin and the bond it will lock
+LIST_DONE_S = 60  # GET /orders shows finished orders this long; GET /orders/<id> shows them until archived
+ARCHIVE_S = 3600  # finished orders older than this leave memory for the archive file
+
 dep = H.deployment()
 orders: dict[str, dict] = {}
 mu = threading.RLock()
+
+
+def _contracts() -> dict:
+    return {"hashpayin": dep["hashpayin"], **{c: H.escrow(dep, c) for c in dep["chains"]}}
+
+
+def load() -> None:
+    """Orders and strikes from before a restart, if they are for these contracts. Trades in flight
+    carry on: the gateway follows them on the chains."""
+    try:
+        s = json.loads(STATE_FILE.read_text())
+    except (OSError, ValueError):
+        return
+    if isinstance(s, dict) and s.get("contracts") == _contracts():
+        orders.update(s["orders"])
+        strikes.update(s["strikes"])
+        log(NAME, f"loaded {len(orders)} orders and {len(strikes)} struck addresses from before the restart")
+
+
+def archive() -> None:
+    """Moves orders finished more than ARCHIVE_S ago to the archive file."""
+    now = time.time()
+    old = [o for o in orders.values() if o["status"] in DONE and now - o["history"][-1]["t"] > ARCHIVE_S]
+    if old:
+        with ARCHIVE_FILE.open("a") as f:
+            for o in old:
+                f.write(json.dumps(o) + "\n")
+                del orders[o["id"]]
+
+
+def _key32(v, what: str) -> bytes:
+    if not isinstance(v, str):
+        raise ValueError(f"{what} must be 32 bytes in hex")
+    b = b32(v)
+    if len(b) != 32:
+        raise ValueError(f"{what} must be 32 bytes in hex")
+    return b
+
+
+def _amount(v, what: str, zero_ok: bool = False) -> int:
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0 or (v == 0 and not zero_ok) or v >= 2**127:
+        raise ValueError(f"{what} must be a {'non-negative' if zero_ok else 'positive'} integer")
+    return v
+
+
+def short_of_funds(o: dict) -> str | None:
+    """Why the customer could not lock this order and its bond now, or None: an order costs
+    nothing to place, so only orders that could be carried out are taken."""
+    p = H.plan(o)
+    bond = H.native_wei(p["b"], H.order_usd(o) * H.BONDS["customer_bps"] // 10_000)
+    if o["kind"] == "pay_in":
+        if H.balance(dep, o["token"], o["buyer"], o["chain"]) < o["amount"]:
+            return f"the buyer holds less {o['token']} on {o['chain']} than the order"
+        if BT.balance_wei(o["buyer"]) < bond:
+            return "the buyer holds too little TAO on Bittensor for its bond"
+        return None
+    if o["asset"] == "alpha":
+        if stake_of(b32(o["stake_hotkey"]), mapped_account(o["seller"]), o["netuid"]) < o["alpha"]:
+            return "the seller holds less alpha on that hotkey than the order"
+    elif BT.balance_wei(o["seller"]) < o["tao"] * WEI_PER_RAO:
+        return "the seller holds less TAO than the order"
+    if H.evm(p["b"]).balance_wei(o["seller"]) < bond:
+        return f"the seller holds too little of {p['b']}'s native coin for its bond"
+    return None
 
 
 AUTH = CONFIG["gateway"].get("auth", True)  # every request that changes something is signed
@@ -91,7 +161,9 @@ def struck_out(addr: str) -> bool:
 
 
 def save() -> None:
-    STATE_FILE.write_text(json.dumps(orders, indent=1))
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"contracts": _contracts(), "orders": orders, "strikes": strikes}, indent=1))
+    tmp.replace(STATE_FILE)
 
 
 def set_status(o: dict, status: str, **info) -> None:
@@ -103,8 +175,10 @@ def set_status(o: dict, status: str, **info) -> None:
 # ---------- HTTP ----------
 
 def create(_m, b: dict):
-    kind, netuid = b.get("kind"), int(b["netuid"])
-    h = hx(b32(b["hashlock"]))
+    kind, netuid = b.get("kind"), _amount(b["netuid"], "netuid", zero_ok=True)
+    if netuid > 65_535:
+        raise ValueError("netuid must be at most 65535")
+    h = hx(_key32(b["hashlock"], "hashlock"))
     with mu:
         if any(o["hashlock"] == h for o in orders.values()):
             return 409, {"error": "hashlock already used: make a new secret for every order"}
@@ -121,18 +195,21 @@ def create(_m, b: dict):
             return 400, {"error": "want must be gamma, alpha or tao"}
         if want == "gamma" and not H.gamma_on(netuid):
             return 400, {"error": f"subnet {netuid} has Gamma off: want alpha or tao"}
-        o.update(amount=int(b["amount"]), buyer=to_checksum_address(b["buyer"]), coldkey=hx(b32(b["coldkey"])),
-                 hotkey=hx(b32(b["hotkey"])) if b.get("hotkey") else None, want=want, min_out=int(b.get("min_out", 0)))
+        o.update(amount=_amount(b["amount"], "amount"), buyer=to_checksum_address(b["buyer"]),
+                 coldkey=hx(_key32(b["coldkey"], "coldkey")),
+                 hotkey=hx(_key32(b["hotkey"], "hotkey")) if b.get("hotkey") else None, want=want,
+                 min_out=_amount(b.get("min_out", 0), "min_out", zero_ok=True))
         if want != "tao" and not o["hotkey"]:
             return 400, {"error": "hotkey needed: the deposit (gamma) or the hotkey to stake on (alpha)"}
     elif kind == "cash_out":
         o.update(asset=b.get("asset", "alpha"), seller=to_checksum_address(b["seller"]),
-                 payout=to_checksum_address(b["payout"]), min_amount=int(b.get("min_amount", 0)),
+                 payout=to_checksum_address(b["payout"]), min_amount=_amount(b.get("min_amount", 0), "min_amount", True),
                  rest=bool(b.get("rest")), matches=[])
         if o["asset"] == "tao" and not o["rest"]:
-            o.update(tao=int(b["tao"]), remaining_alpha=0)
+            o.update(tao=_amount(b["tao"], "tao"), remaining_alpha=0)
         elif o["asset"] == "alpha":
-            o.update(alpha=int(b["alpha"]), remaining_alpha=int(b["alpha"]), stake_hotkey=hx(b32(b["stake_hotkey"])))
+            alpha = _amount(b["alpha"], "alpha")
+            o.update(alpha=alpha, remaining_alpha=alpha, stake_hotkey=hx(_key32(b["stake_hotkey"], "stake_hotkey")))
         else:
             return 400, {"error": "asset must be alpha or tao; a TAO sale cannot rest"}
     else:
@@ -149,6 +226,13 @@ def create(_m, b: dict):
     if risk:
         return 400, {"error": f"{risk}; try TAO or Gamma, or later"}
     with mu:
+        live = sum(1 for x in orders.values() if (x.get("buyer") or x.get("seller")) == who and x["status"] not in DONE)
+    if live >= MAX_OPEN:
+        return 429, {"error": f"this address has {live} live orders; the limit is {MAX_OPEN}"}
+    short = short_of_funds(o) if CHECK_FUNDS else None
+    if short:
+        return 400, {"error": short}
+    with mu:
         orders[o["id"]] = o
         set_status(o, "open")
         save()
@@ -156,8 +240,11 @@ def create(_m, b: dict):
 
 
 def list_orders(_m, _b):
+    """Live orders, and those that finished in the last LIST_DONE_S."""
+    now = time.time()
     with mu:
-        return 200, {"orders": list(orders.values())}
+        return 200, {"orders": [o for o in orders.values()
+                                if o["status"] not in DONE or now - o["history"][-1]["t"] < LIST_DONE_S]}
 
 
 def get_order(m, _b):
@@ -187,13 +274,13 @@ def quote(m, b: dict):
             return 403, {"error": err}
         q = {"filler": b["filler"], "uid": b.get("uid"), "t": time.time()}
         if o["kind"] == "pay_in":
-            q.update(out=int(b["out"]), payee=to_checksum_address(b["payee"]),
+            q.update(out=_amount(b["out"], "out"), payee=to_checksum_address(b["payee"]),
                      locker=to_checksum_address(b["locker"]), via=b.get("via", ""),
-                     stake_hotkey=hx(b32(b["stake_hotkey"])) if b.get("stake_hotkey") else None,
-                     lock_amount=int(b.get("lock_amount") or 0))
+                     stake_hotkey=hx(_key32(b["stake_hotkey"], "stake_hotkey")) if b.get("stake_hotkey") else None,
+                     lock_amount=_amount(b.get("lock_amount") or 0, "lock_amount", zero_ok=True))
         else:
-            q.update(amount_out=int(b["amount_out"]), payer=to_checksum_address(b["payer"]),
-                     deliver_to=hx(b32(b["deliver_to"])))
+            q.update(amount_out=_amount(b["amount_out"], "amount_out"), payer=to_checksum_address(b["payer"]),
+                     deliver_to=hx(_key32(b["deliver_to"], "deliver_to")))
         o["quotes"] = [x for x in o["quotes"] if x["filler"] != q["filler"]] + [q]
         save()
     return 200, {"ok": True}
@@ -441,6 +528,7 @@ def follow(o: dict) -> bool:
 
 def auction_loop() -> None:
     window = CONFIG["gateway"]["quote_window_s"]
+    last_archive = time.time()
     while True:
         time.sleep(0.3)
         try:
@@ -455,6 +543,10 @@ def auction_loop() -> None:
                         changed = True
                     elif o["award"] and o["status"] not in DONE:
                         changed |= follow(o)
+                if time.time() - last_archive > 60:
+                    last_archive = time.time()
+                    archive()
+                    changed = True
                 if changed:
                     save()
         except Exception as e:  # keep the auction running
@@ -463,6 +555,7 @@ def auction_loop() -> None:
 
 if __name__ == "__main__":
     g = CONFIG["gateway"]
+    load()
     threading.Thread(target=auction_loop, daemon=True).start()
     log(NAME, f"hash-lock settlement; HashEscrow {dep['escrow']} on Base, HashPayIn {dep['hashpayin']} on Bittensor "
               f"(all subnets); the gateway holds no key")
