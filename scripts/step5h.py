@@ -101,8 +101,10 @@ def setup() -> dict:
             for sym, decimals in c["tokens"].items():
                 OUTSIDE[chain].tx(k["base_deployer"], dep["chains"][chain]["tokens"][sym], "mint(address,uint256)",
                                   (k[n].address, amount * 10**decimals))
-    for n, tao in (("filler-b", 30), ("buyer4", 1), ("keeper", 2)):
+    for n, tao in (("filler-b", 30), ("filler-x", 30), ("buyer4", 1), ("keeper", 2)):
         T.fund_bt(k[n], tao)
+    for n in ("filler-a", "filler-b", "filler-x"):  # fillers are miners of the service's subnet
+        T.ensure_miner(k[n], n)
 
     section("services: hash-lock gateway (no key), filler bots, and a keeper (gas only)")
     T.start("hl-gateway", PY, "services/hl_gateway.py")
@@ -211,7 +213,8 @@ def scenario_cash_out(k: dict) -> int:
     chk(rec["status"] == "claimed" and o["status"] == "settled" and a["by"] == "filler-a",
         f"seller claimed the USDT; filler-a took the alpha with the secret ({o['status']})")
     got = stake_of(hk, filler_ck, NETUID) - held0
-    chk(got >= alpha - 1, f"filler-a's coldkey holds the {got / RAO:.6f} alpha (and its emission while locked)")
+    chk(got >= alpha - 3, f"filler-a's coldkey holds the {got / RAO:.6f} alpha on the seller's hotkey (each stake "
+        "move may round down a rao)")
     x = a["amount"]
     chk(coin_of("USDT", seller.address) - bal["seller_evm"] == x - fee_of(x)
         and bal["filler-a"] - coin_of("USDT", k["filler-a"].address) == x
@@ -356,10 +359,13 @@ def scenario_other_chains(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> None:
     show_history(o)
     a = o["award"]
     x, worth = a["amount"], H.from_usd6("BNB", T.rao_to_usdc(tao), "bsc")
-    claim = next(t for t in rec["txs"] if t["name"] == "claim (seller)")
-    gas_wei = int(bsc.rpc_result("eth_getTransactionReceipt", [claim["tx"]])["effectiveGasPrice"], 16) * claim["gas"]
     chk(rec["status"] == "claimed" and o["status"] == "settled" and a["lock_kind"] == "tao",
         f"seller claimed the BNB; the filler took the TAO with the secret ({o['status']})")
+    bid = bytes.fromhex(rec["bond"]["id"][2:])  # the seller's BNB bond, on BSC: back to it once it claimed
+    T.wait_for("the seller's bond to be paid back", lambda: H.bond_paid_to(dep, "bsc", bid), 30)
+    chk(H.bond_paid_to(dep, "bsc", bid) == seller.address.lower(), "the seller's BNB bond came back to it")
+    gas_wei = sum(int(bsc.rpc_result("eth_getTransactionReceipt", [t["tx"]])["effectiveGasPrice"], 16) * t["gas"]
+                  for t in rec["txs"] if t["chain"] == "bsc")  # its bond, claim and maybe settleBond
     chk(bsc.balance_wei(seller.address) - bnb0 == x - fee_of(x) - gas_wei and x >= worth * 97 // 100
         and coin_of("BNB", k["treasury"].address, "bsc") - fee0 == fee_of(x),
         f"seller got {(x - fee_of(x)) / 1e18:.6f} BNB for TAO worth {worth / 1e18:.6f} BNB; the fee was taken in BNB")
@@ -375,8 +381,10 @@ def totals(k: dict, fees: int) -> None:
         chk(all(coin_of(t, c["escrow"], chain) == 0 for t in c["tokens"]), f"nothing left in {chain}'s HashEscrow "
             f"but the fees, in any coin ({', '.join(c['tokens'])})")
     hp_ck = mapped_account(dep["hashpayin"])
-    chk(BT.balance_wei(dep["hashpayin"]) == 0 and stake_of(k["seller_hk"], hp_ck, NETUID) == 0
-        and stake_of(k["plain_hk"], hp_ck, k["plain"]) == 0, "nothing left in HashPayIn: no TAO, no alpha")
+    pool = H.pool_hotkey(dep)
+    chk(BT.balance_wei(dep["hashpayin"]) == 0 and all(stake_of(hk, hp_ck, n) == 0 for hk, n in (
+        (k["seller_hk"], NETUID), (k["plain_hk"], k["plain"]), (pool, NETUID), (pool, k["plain"]))),
+        "nothing left in HashPayIn: no TAO, no alpha (on any hotkey, its own included)")
     src = (ROOT / "services" / "hl_gateway.py").read_text()
     chk(not any(s in src for s in ("evm_key", "private_key", "Account", ".tx(", ".send(")),
         "the gateway's code loads no key and sends no transaction")
