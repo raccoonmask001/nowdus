@@ -1,0 +1,151 @@
+{
+  "note": "A rehearsal of config/testnet.json on the local chains: the local Subtensor and the stack's anvils (scripts/stack.py must be running). Keys rh-*, state in runs/rehearsal/.",
+  "keys_prefix": "rh",
+  "bittensor_rpc": "http://127.0.0.1:19944",
+  "gateway": {
+    "host": "127.0.0.1",
+    "port": 39090,
+    "quote_window_s": 3.0,
+    "lock_window_s": 240,
+    "auth": true,
+    "online_s": 30
+  },
+  "web": {
+    "host": "127.0.0.1",
+    "port": 39100
+  },
+  "escrow": {
+    "fee_bps": 50
+  },
+  "timing": {
+    "step_s": 30,
+    "window_s": 30,
+    "claim_s": 60,
+    "safe_s": 30,
+    "margin_s": 180
+  },
+  "bonds": {
+    "customer_bps": 100,
+    "counter_bps": 50
+  },
+  "limits": {
+    "max_usd": 100
+  },
+  "identity": {
+    "netuid": null,
+    "required": true,
+    "subnet_file": "runs/rehearsal/subnet.json"
+  },
+  "validator": {
+    "wallet": "rh-validator",
+    "hotkey": "default",
+    "every_s": 60,
+    "idle": "owner"
+  },
+  "subnets": {
+    "watch_registrations": 1,
+    "watch_lowest": 3,
+    "cache_s": 12
+  },
+  "bittensor": {
+    "finality": "finalized",
+    "price_max_age_blocks": 300,
+    "log_chunk": 500
+  },
+  "price_max_age_s": 86400,
+  "prices_usd": {
+    "USDC": 1,
+    "USDT": 1,
+    "DAI": 1,
+    "ETH": 3000,
+    "BNB": 600
+  },
+  "logs": {
+    "chunk": 2000
+  },
+  "chains": {
+    "base": {
+      "rpc": "http://127.0.0.1:28545",
+      "chain_id": 28545,
+      "native": "ETH",
+      "tokens": {
+        "USDC": 6,
+        "USDT": 6,
+        "DAI": 18
+      },
+      "finality": 0
+    },
+    "arbitrum": {
+      "rpc": "http://127.0.0.1:28546",
+      "chain_id": 28546,
+      "native": "ETH",
+      "tokens": {
+        "USDC": 6,
+        "USDT": 6
+      },
+      "finality": 0
+    },
+    "bsc": {
+      "rpc": "http://127.0.0.1:28547",
+      "chain_id": 28547,
+      "native": "BNB",
+      "tokens": {
+        "USDC": 18,
+        "USDT": 18
+      },
+      "finality": 0
+    }
+  },
+  "fee_policy": "hold",
+  "scoring": {
+    "speed_bonus": 0.5,
+    "speed_window_s": 120,
+    "unspent_credit": 0.25,
+    "unanchored_credit": 0.0,
+    "cash_out_credit": "none"
+  },
+  "fillers": [
+    {
+      "name": "rh-filler-a",
+      "spread_bps": 100
+    },
+    {
+      "name": "rh-filler-b",
+      "spread_bps": 300
+    }
+  ],
+  "subnet": {
+    "tempo": 360,
+    "validator_stake_tao": 2
+  },
+  "funding": {
+    "tao": {
+      "rh-filler-a": 4,
+      "rh-filler-b": 4,
+      "rh-keeper": 0.5,
+      "rh-validator": 3,
+      "rh-owner": 9000,
+      "rh-agent-1": 1,
+      "rh-agent-2": 1,
+      "rh-agent-3": 1
+    },
+    "native": {
+      "rh-filler-a": 0.02,
+      "rh-filler-b": 0.02,
+      "rh-keeper": 0.005,
+      "rh-agent-1": 0.01,
+      "rh-agent-2": 0.01,
+      "rh-agent-3": 0.01
+    },
+    "native_bsc_factor": 3,
+    "coins": {
+      "rh-filler-a": 5000,
+      "rh-filler-b": 5000,
+      "rh-agent-1": 500,
+      "rh-agent-2": 500,
+      "rh-agent-3": 500
+    }
+  },
+  "state_dir": "runs/rehearsal",
+  "rehearsal": true
+}
