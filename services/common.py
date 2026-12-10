@@ -112,3 +112,34 @@ def gateway_url(path: str) -> str:
     g = CONFIG["gateway"]
     return f"http://{g['host']}:{g['port']}{path}"
 
+
+# ---------- signed requests ----------
+# Every request that changes something at the gateway is signed by the EVM key it speaks for (EIP-191),
+# over the request's path and its body, so a signature is good for that one request only.
+
+def _signed_text(path: str, body: dict) -> str:
+    return path + "\n" + json.dumps(body, sort_keys=True, separators=(",", ":"))
+
+
+def signed(acct, path: str, body: dict) -> dict:
+    """The body with "sig": `acct`'s signature of the path and the body."""
+    from eth_account.messages import encode_defunct
+    return {**body, "sig": acct.sign_message(encode_defunct(text=_signed_text(path, body))).signature.hex()}
+
+
+def signer(path: str, body: dict) -> str | None:
+    """The address that signed a request body for `path` (lowercase), or None."""
+    from eth_account import Account
+    from eth_account.messages import encode_defunct
+    if not isinstance(body.get("sig"), str):
+        return None
+    rest = {k: v for k, v in body.items() if k != "sig"}
+    try:
+        return Account.recover_message(encode_defunct(text=_signed_text(path, rest)), signature=body["sig"]).lower()
+    except Exception:
+        return None
+
+
+def post_signed(acct, path: str, body: dict) -> tuple[int, dict]:
+    return http("POST", gateway_url(path), signed(acct, path, body))
+
