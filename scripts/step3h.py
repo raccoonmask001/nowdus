@@ -113,8 +113,9 @@ def call_error(chain, to: str, sender: str, sig: str, args: tuple) -> str | None
 
 
 def hp_alpha(netuid: int, hotkey: bytes) -> int:
-    """Alpha HashPayIn holds on a hotkey."""
-    return stake_of(hotkey, mapped_account(dep["hashpayin"]), netuid)
+    """Alpha HashPayIn holds on a hotkey and on its own pool hotkey (where locked alpha waits)."""
+    ck = mapped_account(dep["hashpayin"])
+    return stake_of(hotkey, ck, netuid) + stake_of(H.pool_hotkey(dep), ck, netuid)
 
 
 def coin_of(token: str, addr: str, chain: str = "base") -> int:
@@ -202,22 +203,29 @@ def setup() -> dict:
 # ---------- E (static part): no way out but the lock's parties ----------
 
 def opcodes(code: bytes) -> set[int]:
-    """Opcodes of deployed bytecode, skipping PUSH data and the trailing metadata."""
+    """Opcodes that can run in deployed bytecode: skipping PUSH data, the trailing metadata, and
+    data the compiler appends. After an instruction that ends execution (STOP, JUMP, RETURN,
+    REVERT, INVALID, SELFDESTRUCT) only a JUMPDEST can be reached, so bytes up to the next 0x5B
+    are skipped, one at a time (a 0x5B inside data only makes the scan include more)."""
     if len(code) > 2:
         code = code[:-(int.from_bytes(code[-2:], "big") + 2)]
-    ops, i = set(), 0
+    ops, i, live = set(), 0, True
     while i < len(code):
         op = code[i]
+        if not live:
+            live, i = op == 0x5B, i + (0 if op == 0x5B else 1)
+            continue
         ops.add(op)
+        live = op not in (0x00, 0x56, 0xF3, 0xFD, 0xFE, 0xFF)
         i += 1 + (op - 0x5F if 0x60 <= op <= 0x7F else 0)
     return ops
 
 
 def scenario_no_access() -> None:
     section("E  no access: what the contracts can do with locked money")
-    bonds = {"bonds", "bond", "settleBond"}  # HashBond: a bond goes only to its depositor or the lock's maker
+    bonds = {"bonds", "bond", "settleBond", "MIN_BOND"}  # HashBond: a bond goes only to its depositor or the lock's maker
     want = {"HashEscrow": {"treasury", "feeBps", "locks", "fees", "lock", "claim", "refund", "sendFees", *bonds},
-            "HashPayIn": {"fallbackDelay", "locks", "alphaShares", "lockTao", "lockAlpha", "reveal", "deliver",
+            "HashPayIn": {"fallbackDelay", "locks", "MIN_AMOUNT", "lockTao", "lockAlpha", "reveal", "deliver",
                           "deliverPlain", "refund", "poolHotkey", "self", "poolBalance", *bonds}}
     for name, chain, addr in (("HashEscrow", BASE, dep["escrow"]), ("HashPayIn", BT, dep["hashpayin"])):
         fns = {e["name"] for e in artifact(name)["abi"] if e["type"] == "function"}
@@ -341,16 +349,16 @@ def scenario_cash_out(k: dict) -> dict:
     rc_r = note(flow, "reveal (filler-a)", "bittensor",
                 BT.tx(filler, dep["hashpayin"], "reveal(bytes32,bytes32)", (sid, s2)))
     ref_ck = pub(k["seller_coldkey"])  # another staker on the hotkey, untouched here
-    wait_for_emission(hk, ref_ck, NETUID)
+    wait_for_emission(hk, ref_ck, NETUID)  # deliver right after an emission block, so none lands in it
     rc_d = note(flow, "deliver (filler-a)", "bittensor", BT.tx(filler, dep["hashpayin"], "deliver(bytes32)", (sid,)))
     chk(rc_r["status_ok"] and rc_d["status_ok"], "filler-a read the secret on Base and took the alpha on Bittensor")
     b = rc_d["block"]
     moved = stake_of(hk, filler_cold, NETUID, b) - stake_of(hk, filler_cold, NETUID, b - 1)
     delivered = logs_of(rc_d, "Delivered(bytes32,uint64,bool)", ["uint64", "bool"])[0][0]
-    say(f"  locked {bl['amount']:,} rao of alpha; delivered {delivered:,} (with the emission it earned while locked)")
-    chk(no_emission_in(b, hk, ref_ck, NETUID) and abs(moved - delivered) <= 1 and delivered >= bl["amount"],
-        f"filler-a's coldkey got the locked alpha and its emission (block {b}, no emission in it, ±1 rao)")
-    chk(hp_alpha(NETUID, hk) == 0, "HashPayIn holds no alpha afterwards (no emission left behind)")
+    say(f"  locked {bl['amount']:,} rao of alpha on the pool hotkey; delivered {delivered:,}")
+    chk(no_emission_in(b, hk, ref_ck, NETUID) and abs(moved - delivered) <= 1 and delivered >= bl["amount"] - 2,
+        f"filler-a's coldkey got the locked alpha (block {b}, no emission in it, ±2 rao from the moves)")
+    chk(hp_alpha(NETUID, hk) == 0, "HashPayIn holds no alpha afterwards")
     fee = usdc_out * FEE_BPS // 10_000
     chk(usdc_of(seller.address) - bal["seller"] == usdc_out - fee and bal["filler"] - usdc_of(filler.address) == usdc_out
         and usdc_of(k["treasury"].address) - bal["treasury"] == fee,
@@ -490,7 +498,7 @@ def scenario_any_subnet(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     b = rc_d["block"]
     delivered = logs_of(rc_d, "Delivered(bytes32,uint64,bool)", ["uint64", "bool"])[0][0]
     moved = stake_of(plain_hk, buyer_cold, plain, b) - stake_of(plain_hk, buyer_cold, plain, b - 1)
-    chk(no_emission_in(b, plain_hk, filler_ck, plain) and abs(moved - delivered) <= 1 and delivered >= alpha - 1,
+    chk(no_emission_in(b, plain_hk, filler_ck, plain) and abs(moved - delivered) <= 1 and delivered >= alpha - 2,
         f"the buyer's coldkey got {delivered / RAO:.9f} alpha on subnet {plain}, at least the quote (block {b})")
     chk(hp_alpha(plain, plain_hk) == 0, f"HashPayIn holds no alpha on subnet {plain}")
     chk(usdc_moved(k, bal, x), "buyer paid 50 USDC; filler-a got 49.75; treasury got the fee")
