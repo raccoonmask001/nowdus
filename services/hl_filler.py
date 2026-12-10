@@ -16,13 +16,19 @@ cash_out quote what the pool would pay for the alpha (or the TAO's USD value), i
          under the seller's hash; when the seller claims it, the secret is public and the filler
          takes the alpha with it. It keeps that alpha to fill later Gamma pay-ins.
 Either way, if the other side stops, its own lock comes back after its deadline (it refunds).
+Before locking, the customer and the filler each bond on the other's lock (hashlock.py: plan); a
+customer that does not complete in its window pays the filler its bond. It checks the customer's
+lock is in a final block, and that the coin is not paused and no party is blacklisted.
 
---never-lock makes a filler that quotes and wins but never locks (the failure test).
+Failure tests: --never-lock quotes and wins but never bonds or locks; --bond-then-walk bonds and
+then never locks; --exit-after-lock stops right after locking (a crash: a keeper completes for it);
+--cheat-terms locks promising less Gamma than agreed.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import threading
 import time
 import traceback
@@ -40,6 +46,9 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--name", required=True)
 ap.add_argument("--spread-bps", type=int, required=True)
 ap.add_argument("--never-lock", action="store_true")
+ap.add_argument("--bond-then-walk", action="store_true")
+ap.add_argument("--exit-after-lock", action="store_true")
+ap.add_argument("--cheat-terms", action="store_true")
 ap.add_argument("--no-inventory", action="store_true", help="always deliver Gamma from TAO")
 opt = ap.parse_args()
 NAME, SPREAD = opt.name, opt.spread_bps
@@ -79,6 +88,21 @@ def base_tx(chain: str, to: str, sig: str, args: tuple, value_wei: int = 0) -> d
     return rc
 
 
+def bond_on(leg: dict, wei: int, window: int, lock_by: int) -> dict:
+    chain = leg["chain"]
+    tx = bt_tx if chain == "bittensor" else (lambda *x, **kw: base_tx(chain, *x, **kw))
+    return tx(H.contract(dep, chain), H.BOND_SIG, H.bond_args(leg, lock_by, window), value_wei=wei)
+
+
+def settle_bonds(legs: dict) -> None:
+    """Pays out both bonds of a trade where their outcome is known (anyone may)."""
+    for leg in legs.values():
+        try:
+            H.settle_bond_if_due(key, dep, leg["chain"], H.bond_id(leg["depositor"], leg["id"]))
+        except Exception as e:
+            log(NAME, f"settleBond on {leg['chain']} failed: {e}")
+
+
 def held(netuid: int, hotkey: bytes) -> int:
     return stake_of(hotkey, mirror, netuid)
 
@@ -100,18 +124,22 @@ def quote_pay_in(o: dict) -> dict | None:
     if want == "alpha":
         out = eth_call(ALPHA, "simSwapTaoForAlpha(uint16,uint64)", (netuid, rao), ("uint256",))
         return {**body, "out": out} if out else None
+    # Gamma: it commits to lock at least `lock_amount` (with a cushion), named in the buyer's bond.
     if not opt.no_inventory:
         alpha = alpha_worth(netuid, rao)
+        lock = alpha * (10_000 + CUSHION_BPS) // 10_000 + 1
         for hk in inventory.get(netuid, ()):
-            if held(netuid, hk) >= alpha:
+            if held(netuid, hk) >= lock:
                 sim = sim_mint_gamma_with_stake(netuid, alpha)
                 if sim:
-                    return {**body, "out": sim[2], "via": "alpha_to_gamma", "stake_hotkey": hx(hk), "_alpha": alpha}
+                    return {**body, "out": sim[2], "via": "alpha_to_gamma", "stake_hotkey": hx(hk), "lock_amount": lock}
     sim = sim_mint_gamma(netuid, rao)
-    return {**body, "out": sim[2], "_rao": rao} if sim else None
+    return {**body, "out": sim[2], "lock_amount": rao * (10_000 + CUSHION_BPS) // 10_000 + 1} if sim else None
 
 
 def quote(o: dict) -> None:
+    if H.order_usd(o) > H.MAX_USD * 10**6:
+        return
     if o["kind"] == "pay_in":
         body = quote_pay_in(o)
     else:
@@ -137,36 +165,60 @@ def wait_order(oid: str, statuses: tuple, timeout: float) -> dict | None:
 
 
 def fill_pay_in(o: dict) -> None:
-    a, h, netuid = o["award"], b32(o["hashlock"]), o["netuid"]
-    base_id = H.lock_id(o["buyer"], h)
-    err = H.check_base_lock(dep, base_id, key.address, o["token"], o["amount"], h, H.COUNTER_DEADLINE_S + H.MARGIN_S,
-                            chain=o["chain"])
+    a, h, netuid, chain = o["award"], b32(o["hashlock"]), o["netuid"], o["chain"]
+    p, legs = H.plan(o), H.legs(dep, o)
+    # 1. The buyer's bond on Bittensor on our lock to come; 2. ours on the buyer's lock to come.
+    ok = H.wait(lambda: H.check_bond(dep, legs["counter"], a["bonds"]["customer"] * 9 // 10, p["customer_window"],
+                                     H.bt_now() + p["step"]) is None, p["step"], 0.3)
+    if not ok:
+        raise RuntimeError(f"not bonding for {o['id']}: {H.check_bond(dep, legs['counter'], 0, p['customer_window'], 0)}")
+    blocked = H.token_blocked(dep, chain, o["token"], [o["buyer"], key.address])
+    if blocked:
+        raise RuntimeError(f"not bonding for {o['id']}: {blocked}")
+    bond_on(legs["customer"], a["bonds"]["counter"], p["counter_window"], H.base_now(chain) + 2 * p["step"])
+    log(NAME, f"bonded on {chain} for pay_in {o['id']}")
+    if opt.bond_then_walk:
+        log(NAME, f"walking away from {o['id']} after bonding (failure test)")
+        return
+    # 3. The buyer's coin lock, checked on its chain and final.
+    base_id = legs["customer"]["id"]
+    if not H.wait(lambda: H.base_lock(dep, base_id, chain)["exists"], 2 * p["step"], 0.3):
+        log(NAME, f"the buyer never locked for {o['id']}; our bond comes back")
+        return settle_later(legs, p["step"] * 3)
+    err = H.check_base_lock(dep, base_id, key.address, o["token"], o["amount"], h, p["counter_life"] + p["margin"],
+                            chain=chain)
+    if not err and not H.wait_final(dep, chain, base_id, p["step"]):
+        err = "the buyer's lock is not final"
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
-    deadline = H.bt_now() + H.COUNTER_DEADLINE_S
+    # 4. Lock on Bittensor, at least what the buyer's bond names.
+    deadline = H.bt_now() + p["counter_life"]
     hp, kind, out = dep["hashpayin"], a["lock_kind"], a["out"]
+    min_gamma = out - 1 if opt.cheat_terms else out
     coldkey, hotkey = b32(o["coldkey"]), b32(o["hotkey"]) if o["hotkey"] else H.ZERO32
-    usd = H.usd6(o["token"], o["amount"], o["chain"])
+    least = legs["counter"]["min"]
     if kind == "tao_to_gamma":
-        rao = plans.get(o["id"], {}).get("_rao") or usdc_to_rao(usd)
+        rao = least
         for _ in range(6):  # lock enough TAO that the promised Gamma holds with a cushion
             sim = sim_mint_gamma(netuid, rao)
             if sim and sim[2] * 10_000 >= out * (10_000 + CUSHION_BPS):
                 break
             rao = rao * (10_000 + CUSHION_BPS) // 10_000 + 1
-        rc = bt_tx(hp, H.LOCK_TAO, (h, netuid, coldkey, hotkey, out, deadline), value_wei=rao * WEI_PER_RAO)
+        rc = bt_tx(hp, H.LOCK_TAO, (h, netuid, coldkey, hotkey, min_gamma, deadline), value_wei=rao * WEI_PER_RAO)
         what = f"{rao / RAO:.6f} TAO for {out / RAO:.6f} Gamma"
     elif kind == "alpha_to_gamma":
         shk = b32(a["stake_hotkey"])
-        alpha = plans.get(o["id"], {}).get("_alpha") or alpha_worth(netuid, usdc_to_rao(usd))
+        alpha = least + 1  # a stake move may round down 1 rao
         for _ in range(6):
             sim = sim_mint_gamma_with_stake(netuid, alpha)
             if sim and sim[2] * 10_000 >= out * (10_000 + CUSHION_BPS):
                 break
             alpha = alpha * (10_000 + CUSHION_BPS) // 10_000 + 1
         alpha = min(alpha, held(netuid, shk))
+        if alpha <= least:
+            raise RuntimeError(f"not locking for {o['id']}: holds too little alpha now")
         bt_tx(STAKING, "approve(address,uint256,uint256)", (hp, netuid, alpha))
-        rc = bt_tx(hp, H.LOCK_ALPHA, (h, netuid, coldkey, hotkey, shk, alpha, out, deadline))
+        rc = bt_tx(hp, H.LOCK_ALPHA, (h, netuid, coldkey, hotkey, shk, alpha, min_gamma, deadline))
         what = f"{alpha / RAO:.6f} alpha it holds, for {out / RAO:.6f} Gamma"
     elif kind == "alpha":
         short = out - held(netuid, hotkey)
@@ -181,21 +233,29 @@ def fill_pay_in(o: dict) -> None:
     else:
         rc = bt_tx(hp, H.LOCK_TAO, (h, 0, coldkey, H.ZERO32, 0, deadline), value_wei=out * WEI_PER_RAO)
         what = f"{out / RAO:.6f} TAO"
-    bt_id = H.lock_id(key.address, h)
+    bt_id = legs["counter"]["id"]
     log(NAME, f"locked {what} for pay_in {o['id']} on subnet {netuid}: {rc['transactionHash']}")
+    if opt.exit_after_lock:
+        log(NAME, "stopping right after the lock (crash test)")
+        os._exit(0)
 
-    # Wait for the buyer's reveal; then claim the coin with the secret before the Base deadline.
+    # 5. Wait for the buyer's reveal; then claim the coin with the secret before the deadline.
     while True:
         s = H.revealed_secret(dep, bt_id, max(0, rc["block"] - 1))
         if s:
             break
         if H.bt_now() > deadline:
-            rc = bt_tx(hp, "refund(bytes32)", (bt_id,))
-            log(NAME, f"no reveal for {o['id']}: took its lock back {rc['transactionHash']}")
+            settle_bonds(legs)  # the buyer walked away: its bond is ours
+            if H.bt_lock(dep, bt_id)["state"] == "locked":
+                rc = bt_tx(hp, "refund(bytes32)", (bt_id,))
+                log(NAME, f"no reveal for {o['id']}: took its lock back {rc['transactionHash']}")
             return
         time.sleep(0.5)
-    rc = base_tx(o["chain"], H.escrow(dep, o["chain"]), "claim(bytes32,bytes32)", (base_id, s))
-    log(NAME, f"claimed {o['amount']} {o['token']} (base units) for {o['id']}: {rc['transactionHash']} gas {rc['gas']}")
+    if not H.base_lock(dep, base_id, chain)["settled"]:  # a keeper may have claimed it for us already
+        rc = base_tx(chain, H.escrow(dep, chain), "claim(bytes32,bytes32)", (base_id, s))
+        log(NAME, f"claimed {o['amount']} {o['token']} (base units) for {o['id']}: {rc['transactionHash']} "
+                  f"gas {rc['gas']}")
+    settle_bonds(legs)
     time.sleep(3)
     if H.bt_lock(dep, bt_id)["state"] == "revealed":  # the buyer has not delivered yet: anyone may
         try:
@@ -204,36 +264,71 @@ def fill_pay_in(o: dict) -> None:
             log(NAME, f"deliver for {o['id']} failed (the buyer may retry, or take the plain fallback): {e}")
 
 
+def settle_later(legs: dict, after_s: float) -> None:
+    time.sleep(after_s)
+    settle_bonds(legs)
+
+
 def fill_cash_out(o: dict) -> None:
-    a, h, netuid = o["award"], b32(o["hashlock"]), o["netuid"]
-    bt_id = H.lock_id(o["seller"], h)
+    a, h, netuid, chain = o["award"], b32(o["hashlock"]), o["netuid"], o["chain"]
+    p, legs = H.plan(o), H.legs(dep, o)
     if b32(a["deliver_to"]) != mirror:
-        raise RuntimeError(f"not locking for {o['id']}: the award delivers to another coldkey")
-    err = H.check_bt_lock(dep, bt_id, H.want_bt(o), H.COUNTER_DEADLINE_S + H.MARGIN_S)
+        raise RuntimeError(f"not bonding for {o['id']}: the award delivers to another coldkey")
+    # 1. The seller's bond on the coin's chain on our lock to come; 2. ours on Bittensor on its lock.
+    ok = H.wait(lambda: H.check_bond(dep, legs["counter"], a["bonds"]["customer"] * 9 // 10, p["customer_window"],
+                                     H.base_now(chain) + p["step"]) is None, p["step"], 0.3)
+    if not ok:
+        raise RuntimeError(f"not bonding for {o['id']}: {H.check_bond(dep, legs['counter'], 0, p['customer_window'], 0)}")
+    blocked = H.token_blocked(dep, chain, o["token"], [o["payout"], key.address])
+    if blocked:
+        raise RuntimeError(f"not bonding for {o['id']}: {blocked}")
+    bond_on(legs["customer"], a["bonds"]["counter"], p["counter_window"], H.bt_now() + 2 * p["step"])
+    log(NAME, f"bonded on Bittensor for cash_out {o['id']}")
+    if opt.bond_then_walk:
+        log(NAME, f"walking away from {o['id']} after bonding (failure test)")
+        return
+    # 3. The seller's lock on Bittensor, checked and final.
+    bt_id = legs["customer"]["id"]
+    if not H.wait(lambda: H.bt_lock(dep, bt_id)["state"] != "none", 2 * p["step"], 0.3):
+        log(NAME, f"the seller never locked for {o['id']}; our bond comes back")
+        return settle_later(legs, p["step"] * 3)
+    err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["counter_life"] + p["margin"])
+    if not err and not H.wait_final(dep, "bittensor", bt_id, p["step"]):
+        err = "the seller's lock is not final"
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
-    chain = o["chain"]
-    deadline = H.base_now(chain) + H.COUNTER_DEADLINE_S
+    # 4. Lock the coin for the seller.
+    deadline = H.base_now(chain) + p["counter_life"]
     for to, sig, args, value in H.base_lock_calls(dep, o["token"], h, o["payout"], a["amount"], deadline, chain):
         rc = base_tx(chain, to, sig, args, value)
-    base_id = H.lock_id(key.address, h)
+    base_id = legs["counter"]["id"]
     log(NAME, f"locked {a['amount']} {o['token']} (base units) for cash_out {o['id']}: {rc['transactionHash']}")
+    if opt.exit_after_lock:
+        log(NAME, "stopping right after the lock (crash test)")
+        os._exit(0)
+    # 5. When the seller claims, the secret is public: take the alpha or TAO with it.
     while True:
         s = H.claimed_secret(dep, base_id, chain)
         if s:
             break
         if H.base_now(chain) > deadline:
-            rc = base_tx(chain, H.escrow(dep, chain), "refund(bytes32)", (base_id,))
-            log(NAME, f"no claim for {o['id']}: took its coin back {rc['transactionHash']}")
+            settle_bonds(legs)  # the seller walked away: its bond is ours
+            if not H.base_lock(dep, base_id, chain)["settled"]:
+                rc = base_tx(chain, H.escrow(dep, chain), "refund(bytes32)", (base_id,))
+                log(NAME, f"no claim for {o['id']}: took its coin back {rc['transactionHash']}")
             return
         time.sleep(0.5)
-    bt_tx(dep["hashpayin"], "reveal(bytes32,bytes32)", (bt_id, s))
-    rc = bt_tx(dep["hashpayin"], "deliver(bytes32)", (bt_id,))
+    hp = dep["hashpayin"]
+    if H.bt_lock(dep, bt_id)["state"] == "locked":  # a keeper may have revealed it for us already
+        bt_tx(hp, "reveal(bytes32,bytes32)", (bt_id, s))
+    if H.bt_lock(dep, bt_id)["state"] == "revealed":
+        rc = bt_tx(hp, "deliver(bytes32)", (bt_id,))
+    settle_bonds(legs)
     if o.get("asset") == "tao":
-        log(NAME, f"took the TAO for {o['id']} with the seller's secret: {rc['transactionHash']}")
+        log(NAME, f"took the TAO for {o['id']} with the seller's secret")
         return
     inventory.setdefault(netuid, set()).add(b32(o["stake_hotkey"]))
-    log(NAME, f"took the alpha for {o['id']} with the seller's secret: {rc['transactionHash']} "
+    log(NAME, f"took the alpha for {o['id']} with the seller's secret "
               f"(holds {held(netuid, b32(o['stake_hotkey'])) / RAO:.6f} alpha on that hotkey)")
 
 
@@ -262,7 +357,7 @@ def main() -> None:
             a = o.get("award")
             if opt.never_lock or not a or a["by"] != NAME or o["id"] in handled:
                 continue
-            job = {("pay_in", "locked"): fill_pay_in, ("cash_out", "locked"): fill_cash_out}.get(
+            job = {("pay_in", "awarded"): fill_pay_in, ("cash_out", "awarded"): fill_cash_out}.get(
                 (o["kind"], o["status"]))
             if job:
                 handled.add(o["id"])
