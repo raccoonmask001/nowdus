@@ -63,7 +63,7 @@ import subnets
 from common import CONFIG, MAX_BODY, ROOT, b32, gateway_url, http, hx, log
 
 from bittensor.evm.addresses import ss58_to_pubkey
-from nowdus import BT, STAKING, WEI_PER_RAO, WS, calldata, selector, subnet_gamma_on
+from chain import BT, STAKING, WEI_PER_RAO, WS, calldata, selector, subnet_gamma_on
 
 NAME = "web"
 WEB = ROOT / "web"

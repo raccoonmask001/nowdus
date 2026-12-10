@@ -56,7 +56,8 @@ from common import CONFIG, USDC, b32, hx
 from eth_abi import decode
 
 from bittensor.evm.addresses import ss58_to_pubkey
-from nowdus import ALPHA, BT, GAMMA, OUTSIDE, RAO, WS, eth_call, evm_key, mapped_account
+from chain import ALPHA, BT, GAMMA, OUTSIDE, RAO, WS, eth_call, mapped_account
+from nowdus import evm_key
 
 SCORING = {"speed_bonus": 0.5, "speed_window_s": 120, "unspent_credit": 0.25, "unanchored_credit": 0.0,
            "cash_out_credit": "none", **CONFIG.get("scoring", {})}

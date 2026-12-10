@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 import urllib.request
 from pathlib import Path
@@ -240,6 +241,8 @@ class Evm:
 
 
 BT = Evm(CONFIG["bittensor_rpc"], base_fee_only=True)  # the Bittensor chain's EVM
+# The same node over websocket, for the Bittensor SDK (validators, the metagraph).
+WS = CONFIG.get("bittensor_ws") or re.sub(r"^http", "ws", CONFIG["bittensor_rpc"])
 CHAIN_CONFIG = CONFIG["chains"]  # the outside EVM chains: Base, Arbitrum, BSC, ...
 OUTSIDE = {name: Evm(c["rpc"]) for name, c in CHAIN_CONFIG.items()}
 

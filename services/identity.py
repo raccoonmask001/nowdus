@@ -14,11 +14,12 @@ import time
 
 from common import CONFIG, ROOT
 
-from nowdus import BT, eth_call, mapped_account
+from chain import BT, eth_call, mapped_account
 
 METAGRAPH = "0x0000000000000000000000000000000000000802"
 IDENTITY = CONFIG.get("identity", {})
-SUBNET_FILE = ROOT / "runs" / "subnet.json"  # our subnet on a local chain (scripts/subnet_setup.py)
+# our subnet as its setup wrote it (scripts/subnet_setup.py locally, scripts/testnet.py on testnet)
+SUBNET_FILE = ROOT / IDENTITY.get("subnet_file", "runs/subnet.json")
 
 
 def _netuid() -> int:
@@ -27,7 +28,7 @@ def _netuid() -> int:
         return int(IDENTITY["netuid"])
     if SUBNET_FILE.exists():
         return int(json.loads(SUBNET_FILE.read_text())["netuid"])
-    raise SystemExit("no subnet: set identity.netuid in the config, or run scripts/subnet_setup.py")
+    raise SystemExit(f"no subnet: set identity.netuid in the config, or make {SUBNET_FILE.relative_to(ROOT)}")
 
 
 NETUID = _netuid()

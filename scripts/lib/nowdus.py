@@ -21,10 +21,9 @@ if str(ROOT / "services") not in sys.path:
 from chain import *  # noqa: E402,F403  (the step scripts import chain access from here)
 from chain import (ADDRESS_MAPPING, ALPHA, ARTIFACTS, BT, CHAIN_CONFIG, GAMMA, NEURON, OUTSIDE, RAO, STAKING,  # noqa: E402,F401
                    SUBNET, WALLETS, WEI_PER_RAO, h160_to_ss58, hotkey_owner, mapped_account, pool_at, pub, ss58_of,
-                   stake_of, subnet_gamma_on)
+                   stake_of, subnet_gamma_on, WS)
 
-RPC = "http://127.0.0.1:19944"
-WS = "ws://127.0.0.1:19944"
+RPC = BT.url
 EVM_KEYS = WALLETS / "evm"
 BTCLI = str(ROOT / ".venv" / "bin" / "btcli")
 

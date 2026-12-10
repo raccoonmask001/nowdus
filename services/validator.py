@@ -31,7 +31,7 @@ import identity
 import scoring
 from common import CONFIG, STATE_DIR, log
 
-from nowdus import BT, WALLETS, WS
+from chain import BT, WALLETS, WS
 
 VAL = {"wallet": "validator", "hotkey": "default", "every_s": 12, "idle": "owner", **CONFIG.get("validator", {})}
 NETUID = identity.NETUID
