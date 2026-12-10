@@ -14,7 +14,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from common import CONFIG, PACKAGED, ROOT
+from common import CONFIG, HEADERS, PACKAGED, ROOT
 from eth_abi import decode, encode
 from eth_account import Account
 from eth_utils import keccak, to_checksum_address
@@ -136,7 +136,7 @@ class Evm:
 
     def rpc(self, method: str, params: list) -> dict:
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
-        req = urllib.request.Request(self.url, body, {"Content-Type": "application/json"})
+        req = urllib.request.Request(self.url, body, HEADERS)
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.load(r)
 
@@ -168,7 +168,7 @@ class Evm:
             body = [{"jsonrpc": "2.0", "id": start + i, "method": "eth_call",
                      "params": [{"to": to, "data": "0x" + calldata(sig, args).hex()}, "latest"]}
                     for i, (to, sig, args, _) in enumerate(calls[start:start + chunk])]
-            req = urllib.request.Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+            req = urllib.request.Request(self.url, json.dumps(body).encode(), HEADERS)
             with urllib.request.urlopen(req, timeout=30) as r:
                 got.update({x["id"]: x for x in json.load(r)})
         res = []

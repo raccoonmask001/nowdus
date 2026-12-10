@@ -128,9 +128,13 @@ class JsonServer:
         return t
 
 
+# Public RPCs and CDNs refuse Python's default User-Agent (Base and Arbitrum Sepolia answer 403).
+HEADERS = {"Content-Type": "application/json", "User-Agent": "nowdus"}
+
+
 def http(method: str, url: str, body: dict | None = None, timeout: float = 60) -> tuple[int, dict]:
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data, {"Content-Type": "application/json"}, method=method)
+    req = urllib.request.Request(url, data, HEADERS, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, json.loads(r.read() or b"{}")
