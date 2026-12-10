@@ -377,6 +377,41 @@ def staking_hotkeys(coldkey: bytes) -> list[bytes]:
     return [raw[at + 32 * i:at + 32 * (i + 1)] for i in range(n)]
 
 
+def netuids() -> list[int]:
+    """Every subnet's netuid (the keys of SubtensorModule.NetworksAdded, an Identity-hashed map)."""
+    prefix = "0x" + (twox128(b"SubtensorModule") + twox128(b"NetworksAdded")).hex()
+    out, start = [], None
+    while True:
+        keys = BT.rpc_result("state_getKeysPaged", [prefix, 1000, start]) or []
+        out += [int.from_bytes(bytes.fromhex(k[len(prefix):]), "little") for k in keys]
+        if len(keys) < 1000:
+            return sorted(out)
+        start = keys[-1]
+
+
+def storage_many(pallet: str, item: str, keys: list[bytes]) -> list[bytes | None]:
+    """Many values of one storage item at once (state_queryStorageAt), in the order of `keys`."""
+    prefix = twox128(pallet.encode()) + twox128(item.encode())
+    full = ["0x" + (prefix + k).hex() for k in keys]
+    got: dict[str, str | None] = {}
+    for i in range(0, len(full), 500):
+        for blk in BT.rpc_result("state_queryStorageAt", [full[i:i + 500]]) or []:
+            got.update({k: v for k, v in blk["changes"]})
+    return [bytes.fromhex(got[k][2:]) if got.get(k) else None for k in full]
+
+
+# Others may open a Gamma deposit for a coldkey only while it holds fewer than this, on all subnets
+# together (the runtime's MAX_THIRD_PARTY_GAMMA_DEPOSITS). A pay-in to a new hotkey opens one.
+MAX_THIRD_PARTY_GAMMA_DEPOSITS = 32
+
+
+def gamma_deposit_count(coldkey: bytes) -> int:
+    """How many Gamma deposits a coldkey holds, on every subnet (SubtensorModule.ColdkeyGammaHotkeys)."""
+    tail = hashlib.blake2b(coldkey, digest_size=16).digest() + coldkey
+    vals = storage_many("SubtensorModule", "ColdkeyGammaHotkeys", [n.to_bytes(2, "little") + tail for n in netuids()])
+    return sum(_compact(v)[0] for v in vals if v)
+
+
 def total_networks() -> int:
     raw = storage("SubtensorModule", "TotalNetworks")
     return int.from_bytes(raw, "little") if raw else 0

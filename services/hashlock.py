@@ -21,8 +21,9 @@ from common import CONFIG, STATE_DIR, b32, hx
 from eth_abi import decode, encode
 from eth_utils import keccak
 
-from chain import BT, CHAIN_CONFIG, OUTSIDE, RAO as RAO_PER_TAO, STAKING, calldata, gamma_deposit, hotkey_owner, \
-    mapped_account, selector, sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, stake_of, subnet_gamma_on
+from chain import BT, CHAIN_CONFIG, MAX_THIRD_PARTY_GAMMA_DEPOSITS, OUTSIDE, RAO as RAO_PER_TAO, STAKING, calldata, \
+    gamma_deposit, gamma_deposit_count, hotkey_owner, mapped_account, selector, sim_mint_gamma, \
+    sim_mint_gamma_with_stake, sim_sell_alpha, stake_of, subnet_gamma_on
 
 DEPLOY_FILE = STATE_DIR / "hashlock-deploy.json"
 BASE_LOCK = ("address", "uint64", "bool", "address", "uint64", "address", "uint64", "uint128", "bytes32")
@@ -212,6 +213,9 @@ def delivery_error(want: str, netuid: int, coldkey: bytes, hotkey: bytes | None)
     d = gamma_deposit(netuid, b32(hotkey))
     if d["exists"] and d["coldkey"] != b32(coldkey):
         return "another coldkey's Gamma deposit is at this hotkey: use your own, or a new one"
+    if not d["exists"] and gamma_deposit_count(b32(coldkey)) >= MAX_THIRD_PARTY_GAMMA_DEPOSITS:
+        return (f"this coldkey holds {MAX_THIRD_PARTY_GAMMA_DEPOSITS} Gamma deposits, the most the chain lets others "
+                "open for it: use the hotkey of one it has, or close an empty one")
     return None
 
 
