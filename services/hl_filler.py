@@ -50,6 +50,7 @@ from nowdus import (ALPHA, BT, NEURON, OUTSIDE, STAKING, WEI_PER_RAO, eth_call, 
 
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
 CUSHION_BPS = 50  # extra TAO or alpha locked so the promised minimum holds if the price moves
+MIN_STAKE_RAO = 2_100_000  # the chain refuses a stake under 0.002 TAO (AmountTooLow); with room for its fee
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--name", required=True)
@@ -289,6 +290,7 @@ def fill_pay_in(o: dict) -> None:
         if short > 0:  # stake just enough TAO first (a pool trade), with a cushion
             rao = eth_call(ALPHA, "simSwapAlphaForTao(uint16,uint64)", (netuid, short), ("uint256",))
             rao = rao * (10_000 + 4 * CUSHION_BPS) // 10_000 + 1_000
+            rao = max(rao, MIN_STAKE_RAO)  # a small top-up of what it holds is below the chain's least stake
             bt_tx(STAKING, "addStake(bytes32,uint256,uint256)", (hotkey, rao, netuid))
             inventory.setdefault(netuid, set()).add(hotkey)
         bt_tx(STAKING, "approve(address,uint256,uint256)", (hp, netuid, out))
