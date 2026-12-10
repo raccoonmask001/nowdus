@@ -98,11 +98,23 @@ def bond_on(leg: dict, wei: int, window: int, lock_by: int) -> dict:
     return tx(H.contract(dep, chain), H.BOND_SIG, H.bond_args(leg, lock_by, window), value_wei=wei)
 
 
+def try_tx(chain: str, to: str, sig: str, args: tuple) -> dict | None:
+    """Sends a call anyone may make (claim, reveal, deliver, refund, settleBond) if it would succeed
+    now, else None: our own keeper, or anyone's, may have made it first. Checked and sent under the
+    chain's send lock, which our keeper takes too."""
+    ev = H.evm(chain)
+    with send_lock["bt" if chain == "bittensor" else chain]:
+        if H.call_error(ev, to, key.address, sig, args):
+            return None
+        return ev.tx(key, to, sig, args)
+
+
 def settle_bonds(legs: dict) -> None:
     """Pays out both bonds of a trade where their outcome is known (anyone may)."""
     for leg in legs.values():
         try:
-            H.settle_bond_if_due(key, dep, leg["chain"], H.bond_id(leg["depositor"], leg["id"]))
+            try_tx(leg["chain"], H.contract(dep, leg["chain"]), "settleBond(bytes32)",
+                   (H.bond_id(leg["depositor"], leg["id"]),))
         except Exception as e:
             log(NAME, f"settleBond on {leg['chain']} failed: {e}")
 
@@ -287,24 +299,21 @@ def fill_pay_in(o: dict) -> None:
         if H.bt_now() > deadline:
             settle_bonds(legs)  # the buyer walked away: its bond is ours
             lk = H.bt_lock(dep, bt_id)
-            if lk["state"] == "locked":
-                rc = bt_tx(hp, "refund(bytes32)", (bt_id,))
+            rc = try_tx("bittensor", hp, "refund(bytes32)", (bt_id,))
+            if rc:
                 log(NAME, f"no reveal for {o['id']}: took its lock back {rc['transactionHash']}")
             if kind in ("alpha", "alpha_to_gamma") and H.reclaim_alpha(key, dep, netuid, lk["stake_hotkey"]):
                 log(NAME, f"moved the refunded alpha back to {hx(lk['stake_hotkey'])[:12]}")
             return
         time.sleep(0.5)
-    if not H.base_lock(dep, base_id, chain)["settled"]:  # a keeper may have claimed it for us already
-        rc = base_tx(chain, H.escrow(dep, chain), "claim(bytes32,bytes32)", (base_id, s))
+    rc = try_tx(chain, H.escrow(dep, chain), "claim(bytes32,bytes32)", (base_id, s))  # a keeper may have been first
+    if rc:
         log(NAME, f"claimed {o['amount']} {o['token']} (base units) for {o['id']}: {rc['transactionHash']} "
                   f"gas {rc['gas']}")
     settle_bonds(legs)
     time.sleep(3)
-    if H.bt_lock(dep, bt_id)["state"] == "revealed":  # the buyer has not delivered yet: anyone may
-        try:
-            bt_tx(hp, "deliver(bytes32)", (bt_id,))
-        except RuntimeError as e:
-            log(NAME, f"deliver for {o['id']} failed (the buyer may retry, or take the plain fallback): {e}")
+    if H.bt_lock(dep, bt_id)["state"] == "revealed" and not try_tx("bittensor", hp, "deliver(bytes32)", (bt_id,)):
+        log(NAME, f"deliver for {o['id']} not possible now (the buyer may retry, or take the plain fallback)")
 
 
 def settle_later(legs: dict, after_s: float) -> None:
@@ -359,16 +368,16 @@ def fill_cash_out(o: dict) -> None:
             break
         if H.base_now(chain) > deadline:
             settle_bonds(legs)  # the seller walked away: its bond is ours
-            if not H.base_lock(dep, base_id, chain)["settled"]:
-                rc = base_tx(chain, H.escrow(dep, chain), "refund(bytes32)", (base_id,))
+            rc = try_tx(chain, H.escrow(dep, chain), "refund(bytes32)", (base_id,))
+            if rc:
                 log(NAME, f"no claim for {o['id']}: took its coin back {rc['transactionHash']}")
             return
         time.sleep(0.5)
     hp = dep["hashpayin"]
-    if H.bt_lock(dep, bt_id)["state"] == "locked":  # a keeper may have revealed it for us already
-        bt_tx(hp, "reveal(bytes32,bytes32)", (bt_id, s))
-    if H.bt_lock(dep, bt_id)["state"] == "revealed":
-        rc = bt_tx(hp, "deliver(bytes32)", (bt_id,))
+    try_tx("bittensor", hp, "reveal(bytes32,bytes32)", (bt_id, s))  # a keeper may have been first
+    try_tx("bittensor", hp, "deliver(bytes32)", (bt_id,))
+    if not H.wait(lambda: H.bt_lock(dep, bt_id)["state"] == "delivered", 30, 0.5):
+        raise RuntimeError(f"the seller's lock for {o['id']} is not delivered yet; our keeper goes on trying")
     settle_bonds(legs)
     if o.get("asset") == "tao":
         log(NAME, f"took the TAO for {o['id']} with the seller's secret")
