@@ -28,7 +28,7 @@ Before any lock, each side bonds on the other's lock (hashlock.py: plan, legs); 
 how much. Orders above the size cap are refused. A party that walks away from trades
 (`STRIKES` within an hour: a filler that does not lock, a customer that does not lock) is left out
 for an hour: its quotes are ignored, or its orders refused. Its bonds already cost it money. A
-filler must be a miner of the service's subnet, registered from the EVM key it quotes with
+filler must be a miner of our subnet, registered from the EVM key it quotes with
 (identity.py), so a strike can't be shed with a fresh key.
 
 Every request that changes something is signed by the key it speaks for (common.signed): an order

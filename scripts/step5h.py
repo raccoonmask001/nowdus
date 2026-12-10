@@ -103,7 +103,7 @@ def setup() -> dict:
                                   (k[n].address, amount * 10**decimals))
     for n, tao in (("filler-b", 30), ("filler-x", 30), ("buyer4", 1), ("keeper", 2)):
         T.fund_bt(k[n], tao)
-    for n in ("filler-a", "filler-b", "filler-x"):  # fillers are miners of the service's subnet
+    for n in ("filler-a", "filler-b", "filler-x"):  # fillers are miners of our subnet
         T.ensure_miner(k[n], n)
 
     section("services: hash-lock gateway (no key), filler bots, and a keeper (gas only)")
