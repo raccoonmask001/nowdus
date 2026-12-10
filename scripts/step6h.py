@@ -168,6 +168,8 @@ def setup() -> dict:
     k.update(wash_cold=pub(wash), wash_hk=pub(ensure_hotkey("wash", hk)), wash_hk_name=hk)
     say(f"  filler-w {k['filler-w'].address}; filler-w2 {k['filler-w2'].address} "
         f"({w2_alpha / RAO:.6f} alpha on subnet {NETUID}); Gamma deposit wash/{hk}")
+    for n in ("filler-a", "filler-b", "filler-w"):  # fillers are miners of the service's subnet
+        T.ensure_miner(k[n], n)
     T.start("hl-gateway", PY, "services/hl_gateway.py")
     T.wait_for("gateway", lambda: http("GET", gateway_url("/orders"))[0] == 200)
     start_filler("filler-a", 100)

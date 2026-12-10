@@ -51,6 +51,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 
 import hashlock as H  # noqa: E402
+import identity  # noqa: E402
 from common import CONFIG, USDC, b32, hx  # noqa: E402
 from eth_abi import decode  # noqa: E402
 
@@ -291,8 +292,9 @@ def score(fillers: dict[str, str], base_to: int | None = None, bt_to: int | None
             e["usd"] += f["usd"]
             e["score"] += f["score"]
     total = sum(e["score"] for e in by_filler.values())
-    for e in by_filler.values():
+    for addr, e in by_filler.items():
         e["weight"] = e["score"] / total if total else 0.0
+        e["uid"] = identity.uid_of(addr)  # weights go to the miner UID whose coldkey is the filler's EVM key
     return {"scoring": sc, "fee_bps": fee_bps, "chains_to": {"base": base_to, "bittensor": bt_to},
             "fills": fills, "not_scored": rest, "weights": by_filler}
 
@@ -336,8 +338,8 @@ def show(r: dict) -> None:
               f"{f['seconds']:5} {f['speed']:5.2f} {f['credit']:6.2f} {f['score']:8.4f}")
     for o in r["not_scored"]:
         print(f"not scored: {o['hashlock'][:12]}… {o['usd']:.2f} USD: {o['status']}")
-    print("weights: " + (", ".join(f"{e['name']} {e['weight']:.4f} (score {e['score']:.4f}, {e['fills']} fills, "
-                                    f"{e['usd']:.2f} USD)" for e in r["weights"].values()) or "none"))
+    print("weights: " + (", ".join(f"{e['name']} (UID {e.get('uid')}) {e['weight']:.4f} (score {e['score']:.4f}, "
+                                    f"{e['fills']} fills, {e['usd']:.2f} USD)" for e in r["weights"].values()) or "none"))
 
 
 def main() -> int:
