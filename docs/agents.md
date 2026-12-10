@@ -60,7 +60,7 @@ nowdus-agent keeper                                   # refund your locks, settl
 ```
 
 - **Keys and addresses.** `--coldkey` and `--hotkey` take an ss58 address, a 0x public key, or `WALLET` / `WALLET/HOTKEY` of a local Bittensor wallet. Gamma goes to the deposit of (coldkey, hotkey). Alpha is staked on the hotkey for the coldkey. TAO goes to the coldkey.
-- **Gamma's hotkey.** It must be the coldkey's own hotkey or a new one, and not hold another coldkey's deposit: the gateway refuses other orders. The hotkey is what later spends the Gamma at services.
+- **Gamma's hotkey.** It must be the coldkey's own hotkey or a new one, and not hold another coldkey's deposit: the gateway refuses other orders. The hotkey is what later spends the Gamma at services. Reuse it for later buys: the chain lets others open deposits for a coldkey only while it holds fewer than 32, on all subnets together, so the gateway refuses a buy to a new hotkey past that.
 - **`whoami`.** It prints the key's address, the coldkey it maps to, its coins on each chain, its TAO, and its alpha by subnet and hotkey.
 - **Amounts.** Amounts are in whole units. `--min-out` is in Gamma, alpha or TAO. `--min-amount` is in the coin.
 - **The journal.** It lives in `~/.nowdus/trades` (`--state` or `NOWDUS_STATE` changes it). There is one file per trade, readable only by you, and each holds the secret. Delete a file only after its trade has ended.
