@@ -6,8 +6,13 @@ itself before revealing anything; the gateway is only used to find a counterpart
                    for Gamma, alpha or TAO of any subnet
   sell()           sell alpha or TAO for a coin on an outside chain (from an EVM key)
   MatchServer      a resting seller that locks its alpha for each buyer the gateway matches it with
+  resume_buy()     finish a buy after a restart: check the filler's lock, reveal, deliver
+  resume_sell()    finish a sale after a restart: check the filler's lock, claim
 
-Each returns or records what happened, with every transaction, for tests and reports.
+Each returns or records what happened, with every transaction, for tests and reports. A
+`journal(rec)` callback gets the record as the trade goes (order made, awarded, locked); the
+record then holds `o`, the order as awarded, which with the secret is all a resume needs. Keep the
+secret until the trade ends: without it, the customer can't finish, and its bond pays the filler.
 """
 
 from __future__ import annotations
@@ -49,6 +54,11 @@ def _bonds_fair(o: dict, amount: int | None = None) -> str | None:
     return H.bonds_fair(o, "customer", amount)
 
 
+def _journal(journal, rec: dict) -> None:
+    if journal:
+        journal(rec)
+
+
 def _settle_own_bond(rec: dict, acct, dep: dict) -> None:
     b = rec.get("bond")
     if b:
@@ -59,13 +69,14 @@ def _settle_own_bond(rec: dict, acct, dep: dict) -> None:
 
 def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = None, want: str | None = None,
         min_out: int = 0, reveal: bool = True, deliver: bool = True, token: str = "USDC", chain: str = "base",
-        reveal_delay: float = 0.0) -> dict:
+        reveal_delay: float = 0.0, secret: bytes | None = None, journal=None) -> dict:
     """A buyer pays `amount` of `token` on `chain` from `acct` (one EVM key: the coin and gas on that
     chain, and TAO on Bittensor for its bond and gas). Returns the record; rec["status"] says how far
-    it got. `reveal_delay` waits before revealing (tests of a late reveal)."""
+    it got. `reveal_delay` waits before revealing (tests of a late reveal). `secret`: one the caller
+    made and saved (default: a new one); `journal`: see the module's docstring."""
     dep = H.deployment()
-    s, h = H.new_secret()
-    rec = {"t0": time.time(), "secret_hash": hx(h)}
+    s, h = (secret, H.hash_of(secret)) if secret else H.new_secret()
+    rec = {"t0": time.time(), "kind": "pay_in", "secret_hash": hx(h)}
     body = {"kind": "pay_in", "netuid": netuid, "chain": chain, "token": token, "amount": amount, "buyer": acct.address,
             "coldkey": hx(coldkey), "hashlock": hx(h), "min_out": min_out}
     if hotkey:
@@ -79,11 +90,13 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
     if st != 200:
         return {**rec, "status": "rejected", "error": o.get("error")}
     rec["order"] = o["id"]
+    _journal(journal, rec)
     o = _wait_status(o["id"], ("awarded", "unfilled"), 30)
     if not o or o["status"] != "awarded":
         return {**rec, "status": o["status"] if o else "no_award"}
     a = rec["award"] = o["award"]
-    rec["t_awarded"] = time.time()
+    rec.update(t_awarded=time.time(), o=o)
+    _journal(journal, rec)
     p, legs = H.plan(o), H.legs(dep, o)
     err = _bonds_fair(o) or subnets.order_risk(o)
     if err:
@@ -109,6 +122,14 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
     if not rc["status_ok"]:
         return {**rec, "status": "lock_failed"}
     rec.update(base_lock=hx(H.lock_id(acct.address, h)), base_deadline=deadline, t_locked=time.time())
+    _journal(journal, rec)
+    return _finish_buy(acct, dep, rec, o, s, reveal, deliver, reveal_delay)
+
+
+def _finish_buy(acct, dep: dict, rec: dict, o: dict, s: bytes, reveal: bool = True, deliver: bool = True,
+                reveal_delay: float = 0.0) -> dict:
+    """Steps 4-6 of a buy, once the coin is locked: check the filler's lock, reveal, deliver."""
+    p, legs, deadline = H.plan(o), H.legs(dep, o), rec["base_deadline"]
 
     # 4. The other side's lock, checked on Bittensor by the buyer itself, in a final block.
     bt_id = legs["counter"]["id"]
@@ -134,6 +155,10 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
     if not deliver:
         _settle_own_bond(rec, acct, dep)
         return {**rec, "status": "revealed"}
+    return _deliver(acct, dep, rec, bt_id)
+
+
+def _deliver(acct, dep: dict, rec: dict, bt_id: bytes) -> dict:
     rc = _tx(rec, "bittensor", "deliver (buyer)", BT.tx(acct, dep["hashpayin"], "deliver(bytes32)", (bt_id,),
                                                         gas=GAS_FOR_FAILING_DELIVER))
     _settle_own_bond(rec, acct, dep)
@@ -145,14 +170,16 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
 
 
 def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min_amount: int = 0, rest: bool = False,
-         token: str = "USDC", chain: str = "base", claim: bool = True) -> dict:
+         token: str = "USDC", chain: str = "base", claim: bool = True, secret: bytes | None = None,
+         journal=None) -> dict:
     """A seller sells `amount` of alpha, its EVM key's stake on `stake_hotkey` in `netuid`, or with
     `stake_hotkey` None, `amount` rao of its EVM key's TAO; paid in `token` on `chain` to `payout`'s
     address (`payout` also bonds there and sends the claim). A resting order returns at once: see
-    MatchServer. `claim` False stops before claiming (tests of a seller that walks away)."""
+    MatchServer. `claim` False stops before claiming (tests of a seller that walks away). `secret`
+    and `journal`: as for buy()."""
     dep = H.deployment()
-    s, h = H.new_secret()
-    rec = {"t0": time.time(), "secret_hash": hx(h)}
+    s, h = (secret, H.hash_of(secret)) if secret else H.new_secret()
+    rec = {"t0": time.time(), "kind": "cash_out", "secret_hash": hx(h)}
     tao = stake_hotkey is None
     blocked = H.token_blocked(dep, chain, token, [payout.address])
     if blocked:
@@ -165,11 +192,13 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
     if st != 200:
         return {**rec, "status": "rejected", "error": o.get("error")}
     rec["order"] = o["id"]
+    _journal(journal, rec)
     o = _wait_status(o["id"], ("awarded", "resting", "unfilled"), 30)
     if not o or o["status"] != "awarded":
         return {**rec, "status": o["status"] if o else "no_award"}
     a = rec["award"] = o["award"]
-    rec["t_awarded"] = time.time()
+    rec.update(t_awarded=time.time(), o=o)
+    _journal(journal, rec)
     p, legs = H.plan(o), H.legs(dep, o)
     err = _bonds_fair(o, a["amount"]) or subnets.order_risk(o)
     if err:
@@ -201,6 +230,14 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
         return {**rec, "status": "lock_failed"}
     bt_id = legs["customer"]["id"]
     rec.update(bt_lock=hx(bt_id), bt_deadline=deadline, lock_block=rc["block"], t_locked=time.time())
+    _journal(journal, rec)
+    return _finish_sell(payout, dep, rec, o, s, claim)
+
+
+def _finish_sell(payout, dep: dict, rec: dict, o: dict, s: bytes, claim: bool = True) -> dict:
+    """Step 4 of a sale, once the alpha or TAO is locked: check the filler's coin lock, claim it."""
+    p, legs, a, deadline = H.plan(o), H.legs(dep, o), o["award"], rec["bt_deadline"]
+    chain, token, h = o["chain"], o["token"], b32(o["hashlock"])
 
     # 4. The filler's coin lock, checked by the seller itself, in a final block; then claim it.
     base_id = legs["counter"]["id"]
@@ -224,6 +261,31 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
         return {**rec, "status": "claim_failed"}
     _settle_own_bond(rec, payout, dep)
     return {**rec, "status": "claimed", "amount": a["amount"], "t_claimed": time.time()}
+
+
+def resume_buy(acct, rec: dict, secret: bytes) -> dict:
+    """Finishes a buy from its journal record and secret: after a crash or restart, while the
+    filler's lock is still open. Safe to run more than once."""
+    dep, o = H.deployment(), rec.get("o")
+    if not o or "base_deadline" not in rec:
+        return {**rec, "status": rec.get("status", "not_locked"),
+                "error": "the coin was never locked: nothing to finish (a bond paid now comes back after its window)"}
+    bt_id = H.legs(dep, o)["counter"]["id"]
+    rec = {**rec, "bt_lock": hx(bt_id)}
+    if H.bt_lock(dep, bt_id)["state"] in ("revealed", "delivered"):  # revealed before the crash
+        return _deliver(acct, dep, rec, bt_id)
+    return _finish_buy(acct, dep, rec, o, secret)
+
+
+def resume_sell(payout, rec: dict, secret: bytes) -> dict:
+    """Finishes a sale from its journal record and secret: claims the filler's coin lock."""
+    dep, o = H.deployment(), rec.get("o")
+    if not o or "bt_deadline" not in rec:
+        return {**rec, "status": rec.get("status", "not_locked"), "error": "nothing was locked: nothing to finish"}
+    base_id = H.legs(dep, o)["counter"]["id"]
+    if H.base_lock(dep, base_id, o["chain"])["settled"] and H.claimed_secret(dep, base_id, o["chain"]):
+        return {**rec, "status": "claimed", "amount": o["award"]["amount"]}
+    return _finish_sell(payout, dep, rec, o, secret)
 
 
 def cancel(acct, order_id: str) -> tuple[int, dict]:
