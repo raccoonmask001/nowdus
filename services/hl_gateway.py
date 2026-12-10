@@ -23,6 +23,11 @@ Cash-out: open -> awarded -> locked (seller's alpha on Bittensor) -> counter_loc
           its subnet match it: the seller locks alpha under each buyer's hash.
 Ends: settled | unfilled | expired (customer never locked) | no_counter_lock | bad_lock |
       bad_counter_lock | refunded | cancelled | filled (resting order used up).
+
+Before any lock, each side bonds on the other's lock (hashlock.py: plan, legs); the award says
+how much. Orders above the size cap are refused. A party that walks away from trades
+(`STRIKES` within an hour: a filler that does not lock, a customer that does not lock) is left out
+for an hour: its quotes are ignored, or its orders refused. Its bonds already cost it money.
 """
 
 from __future__ import annotations
@@ -41,15 +46,30 @@ from nowdus import BT, sim_mint_gamma_with_stake
 NAME = "hl-gateway"
 STATE_FILE = ROOT / "runs" / "hl-gateway-orders.json"
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
-LOCK_WINDOW_S = CONFIG["gateway"].get("lock_window_s", 60)  # for the customer to lock after the award
-COUNTER_WINDOW_S = CONFIG["gateway"].get("counter_window_s", 60)  # for the other side to lock after that
+STEP_S = H.TIMING["step_s"]
+LOCK_WINDOW_S = 3 * STEP_S  # for the customer to lock after the award (both bonds come first)
+COUNTER_WINDOW_S = 2 * STEP_S  # for the other side to lock after that
+STRIKES, STRIKE_TTL_S = 3, 3600
+strikes: dict[str, list[float]] = {}  # address -> times it walked away
 MATCH_TOLERANCE_BPS = 50  # burned Gamma may come in this much below the quote at delivery
-DONE = ("settled", "unfilled", "expired", "no_counter_lock", "bad_lock", "bad_counter_lock", "refunded",
-        "cancelled", "filled")
+DONE = ("settled", "unfilled", "expired", "no_counter_bond", "no_counter_lock", "bad_lock", "bad_counter_lock",
+        "refunded", "cancelled", "filled")
 
 dep = H.deployment()
 orders: dict[str, dict] = {}
 mu = threading.RLock()
+
+
+def strike(addr: str, why: str) -> None:
+    strikes.setdefault(addr.lower(), []).append(time.time())
+    log(NAME, f"strike for {addr}: {why}")
+
+
+def struck_out(addr: str) -> bool:
+    now = time.time()
+    recent = [t for t in strikes.get(addr.lower(), []) if now - t < STRIKE_TTL_S]
+    strikes[addr.lower()] = recent
+    return len(recent) >= STRIKES
 
 
 def save() -> None:
@@ -99,6 +119,12 @@ def create(_m, b: dict):
             return 400, {"error": "asset must be alpha or tao; a TAO sale cannot rest"}
     else:
         return 400, {"error": "kind must be pay_in or cash_out"}
+    who = o.get("buyer") or o.get("seller")
+    if struck_out(who):
+        return 403, {"error": "this address walked away from recent trades; try again later"}
+    usd = H.order_usd(o)
+    if usd > H.MAX_USD * 10**6:
+        return 400, {"error": f"order is {usd / 1e6:,.2f} USD; the limit is {H.MAX_USD:,} USD per order"}
     with mu:
         orders[o["id"]] = o
         set_status(o, "open")
@@ -126,17 +152,26 @@ def quote(m, b: dict):
         o = orders.get(m.group(1))
         if not o or o["status"] != "open":
             return 409, {"error": "order not open for quotes"}
+        addr = b.get("locker") or b.get("payer")
+        if addr and struck_out(addr):
+            return 403, {"error": "this filler walked away from recent trades; quotes ignored for now"}
         q = {"filler": b["filler"], "t": time.time()}
         if o["kind"] == "pay_in":
             q.update(out=int(b["out"]), payee=to_checksum_address(b["payee"]),
                      locker=to_checksum_address(b["locker"]), via=b.get("via", ""),
-                     stake_hotkey=hx(b32(b["stake_hotkey"])) if b.get("stake_hotkey") else None)
+                     stake_hotkey=hx(b32(b["stake_hotkey"])) if b.get("stake_hotkey") else None,
+                     lock_amount=int(b.get("lock_amount") or 0))
         else:
             q.update(amount_out=int(b["amount_out"]), payer=to_checksum_address(b["payer"]),
                      deliver_to=hx(b32(b["deliver_to"])))
         o["quotes"] = [x for x in o["quotes"] if x["filler"] != q["filler"]] + [q]
         save()
     return 200, {"ok": True}
+
+
+def list_strikes(_m, _b):
+    with mu:
+        return 200, {"strikes": {k: len(v) for k, v in strikes.items() if v}, "limit": STRIKES}
 
 
 def cancel(m, _b):
@@ -194,7 +229,7 @@ def award_pay_in(o: dict) -> None:
              "alpha": m["alpha"], "match": m}
     elif best_filler:
         w = {"by": best_filler["filler"], "payee": best_filler["payee"], "locker": best_filler["locker"],
-             "out": best_filler["out"], "via": best_filler["via"],
+             "out": best_filler["out"], "via": best_filler["via"], "lock_amount": best_filler["lock_amount"],
              "lock_kind": {"gamma": "tao_to_gamma", "alpha": "alpha", "tao": "tao"}[o["want"]]}
         if best_filler["via"] == "alpha_to_gamma" and o["want"] == "gamma":  # Gamma from alpha the filler holds
             w.update(lock_kind="alpha_to_gamma", stake_hotkey=best_filler["stake_hotkey"])
@@ -205,7 +240,8 @@ def award_pay_in(o: dict) -> None:
         set_status(o, "unfilled", reason="no quote reached min_out")
         return
     w.update(payer=o["buyer"], amount=o["amount"], awarded_at=time.time(), after=BT.block_number(),
-             best_filler_out=best_filler["out"] if best_filler else None, match_out=m["out"] if m else None)
+             best_filler_out=best_filler["out"] if best_filler else None, match_out=m["out"] if m else None,
+             bonds=H.bond_sizes(o))
     o["award"] = w
     if use_match:
         co = orders[m["cash_out"]]
@@ -224,7 +260,8 @@ def award_cash_out(o: dict) -> None:
         return
     o["award"] = {"by": best["filler"], "payer": best["payer"], "payee": o["payout"], "amount": best["amount_out"],
                   "deliver_to": best["deliver_to"], "locker": o["seller"], "lock_kind": o["asset"],
-                  "awarded_at": time.time(), "after": BT.block_number()}
+                  "awarded_at": time.time(), "after": BT.block_number(),
+                  "bonds": H.bond_sizes(o, best["amount_out"])}
     set_status(o, "awarded", by=best["filler"], amount_out=best["amount_out"])
 
 
@@ -254,25 +291,38 @@ def follow(o: dict) -> bool:
     """Move the order along what the chains show. Returns whether it changed."""
     st, a, now, chain = o["status"], o["award"], time.time(), o["chain"]
     base_id, bt_id = lock_ids(o)
+    p = H.plan(o)
+    customer = o.get("buyer") or o.get("seller")
+    counter = a["locker"] if o["kind"] == "pay_in" else a["payer"]
     first, second = ("base", "bt") if o["kind"] == "pay_in" else ("bt", "base")
     if st == "awarded":
         exists = H.base_lock(dep, base_id, chain)["exists"] if first == "base" else H.bt_lock(dep, bt_id)["state"] != "none"
         if not exists:
             if now > a["awarded_at"] + LOCK_WINDOW_S:
-                set_status(o, "expired", reason="the customer did not lock in time")
-                release_match(o, "expired")
+                # Whose fault: the customer locks only after both bonds are up.
+                legs = H.legs(dep, o)
+                bonded = {k: H.get_bond(dep, leg["chain"], H.bond_id(leg["depositor"], leg["id"]))["exists"]
+                          for k, leg in legs.items()}
+                if bonded["counter"] and not bonded["customer"]:
+                    set_status(o, "no_counter_bond", reason="the other side did not bond, so the customer did not lock")
+                    strike(counter, f"did not bond for {o['id']}")
+                else:
+                    set_status(o, "expired", reason="the customer did not lock in time")
+                    strike(customer, f"did not lock for {o['id']}")
+                release_match(o, o["status"])
                 return True
             return False
         if first == "base":
             err = H.check_base_lock(dep, base_id, a["payee"], o["token"], a["amount"], b32(o["hashlock"]),
-                                    H.COUNTER_DEADLINE_S + H.MARGIN_S, settled_ok=True, chain=chain)
+                                    p["counter_life"] + p["margin"], settled_ok=True, chain=chain)
             deadline = H.base_lock(dep, base_id, chain)["deadline"]
         else:
-            err = H.check_bt_lock(dep, bt_id, H.want_bt(o), H.COUNTER_DEADLINE_S + H.MARGIN_S, progressed_ok=True)
+            err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["counter_life"] + p["margin"], progressed_ok=True)
             deadline = H.bt_lock(dep, bt_id)["deadline"]
         if err:
             set_status(o, "bad_lock", reason=err)
             release_match(o, "bad_lock")
+            strike(customer, f"bad lock for {o['id']}")
         else:
             a["customer_deadline"] = deadline
             set_status(o, "locked", deadline=deadline)
@@ -287,25 +337,29 @@ def follow(o: dict) -> bool:
                 set_status(o, "no_counter_lock", reason="the other side did not lock in time; the customer's lock "
                                                         "goes back to it after its deadline")
                 release_match(o, "no_counter_lock")
+                strike(counter, f"did not lock for {o['id']}")
                 return True
             return False
         if second == "bt":
-            err = H.check_bt_lock(dep, bt_id, H.want_bt(o), 120, a["customer_deadline"] - H.MARGIN_S,
+            err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["safe"], a["customer_deadline"] - p["margin"],
                                   progressed_ok=True)
         else:
-            err = H.check_base_lock(dep, base_id, o["payout"], o["token"], a["amount"], b32(o["hashlock"]), 120,
+            err = H.check_base_lock(dep, base_id, o["payout"], o["token"], a["amount"], b32(o["hashlock"]), p["safe"],
                                     settled_ok=True, chain=chain)
-            if not err and H.base_lock(dep, base_id, chain)["deadline"] > a["customer_deadline"] - H.MARGIN_S:
+            if not err and H.base_lock(dep, base_id, chain)["deadline"] > a["customer_deadline"] - p["margin"]:
                 err = f"the {chain} lock outlives the customer's lock"
         if err:
             set_status(o, "bad_counter_lock", reason=err)
             release_match(o, "bad_counter_lock")
+            strike(counter, f"bad counter lock for {o['id']}")
         else:
             set_status(o, "counter_locked")
         return True
     if st in ("counter_locked", "revealed", "claimed", "delivered"):
         bl, kl = H.base_lock(dep, base_id, chain), H.bt_lock(dep, bt_id)
         if kl["state"] == "refunded" or (bl["settled"] and H.claimed_secret(dep, base_id, chain) is None):
+            if st == "counter_locked":  # both locks were good and the customer, who holds the secret, walked away
+                strike(customer, f"did not complete {o['id']}")
             set_status(o, "refunded")
             release_match(o, "refunded")
             return True
@@ -357,4 +411,5 @@ if __name__ == "__main__":
         ("GET", r"/orders/(\w+)"): get_order,
         ("POST", r"/orders/(\w+)/quote"): quote,
         ("POST", r"/orders/(\w+)/cancel"): cancel,
+        ("GET", "/strikes"): list_strikes,
     }).serve()
