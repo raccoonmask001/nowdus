@@ -20,9 +20,14 @@ Before locking, the customer and the filler each bond on the other's lock (hashl
 customer that does not complete in its window pays the filler its bond. It checks the customer's
 lock is in a final block, and that the coin is not paused and no party is blacklisted.
 
+A filler is a miner of our subnet: its EVM key's mapped account is the coldkey of a UID there
+(identity.py), and validators weight that UID by its fills (validator.py). With --register it
+registers its hotkey (--hotkey) from the EVM key if it has no UID, and again if it loses the UID
+(deregistered); without one it does not quote, since the gateway would refuse it.
+
 Failure tests: --never-lock quotes and wins but never bonds or locks; --bond-then-walk bonds and
 then never locks; --exit-after-lock stops right after locking (a crash: a keeper completes for it);
---cheat-terms locks promising less Gamma than agreed.
+--cheat-terms locks promising less Gamma than agreed; --quote-without-uid quotes with no miner UID.
 """
 
 from __future__ import annotations
@@ -40,8 +45,8 @@ import subnets
 from common import CONFIG, RAO, USDC, b32, gateway_url, http, hx, log, post_signed
 from keeper import Keeper
 
-from nowdus import (ALPHA, BT, OUTSIDE, STAKING, WEI_PER_RAO, eth_call, evm_key, mapped_account,
-                    sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, stake_of)
+from nowdus import (ALPHA, BT, NEURON, OUTSIDE, STAKING, WEI_PER_RAO, eth_call, evm_key, mapped_account,
+                    pub, sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, ss58_of, stake_of)
 
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
 CUSHION_BPS = 50  # extra TAO or alpha locked so the promised minimum holds if the price moves
@@ -54,6 +59,10 @@ ap.add_argument("--bond-then-walk", action="store_true")
 ap.add_argument("--exit-after-lock", action="store_true")
 ap.add_argument("--cheat-terms", action="store_true")
 ap.add_argument("--no-inventory", action="store_true", help="always deliver Gamma from TAO")
+ap.add_argument("--quote-without-uid", action="store_true", help="failure test: quote with no miner UID")
+ap.add_argument("--register", action="store_true",
+                help="register on our subnet from the EVM key when it has no miner UID (burns TAO)")
+ap.add_argument("--hotkey", help="the hotkey to register: ss58, 0x pubkey, or WALLET/HOTKEY of a local wallet")
 opt = ap.parse_args()
 NAME, SPREAD = opt.name, opt.spread_bps
 
@@ -61,6 +70,7 @@ key = evm_key(NAME)
 dep = H.deployment()
 mirror = mapped_account(key.address)  # this key's coldkey on the Bittensor chain
 UID = identity.uid_of(key.address)  # its miner UID on our subnet (the gateway checks it)
+UID_CHECK_S = 60
 send_lock = {name: threading.Lock() for name in ("bt", *OUTSIDE)}
 quoted: set[str] = set()
 handled: set[str] = set()
@@ -389,6 +399,32 @@ def fill_cash_out(o: dict) -> None:
               f"(holds {held(netuid, b32(o['stake_hotkey'])) / RAO:.6f} alpha on that hotkey)")
 
 
+def hotkey_bytes(h: str) -> bytes:
+    if h.startswith("0x"):
+        return b32(h)
+    if "/" in h:
+        return pub(ss58_of(*h.split("/", 1)))
+    return pub(h)
+
+
+def ensure_uid() -> int | None:
+    """Its miner UID now; with --register, registers when it has none. None: it must not quote."""
+    global UID
+    uid = identity.uid_of(key.address)
+    if uid is None and opt.register:
+        if not opt.hotkey:
+            raise SystemExit("--register needs --hotkey")
+        with send_lock["bt"]:
+            rc = BT.tx(key, NEURON, "burnedRegister(uint16,bytes32)", (identity.NETUID, hotkey_bytes(opt.hotkey)))
+        uid = identity.uid_of(key.address)
+        log(NAME, f"registered on subnet {identity.NETUID}: UID {uid}" if rc["status_ok"] and uid is not None
+            else f"registration on subnet {identity.NETUID} failed (tx {rc['transactionHash']})")
+    if uid != UID:
+        log(NAME, f"miner UID {UID} -> {uid}" + ("" if uid is not None else ": not quoting until it has one"))
+    UID = uid
+    return uid
+
+
 def run(job, o: dict) -> None:
     try:
         job(o)
@@ -405,13 +441,21 @@ def main() -> None:
     own = Keeper(f"{NAME}-keeper", key, dep, only={key.address, hx(mirror)},
                  send_locks={"bittensor": send_lock["bt"], **{c: send_lock[c] for c in OUTSIDE}})
     threading.Thread(target=own.run, daemon=True).start()
+    ensure_uid()
+    checked = time.time()
     while True:
         time.sleep(0.3)
+        if time.time() - checked > UID_CHECK_S:
+            checked = time.time()
+            try:
+                ensure_uid()
+            except Exception as e:
+                log(NAME, f"UID check failed: {e}")
         st, r = http("GET", gateway_url("/orders"))
         if st != 200:
             continue
         for o in r["orders"]:
-            if o["status"] == "open" and o["id"] not in quoted:
+            if o["status"] == "open" and o["id"] not in quoted and (UID is not None or opt.quote_without_uid):
                 quoted.add(o["id"])
                 try:
                     quote(o)

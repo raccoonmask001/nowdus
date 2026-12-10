@@ -242,9 +242,10 @@ def r6_never_bonds(k: dict, cold: bytes, hk: bytes) -> None:
 
 def r7_struck_out(k: dict, cold: bytes, hk: bytes) -> None:
     section("R7 three strikes within an hour: the gateway leaves the filler's quotes out; and a filler that "
-            "is no miner of the service's subnet is not heard at all")
+            "is no miner of our subnet is not heard at all")
     filler_x()
-    T.start("filler-y", PY, "services/hl_filler.py", "--name", "filler-y", "--spread-bps", "-200")
+    T.start("filler-y", PY, "services/hl_filler.py", "--name", "filler-y", "--spread-bps", "-200",
+            "--quote-without-uid")
     time.sleep(2)
     buyer, x = k["buyer4"], 20 * USDC
     rec = C.buy(buyer, NETUID, x, cold, hk)
