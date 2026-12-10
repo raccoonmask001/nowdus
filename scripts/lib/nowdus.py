@@ -346,10 +346,11 @@ def pool_deltas(netuid: int, b: int) -> dict:
 def no_trade_in(delta: dict, b: int, tol: int = 1_000) -> bool:
     """Whether block b changed the pool like its neighbours (emission only, no trade), from
     pool_deltas. The per-block emission swap can drift slowly, so block b may match the block
-    before, the block after, or lie on the line between them, each within `tol` rao. On a young
-    subnet the drift is faster and curves a little, so the line allows 1% of the drift as well."""
+    before, the block after, or lie on the line between them, each within `tol` rao or 0.001% of
+    the block's change, whichever is more (a trade moves the pool by far more). On a young subnet
+    the drift is faster and curves a little, so the line allows 1% of the drift as well."""
     def near(x: int, y: int, slack: int = 0) -> bool:
-        return abs(x - y) <= tol + slack
+        return abs(x - y) <= max(tol, abs(y) // 100_000) + slack
     return all(near(delta[b][f], delta[b - 1][f]) or near(delta[b][f], delta[b + 1][f])
                or near(2 * delta[b][f], delta[b - 1][f] + delta[b + 1][f],
                        abs(delta[b + 1][f] - delta[b - 1][f]) // 100)

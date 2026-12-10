@@ -504,8 +504,10 @@ def scenario_any_subnet(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     b = rc_d["block"]
     delivered = logs_of(rc_d, "Delivered(bytes32,uint64,bool)", ["uint64", "bool"])[0][0]
     moved = stake_of(plain_hk, buyer_cold, plain, b) - stake_of(plain_hk, buyer_cold, plain, b - 1)
-    chk(no_emission_in(b, plain_hk, filler_ck, plain) and abs(moved - delivered) <= 1 and delivered >= alpha - 2,
-        f"the buyer's coldkey got {delivered / RAO:.9f} alpha on subnet {plain}, at least the quote (block {b})")
+    quiet = no_emission_in(b, plain_hk, filler_ck, plain)  # else the stake change also holds the emission
+    chk((abs(moved - delivered) <= 1 if quiet else moved >= delivered - 1) and delivered >= alpha - 2,
+        f"the buyer's coldkey got {delivered / RAO:.9f} alpha on subnet {plain}, at least the quote less the "
+        f"moves' rounding (block {b}{'' if quiet else ', with an emission in it'})")
     chk(hp_alpha(plain, plain_hk) == 0, f"HashPayIn holds no alpha on subnet {plain}")
     chk(usdc_moved(k, bal, x), "buyer paid 50 USDC; filler-a got 49.75; treasury got the fee")
     fees += x * FEE_BPS // 10_000
