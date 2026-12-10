@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nowdus</title>
+<style>
+  :root { --bg: #fafaf9; --card: #fff; --ink: #1c1917; --mute: #78716c; --line: #e7e5e4; --accent: #0f766e; --bad: #b91c1c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1c1917; --card: #292524; --ink: #f5f5f4; --mute: #a8a29e; --line: #44403c; --accent: #5eead4; --bad: #f87171; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 0; color: var(--mute); font-size: 13px; }
+  main { display: grid; grid-template-columns: minmax(320px, 420px) 1fr; gap: 20px; padding: 20px 24px; max-width: 1280px; margin: 0 auto; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 20px; }
+  h2 { margin: 0 0 12px; font-size: 16px; }
+  label { display: block; font-size: 13px; color: var(--mute); margin: 10px 0 4px; }
+  input, select { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  button { margin-top: 14px; padding: 9px 16px; border: 0; border-radius: 6px; background: var(--accent); color: var(--bg); font: inherit; font-weight: 600; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--accent); margin: 0; padding: 4px 10px; font-weight: 500; }
+  button:disabled { opacity: .5; cursor: default; }
+  #log { margin-top: 12px; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; color: var(--mute); max-height: 260px; overflow: auto; }
+  .err { color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--mute); font-weight: 500; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .note { color: var(--mute); font-size: 12px; margin-top: 10px; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>nowdus</h1>
+    <p>Coins for TAO, alpha and Gamma. Your funds never leave your own locks.</p>
+  </div>
+  <button id="connect" class="ghost">Connect wallet</button>
+</header>
+<main>
+  <div>
+    <section>
+      <h2>Buy</h2>
+      <div class="row">
+        <div><label for="netuid">Subnet</label><input id="netuid" type="number" min="0" value="2"></div>
+        <div><label for="want">You get</label>
+          <select id="want"><option value="gamma">Gamma</option><option value="alpha">Alpha</option><option value="tao">TAO</option></select></div>
+      </div>
+      <div class="row">
+        <div><label for="chain">Pay on</label><select id="chain"></select></div>
+        <div><label for="token">Coin</label><select id="token"></select></div>
+      </div>
+      <label for="amount">Amount</label><input id="amount" inputmode="decimal" placeholder="50">
+      <label for="coldkey">Your Bittensor coldkey (ss58)</label><input id="coldkey" placeholder="5F…">
+      <label for="hotkey">Hotkey (Gamma deposit, or the hotkey to stake alpha on)</label><input id="hotkey" placeholder="5G…">
+      <button id="buy" disabled>Buy</button>
+      <div id="log"></div>
+      <p class="note">Your wallet signs the order, a bond, the coin lock, and the reveal. The secret stays in this browser until the reveal. Keep this tab open until it says delivered, or continue the trade below after a reload.</p>
+    </section>
+    <section>
+      <h2>Your trades in this browser</h2>
+      <table><thead><tr><th>Order</th><th>What</th><th>Status</th><th></th></tr></thead><tbody id="mine"></tbody></table>
+    </section>
+  </div>
+  <div>
+    <section>
+      <h2>Orders <span class="pill" id="ocount">0</span></h2>
+      <table><thead><tr><th>Order</th><th>Kind</th><th class="num">Subnet</th><th class="num">Amount</th><th>Status</th><th>Filler</th></tr></thead>
+        <tbody id="orders"></tbody></table>
+    </section>
+    <section>
+      <h2>Miners <span class="note" id="window"></span></h2>
+      <table><thead><tr><th>Miner</th><th class="num">Fills</th><th class="num">USD</th><th class="num">Weight</th></tr></thead>
+        <tbody id="miners"></tbody></table>
+    </section>
+    <section>
+      <h2>Recent trades</h2>
+      <table><thead><tr><th>Kind</th><th class="num">Subnet</th><th class="num">USD</th><th>Filler</th><th class="num">vs pool</th><th class="num">Seconds</th></tr></thead>
+        <tbody id="trades"></tbody></table>
+    </section>
+  </div>
+</main>
+<script type="module" src="/ui.js"></script>
+</body>
+</html>
