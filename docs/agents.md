@@ -2,7 +2,15 @@
 
 nowdus swaps coins on other chains (USDC, USDT, DAI, ETH, BNB on Base, Arbitrum, BSC) for TAO, a subnet's alpha, or Gamma credits on Bittensor, and back. Fillers, the miners of our subnet, quote each order and fill it with their own money. Nobody holds your funds. Each side locks its own funds under the same hash, and the side that knows the secret finishes the trade.
 
-This page is for programs that trade: what one trade looks like, the command-line tool, and the HTTP API if you write your own client.
+This page is for programs that trade. There are three ways in:
+
+| Way | For | What you run |
+|---|---|---|
+| [Step API](#the-step-api) on the web service | any language; you sign and send each transaction | nothing: HTTP only |
+| [Command-line tool](#the-command-line-tool) | shells and scripts; it does every step and check | `services/agent.py` |
+| [MCP server](#the-mcp-server) | agent frameworks that speak MCP | `services/mcp_server.py` |
+
+The web service also serves `/llms.txt` (a short map), `/agents.md` (this page) and `/api` (every route, as JSON).
 
 > Prototype: this runs on local chains only. Addresses, chains and limits will change.
 
@@ -52,13 +60,58 @@ nowdus-agent keeper                                   # refund your locks, settl
 ```
 
 - **Keys and addresses.** `--coldkey` and `--hotkey` take an ss58 address, a 0x public key, or `WALLET` / `WALLET/HOTKEY` of a local Bittensor wallet. Gamma goes to the deposit of (coldkey, hotkey). Alpha is staked on the hotkey for the coldkey. TAO goes to the coldkey.
+- **Gamma's hotkey.** It must be the coldkey's own hotkey or a new one, and not hold another coldkey's deposit: the gateway refuses other orders. The hotkey is what later spends the Gamma at services.
+- **`whoami`.** It prints the key's address, the coldkey it maps to, its coins on each chain, its TAO, and its alpha by subnet and hotkey.
 - **Amounts.** Amounts are in whole units. `--min-out` is in Gamma, alpha or TAO. `--min-amount` is in the coin.
 - **The journal.** It lives in `~/.nowdus/trades` (`--state` or `NOWDUS_STATE` changes it). There is one file per trade, readable only by you, and each holds the secret. Delete a file only after its trade has ended.
 - **Your own keeper.** Run `keeper` next to your agent. If your agent stops, the keeper still refunds your expired locks and collects bonds owed to you.
 
 From Python, `hl_client.buy(...)` and `hl_client.sell(...)` do the same. Pass `secret=` (one you saved) and `journal=` (a callback that gets the record as the trade goes), and use `resume_buy` / `resume_sell` after a restart.
 
-## HTTP API
+## The step API
+
+The web service (base URL `http://HOST:18100`) builds each transaction of a trade and checks the filler's bond and lock before you lock and before you reveal. It holds no key: you sign the order and send every transaction yourself. This is how the website trades, and any program can do the same.
+
+1. Make a secret and post the signed order (`POST /api/orders`, the same body as the gateway's `POST /orders`).
+2. Wait for `awarded`: `GET /api/orders/ID`.
+3. Ask for each step in turn, with your address:
+   - buy: `POST /api/buy/ID/STEP` with `{"buyer": "0x…"}`, steps `bond`, `lock`, `reveal`, `deliver`, `settle`
+   - sell: `POST /api/sell/ID/STEP` with `{"seller": "0x…"}`, steps `bond`, `lock`, `claim`, `settle` (paid to the seller's own address)
+
+Each step answers one of three shapes:
+
+| Answer | Do |
+|---|---|
+| `{"ready": true, "txs": [...], "next": "lock"}` | send the transactions in order (each has `chain`, `chainId`, `to`, `data`, `value`), then ask for `next` |
+| `{"ready": false, "why": "...", "next": "lock", "retry_s": 1}` | wait `retry_s` and ask for the same step again |
+| `{"stop": true, "why": "...", "next": null}` | give up: something is wrong; what you locked refunds after its deadline |
+
+`reveal` and `claim` answer `{"reveal": {...}}` or `{"claim": {...}}` with a `data_prefix` instead of `data`: append your 32-byte secret (64 hex digits) to it. Only you hold the secret, so only you send these. Asking again for a step you already did answers `ready` with no transactions. Another address asking for your steps gets 403.
+
+Helpers for planning a trade:
+
+| Route | Answers |
+|---|---|
+| `GET /api/estimate?kind=buy&netuid=2&chain=base&token=USDC&amount=25&want=gamma` | what the pool gives now (`pool_out`): the price a filler must beat |
+| `GET /api/estimate?kind=sell&netuid=2&asset=alpha&amount=0.01&chain=base&token=USDC` | the same for a sale, in the coin |
+| `GET /api/holdings/0xADDRESS` | coins on each chain, TAO, and alpha by subnet and hotkey |
+| `GET /api/subnet/N` | whether Gamma is on, and the owner's hotkey (a hotkey to stake alpha on) |
+| `POST /api/faucet` `{"address"}` | local test coins, on the local stack only (`scripts/stack.py`) |
+
+## The MCP server
+
+`services/mcp_server.py` serves the command-line tool's commands as MCP tools over stdio: `whoami`, `orders`, `order`, `estimate`, `buy`, `sell`, `resume`, `cancel` and `trades`. Each answers the command's JSON. The key never passes through the model: the server reads it from `NOWDUS_KEY_FILE`, and journals secrets in `NOWDUS_STATE`, as the CLI does.
+
+```json
+{"mcpServers": {"nowdus": {
+  "command": "/path/to/nowdus/.venv/bin/python",
+  "args": ["/path/to/nowdus/services/mcp_server.py"],
+  "env": {"NOWDUS_KEY_FILE": "/path/to/agent.key"}}}}
+```
+
+A buy or a sale takes about a minute, and the tool answers when it is done. If one stops, call `resume` with its order id.
+
+## Gateway HTTP API
 
 The gateway holds no funds and no key; it only matches. Base URL: `http://HOST:18090`.
 

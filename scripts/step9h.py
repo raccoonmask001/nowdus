@@ -9,6 +9,9 @@
   A5  crash and resume a sale: the seller stops once the filler has locked; `resume` claims
   A6  cancel: a resting sale is withdrawn
   A7  trades: the journal lists every trade and its last status
+  A8  the MCP server (services/mcp_server.py) over stdio: it lists the tools, answers whoami,
+      refuses a buy without a coldkey, and buys Gamma; its stdout carries only the protocol and
+      never the secret
 
 Run after step0.sh. Usage: step9h.py [netuid]
 """
@@ -85,8 +88,9 @@ def setup() -> dict:
 def a1(k: dict) -> None:
     section("A1 whoami and estimate")
     code, j, _ = agent("buyer3", "whoami", name="whoami")
-    chk(code == 0 and j["address"] == k["buyer3"].address and j["balances"]["base"]["USDC"] > 0,
-        f"whoami: {j.get('address')}, coldkey {j.get('coldkey')}, {j.get('balances', {}).get('base', {}).get('USDC')} USDC")
+    chk(code == 0 and j["address"] == k["buyer3"].address and j["coins"]["base"]["USDC"] > 0 and "alpha" in j,
+        f"whoami: {j.get('address')}, coldkey {j.get('coldkey')}, {j.get('coins', {}).get('base', {}).get('USDC')} USDC, "
+        f"{j.get('tao')} TAO")
     code, j, _ = agent("buyer3", "estimate", "--netuid", str(NETUID), "--usd", "50", name="estimate")
     chk(code == 0 and j["pool_out"] > 0, f"estimate: 50 USD buys {j.get('pool_out')} Gamma from the pool")
 
@@ -168,6 +172,62 @@ def a7() -> None:
         "trades lists all five: " + ", ".join(f"{o} {s}" for o, s in st.items()))
 
 
+def a8(k: dict) -> None:
+    import os
+    section("A8 the MCP server")
+    state = RUN / "mcp-trades"
+    p = subprocess.Popen([PY, "services/mcp_server.py"], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=(RUN / "mcp-server.log").open("w"), text=True,
+                         env={**os.environ, "NOWDUS_KEY_FILE": str(EVM_KEYS / "buyer3.key"), "NOWDUS_STATE": str(state)})
+    lines: list[str] = []
+    n = [0]
+
+    def rpc(method: str, params: dict | None = None, notify: bool = False) -> dict | None:
+        msg = {"jsonrpc": "2.0", "method": method, **({"params": params} if params is not None else {})}
+        if not notify:
+            n[0] += 1
+            msg["id"] = n[0]
+        p.stdin.write(json.dumps(msg) + "\n")
+        p.stdin.flush()
+        if notify:
+            return None
+        lines.append(p.stdout.readline())
+        return json.loads(lines[-1])
+
+    def tool(name: str, args: dict) -> dict:
+        return rpc("tools/call", {"name": name, "arguments": args})["result"]
+
+    try:
+        init = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                  "clientInfo": {"name": "step9h", "version": "1"}})
+        rpc("notifications/initialized", notify=True)
+        names = {t["name"] for t in rpc("tools/list")["result"]["tools"]}
+        chk(init["result"]["protocolVersion"] == "2025-06-18" and names == {
+            "whoami", "orders", "order", "estimate", "buy", "sell", "resume", "cancel", "trades"},
+            f"initialized; tools: {', '.join(sorted(names))}")
+        who = tool("whoami", {})
+        chk(not who["isError"] and who["structuredContent"]["address"] == k["buyer3"].address,
+            f"whoami: {who['structuredContent'].get('address')}")
+        bad = tool("buy", {"netuid": NETUID, "amount": "5"})
+        chk(bad["isError"] and "coldkey" in bad["content"][0]["text"], f"a buy without a coldkey is refused: "
+            f"{bad['content'][0]['text']}")
+        hk = ensure_hotkey("buyer", f"m{secrets.token_hex(3)}")
+        g0 = gamma_deposit(NETUID, pub(hk))["balance"]
+        b = tool("buy", {"netuid": NETUID, "amount": "25", "coldkey": ss58_of("buyer"), "hotkey": hk})
+        g1 = gamma_deposit(NETUID, pub(hk))["balance"]
+        st = b.get("structuredContent", {})
+        chk(not b["isError"] and st.get("status") == "delivered" and g1 > g0,
+            f"bought {(g1 - g0) / RAO:.4f} Gamma for 25 USDC through the tool ({st.get('status')}, order {st.get('order')})")
+    finally:
+        p.stdin.close()
+        rest = p.stdout.read()
+        p.wait(10)
+    sec = [json.loads(f.read_text())["secret"][2:] for f in state.glob("*.json")]
+    chk(not rest.strip() and all(json.loads(x)["jsonrpc"] == "2.0" for x in lines) and sec
+        and not any(s_ in "".join(lines) for s_ in sec),
+        f"stdout carried only {len(lines)} protocol answers, and no secret; the trade is journaled")
+
+
 def main() -> int:
     RUN.mkdir(parents=True, exist_ok=True)
     T.RUN = RUN
@@ -188,6 +248,7 @@ def main() -> int:
         a2_a3(k)
         a4_a6(k)
         a7()
+        a8(k)
         ok = all(c["ok"] for c in results["checks"])
         section("STEP 9h PASS" if ok else "STEP 9h FAIL")
     except CheckFailed as e:

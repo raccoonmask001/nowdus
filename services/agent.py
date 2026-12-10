@@ -41,8 +41,7 @@ import hl_client as C
 from common import gateway_url, http, hx
 from eth_account import Account
 
-from bittensor.evm.addresses import h160_to_ss58
-from nowdus import ALPHA, BT, RAO, eth_call, mapped_account, pub, sim_mint_gamma, ss58_of
+from nowdus import ALPHA, RAO, eth_call, mapped_account, pub, sim_mint_gamma, ss58_of
 
 STATE = Path(os.environ.get("NOWDUS_STATE") or Path.home() / ".nowdus" / "trades")
 
@@ -52,10 +51,14 @@ def out(obj) -> int:
     return 0 if not (isinstance(obj, dict) and obj.get("error") and not obj.get("status")) else 1
 
 
+class Refused(Exception):
+    """The command can't run as asked (bad arguments, no key): the message says why."""
+
+
 def load_key(path: str | None):
     path = path or os.environ.get("NOWDUS_KEY_FILE")
     if not path:
-        raise SystemExit("give --key-file, or NOWDUS_KEY_FILE")
+        raise Refused("give --key-file, or NOWDUS_KEY_FILE")
     return Account.from_key(Path(path).expanduser().read_text().strip())
 
 
@@ -64,7 +67,7 @@ def key32(x: str) -> bytes:
     if x.startswith("0x"):
         b = bytes.fromhex(x[2:])
         if len(b) != 32:
-            raise SystemExit(f"{x}: not 32 bytes")
+            raise Refused(f"{x}: not 32 bytes")
         return b
     if "/" in x:
         return pub(ss58_of(*x.split("/", 1)))
@@ -76,7 +79,7 @@ def key32(x: str) -> bytes:
 def units(x: str, decimals: int) -> int:
     v = Decimal(x) * (Decimal(10) ** decimals)
     if v != v.to_integral_value() or v < 0:
-        raise SystemExit(f"{x}: more decimals than the coin has ({decimals}), or negative")
+        raise Refused(f"{x}: more decimals than the coin has ({decimals}), or negative")
     return int(v)
 
 
@@ -102,7 +105,7 @@ def find(ident: str) -> tuple[dict, bytes]:
         j = json.loads(f.read_text())
         if ident in (j.get("order"), f.stem, j.get("secret_hash")):
             return j, bytes.fromhex(j.pop("secret")[2:])
-    raise SystemExit(f"no journaled trade {ident} in {STATE}")
+    raise Refused(f"no journaled trade {ident} in {STATE}")
 
 
 def shown(rec: dict) -> dict:
@@ -123,27 +126,23 @@ def journaled(secret: bytes):
 
 # ---------- commands ----------
 
-def whoami(a) -> int:
-    key = load_key(a.key_file)
-    dep = H.deployment()
-    bal = {"bittensor": {"TAO": BT.balance_wei(key.address) / 10**18}}
-    for chain, c in dep["chains"].items():
-        bal[chain] = {sym: H.balance(dep, sym, key.address, chain) / 10**H.decimals(chain, sym) for sym in c["tokens"]}
-    return out({"address": key.address, "coldkey": h160_to_ss58(key.address),
-                "coldkey_hex": hx(mapped_account(key.address)), "balances": bal})
+def whoami(a) -> dict:
+    """The key's address, the Bittensor coldkey it maps to, its coins, TAO and alpha."""
+    import estimates
+    return estimates.holdings(load_key(a.key_file).address)
 
 
-def orders(_a) -> int:
+def orders(_a) -> dict:
     st, r = http("GET", gateway_url("/orders"))
-    return out(r if st == 200 else {"error": r})
+    return r if st == 200 else {"error": r}
 
 
-def order(a) -> int:
+def order(a) -> dict:
     st, r = http("GET", gateway_url(f"/orders/{a.id}"))
-    return out(r if st == 200 else {"error": r.get("error", r)})
+    return r if st == 200 else {"error": r.get("error", r)}
 
 
-def estimate(a) -> int:
+def estimate(a) -> dict:
     rao = H.usd_to_rao(units(a.usd, 6))
     if a.want == "tao":
         got = rao
@@ -151,10 +150,10 @@ def estimate(a) -> int:
         got = eth_call(ALPHA, "simSwapTaoForAlpha(uint16,uint64)", (a.netuid, rao), ("uint256",))
     else:
         got = sim_mint_gamma(a.netuid, rao)[2]
-    return out({"netuid": a.netuid, "usd": a.usd, "want": a.want or "gamma", "tao": rao / RAO, "pool_out": got / RAO})
+    return {"netuid": a.netuid, "usd": a.usd, "want": a.want or "gamma", "tao": rao / RAO, "pool_out": got / RAO}
 
 
-def buy(a) -> int:
+def buy(a) -> dict:
     key = load_key(a.key_file)
     s, h = H.new_secret()
     rec0 = {"kind": "pay_in", "secret_hash": hx(h), "t0": time.time(), "status": "posting"}
@@ -163,16 +162,16 @@ def buy(a) -> int:
                 key32(a.hotkey) if a.hotkey else None, a.want, units(a.min_out, 9), token=a.token, chain=a.chain,
                 reveal=not a.stop_after_lock, secret=s, journal=journaled(s))
     save(rec, s)
-    return out(shown(rec))
+    return shown(rec)
 
 
-def sell(a) -> int:
+def sell(a) -> dict:
     key = load_key(a.key_file)
     payout = load_key(a.payout_key_file) if a.payout_key_file else key
     if (a.alpha is None) == (a.tao is None):
-        raise SystemExit("give --alpha with --stake-hotkey, or --tao")
+        raise Refused("give --alpha with --stake-hotkey, or --tao")
     if a.alpha is not None and not a.stake_hotkey:
-        raise SystemExit("--alpha needs --stake-hotkey")
+        raise Refused("--alpha needs --stake-hotkey")
     s, h = H.new_secret()
     save({"kind": "cash_out", "secret_hash": hx(h), "t0": time.time(), "status": "posting"}, s)
     amount = units(a.alpha if a.alpha is not None else a.tao, 9)
@@ -180,10 +179,10 @@ def sell(a) -> int:
                  units(a.min_amount, H.decimals(a.chain, a.token)), rest=a.rest, token=a.token, chain=a.chain,
                  claim=not a.stop_after_lock, secret=s, journal=journaled(s))
     save(rec, s)
-    return out(shown(rec))
+    return shown(rec)
 
 
-def resume(a) -> int:
+def resume(a) -> dict:
     rec, s = find(a.id)
     key = load_key(a.key_file)
     if rec.get("kind") == "cash_out":
@@ -192,21 +191,21 @@ def resume(a) -> int:
     else:
         rec = C.resume_buy(key, rec, s)
     save(rec, s)
-    return out(shown(rec))
+    return shown(rec)
 
 
-def cancel(a) -> int:
+def cancel(a) -> dict:
     st, r = C.cancel(load_key(a.key_file), a.id)
-    return out(r if st == 200 else {"error": r.get("error", r)})
+    return r if st == 200 else {"error": r.get("error", r)}
 
 
-def trades(_a) -> int:
+def trades(_a) -> dict:
     rows = []
     for f in sorted(STATE.glob("*.json")):
         j = json.loads(f.read_text())
         rows.append({"id": f.stem, "order": j.get("order"), "kind": j.get("kind"), "status": j.get("status"),
                      "error": j.get("error"), "saved": j.get("saved")})
-    return out({"state": str(STATE), "trades": rows})
+    return {"state": str(STATE), "trades": rows}
 
 
 def keeper(a) -> int:
@@ -218,8 +217,7 @@ def keeper(a) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    global STATE
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="nowdus-agent", description=__doc__.split("\n")[0])
     ap.add_argument("--key-file", help="file with the EVM private key (default: $NOWDUS_KEY_FILE)")
     ap.add_argument("--state", help=f"journal folder (default: {STATE})")
@@ -268,10 +266,25 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("keeper")
     p.add_argument("--every", type=float, default=2.0)
     p.set_defaults(fn=keeper)
-    a = ap.parse_args(argv)
+    return ap
+
+
+def run(argv: list[str]) -> dict | int:
+    """Runs one command; its result. Raises Refused when it can't run as asked."""
+    global STATE
+    a = parser().parse_args(argv)
     if a.state:
         STATE = Path(a.state).expanduser()
     return a.fn(a)
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        r = run(sys.argv[1:] if argv is None else argv)
+    except Refused as e:
+        print(json.dumps({"error": str(e)}))
+        return 1
+    return r if isinstance(r, int) else out(r)
 
 
 if __name__ == "__main__":
