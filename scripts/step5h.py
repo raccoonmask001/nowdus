@@ -34,7 +34,7 @@ import hl_client as C  # noqa: E402
 import harness as T  # noqa: E402
 import step3h as S3H  # noqa: E402
 from common import CONFIG, USDC, gateway_url, http, hx  # noqa: E402
-from nowdus import (ALPHA, BASE, BT, CHAIN_CONFIG, OUTSIDE, RAO, ROOT, CheckFailed, eth_call, evm_key, feed_price, gamma_deposit,  # noqa: E402
+from nowdus import (ALPHA, BT, CHAIN_CONFIG, OUTSIDE, RAO, ROOT, CheckFailed, eth_call, evm_key, feed_price, gamma_deposit,  # noqa: E402
                     gamma_str, mapped_account, no_trade_in, pool_deltas, pub, say, section, sim_mint_gamma,
                     ss58_of, stake_of, ensure_hotkey)
 
@@ -43,6 +43,7 @@ STAMP = time.strftime("%Y%m%d-%H%M%S")
 RUN = ROOT / "runs" / f"step5h-{STAMP}"
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
 FILLERS = [("filler-a", 100), ("filler-b", 300)]
+DONE = {"settled", "refunded", "no_counter_bond", "no_counter_lock", "bad_counter_lock", "expired", "unfilled"}
 PY = T.PY
 
 results = T.results
@@ -91,20 +92,21 @@ def show_history(o: dict) -> None:
 def setup() -> dict:
     S3H.RUN = RUN
     k = S3H.setup()  # an anvil per chain, mock coins, HashEscrows, HashPayIn, the second subnet, filler-a's funds
-    for n in ("filler-b", "filler-x", "buyer4"):
+    for n in ("filler-b", "filler-x", "buyer4", "keeper"):
         k[n] = evm_key(n)
     for chain, c in CHAIN_CONFIG.items():
-        for n in ("filler-b", "filler-x", "buyer4"):
+        for n in ("filler-b", "filler-x", "buyer4", "keeper"):
             OUTSIDE[chain].rpc_result("anvil_setBalance", [k[n].address, hex(100 * 10**18)])
         for n, amount in (("filler-b", 5_000), ("buyer4", 1_000)):
             for sym, decimals in c["tokens"].items():
                 OUTSIDE[chain].tx(k["base_deployer"], dep["chains"][chain]["tokens"][sym], "mint(address,uint256)",
                                   (k[n].address, amount * 10**decimals))
-    for n, tao in (("filler-b", 30), ("buyer4", 1)):
+    for n, tao in (("filler-b", 30), ("buyer4", 1), ("keeper", 2)):
         T.fund_bt(k[n], tao)
 
-    section("services: hash-lock gateway (no key) and filler bots")
+    section("services: hash-lock gateway (no key), filler bots, and a keeper (gas only)")
     T.start("hl-gateway", PY, "services/hl_gateway.py")
+    T.start("keeper", PY, "services/keeper.py")
     T.wait_for("gateway", lambda: http("GET", gateway_url("/orders"))[0] == 200)
     for name, spread in FILLERS:
         T.start(name, PY, "services/hl_filler.py", "--name", name, "--spread-bps", str(spread))
@@ -128,12 +130,12 @@ def scenario_gamma(k: dict, flow: str, title: str, x: int, buyer_cold: bytes, bu
     bal = {n: usdc_of(k[n].address) for n in ("buyer3", "filler-a", "filler-b", "treasury")}
     dep0 = gamma_deposit(NETUID, buyer_hk)["balance"]
     rec = C.buy(k["buyer3"], NETUID, x, buyer_cold, buyer_hk)
-    o = wait_status(rec["order"], {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "expired"}, 120)
+    o = wait_status(rec["order"], DONE, 120)
     show_history(o)
     a = o["award"]
     say("  quotes: " + ", ".join(f"{q['filler']} {gamma_str(q['out'])} {q.get('via') or ''}" for q in o["quotes"])
         + f"; the pool for all {x / USDC:,.0f} USD: {gamma_str(ref)}")
-    chk(rec["status"] == "delivered" and o["status"] == "settled", f"order settled ({rec['status']}, {o['status']})")
+    chk(rec["status"] == "delivered" and o["status"] == "settled", f"order settled ({rec['status']}, {o['status']}) {rec.get('error') or ''}")
     chk(a["by"] == "filler-a" and a["lock_kind"] == expect_kind,
         f"filler-a won with the best quote and locked {a['lock_kind']} (expected {expect_kind})")
     got = gamma_deposit(NETUID, buyer_hk)["balance"] - dep0
@@ -160,7 +162,7 @@ def scenario_alpha(k: dict, buyer_cold: bytes) -> int:
     x = 50 * 10**18
     before, fee0 = stake_of(plain_hk, buyer_cold, plain), coin_of("DAI", k["treasury"].address)
     rec = C.buy(k["buyer3"], plain, x, buyer_cold, plain_hk, token="DAI")
-    o = wait_status(rec["order"], {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "expired"}, 120)
+    o = wait_status(rec["order"], DONE, 120)
     show_history(o)
     a = o["award"]
     chk(o["want"] == "alpha" and a["lock_kind"] == "alpha", "the gateway chose alpha: the subnet has Gamma off")
@@ -181,7 +183,7 @@ def scenario_tao(k: dict, buyer_cold: bytes) -> int:
     x = H.from_usd6("ETH", 50 * USDC)
     before, fee0 = S3H.tao_free(ss58_of("buyer")), coin_of("ETH", k["treasury"].address)
     rec = C.buy(k["buyer3"], plain, x, buyer_cold, want="tao", token="ETH")
-    o = wait_status(rec["order"], {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "expired"}, 120)
+    o = wait_status(rec["order"], DONE, 120)
     show_history(o)
     a = o["award"]
     got = S3H.tao_free(ss58_of("buyer")) - before
@@ -203,7 +205,7 @@ def scenario_cash_out(k: dict) -> int:
     held0 = stake_of(hk, filler_ck, NETUID)
     bal = {n: coin_of("USDT", k[n].address) for n in ("seller_evm", "filler-a", "treasury")}
     rec = C.sell(seller, NETUID, alpha, hk, seller, token="USDT")
-    o = wait_status(rec["order"], {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "expired"}, 120)
+    o = wait_status(rec["order"], DONE, 120)
     show_history(o)
     a = o["award"]
     chk(rec["status"] == "claimed" and o["status"] == "settled" and a["by"] == "filler-a",
@@ -226,8 +228,7 @@ def scenario_sell_tao(k: dict) -> int:
     seller, tao = k["seller_evm"], RAO // 10
     bal = {n: usdc_of(k[n].address) for n in ("seller_evm", "treasury")}
     rec = C.sell(seller, 0, tao, None, seller)
-    o = wait_status(rec["order"], {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "expired",
-                                   "unfilled"}, 120)
+    o = wait_status(rec["order"], DONE, 120)
     show_history(o)
     a, lk = o["award"], H.bt_lock(dep, bytes.fromhex(rec["bt_lock"][2:]))
     chk(rec["status"] == "claimed" and o["status"] == "settled" and a["by"] == "filler-a" and a["lock_kind"] == "tao",
@@ -256,7 +257,7 @@ def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     bal = {n: usdc_of(k[n].address) for n in ("buyer3", "seller_evm", "treasury")}
     dep0 = gamma_deposit(NETUID, buyer_hk)["balance"]
     rec = C.buy(k["buyer3"], NETUID, x, buyer_cold, buyer_hk)
-    o = wait_status(rec["order"], {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "expired"}, 120)
+    o = wait_status(rec["order"], DONE, 120)
     show_history(o)
     a = o["award"]
     chk(a["by"].startswith("match:") and a["lock_kind"] == "alpha_to_gamma",
@@ -279,8 +280,8 @@ def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
 
 
 def scenario_never_locks(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> None:
-    section("G  a filler wins and never locks: the buyer's USDC comes back after its deadline")
-    flow = "G_never_locks"
+    section("G  a filler wins and never bonds: the buyer never locks, and its own bond comes back")
+    flow = "G_never_bonds"
     T.start("filler-x", PY, "services/hl_filler.py", "--name", "filler-x", "--spread-bps", "-100", "--never-lock")
     time.sleep(2)
     buyer = k["buyer4"]
@@ -288,24 +289,24 @@ def scenario_never_locks(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> None:
     before = usdc_of(buyer.address)
     rec = C.buy(buyer, NETUID, x, buyer_cold, buyer_hk)
     T.stop("filler-x")
-    o = order(rec["order"])
+    o = wait_status(rec["order"], DONE, 4 * H.TIMING["step_s"])
     show_history(o)
-    chk(o["award"]["by"] == "filler-x" and rec["status"] == "no_counter_lock" and o["status"] == "no_counter_lock",
-        "filler-x won with the best quote but never locked; the buyer revealed nothing")
-    err = H.call_error(BASE, dep["escrow"], buyer.address, "refund(bytes32)", (bytes.fromhex(rec["base_lock"][2:]),))
-    chk(err == "DeadlineNotPassed", f"the buyer must wait for its deadline: refund now reverts {err}")
-    BASE.rpc_result("evm_increaseTime", [H.CUSTOMER_DEADLINE_S + 1])
-    BASE.rpc_result("evm_mine", [])
-    rc = BASE.tx(buyer, dep["escrow"], "refund(bytes32)", (bytes.fromhex(rec["base_lock"][2:]),))
-    rec.setdefault("txs", []).append({"name": "refund (buyer)", "chain": "base", "tx": rc["transactionHash"],
-                                      "block": rc["block"], "gas": rc["gas"], "ok": rc["status_ok"]})
-    chk(rc["status_ok"] and usdc_of(buyer.address) == before, "after the deadline the buyer has all its USDC back")
-    record(flow, rec, o, usdc=x / USDC, waited_s=H.CUSTOMER_DEADLINE_S)
+    chk(o["award"]["by"] == "filler-x" and rec["status"] == "no_counter_bond" and o["status"] == "no_counter_bond"
+        and usdc_of(buyer.address) == before,
+        "filler-x won with the best quote but never bonded, so the buyer never locked: its USDC never left")
+    bid = bytes.fromhex(rec["bond"]["id"][2:])
+    T.wait_for("the buyer's bond to be paid out", lambda: H.bond_paid_to(dep, "bittensor", bid), 4 * H.TIMING["step_s"])
+    chk(H.bond_paid_to(dep, "bittensor", bid) == buyer.address.lower(),
+        "with no lock made by its time, the buyer's TAO bond went back to it (paid out by the keeper)")
+    st, r = http("GET", gateway_url("/strikes"))
+    chk(r["strikes"].get(k["filler-x"].address.lower()) == 1,
+        f"the gateway counts a strike against filler-x ({r['limit']} within an hour leave it out)")
+    record(flow, rec, o, usdc=x / USDC)
 
 
 def scenario_other_chains(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> None:
     """The same HashEscrow code on Arbitrum and BSC; the gateway, fillers and client only take a chain."""
-    plain, done = k["plain"], {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "expired", "unfilled"}
+    plain, done = k["plain"], DONE
 
     section("H1 Arbitrum: pay-in for Gamma with 40 USDC on Arbitrum")
     x = 40 * USDC
