@@ -183,32 +183,77 @@ def call_error(chain, to: str, sender: str, sig: str, args: tuple) -> str | None
     return ERRORS.get(data[:10], data[:10] or r["error"].get("message"))
 
 
-def _logs(chain, address: str, topics: list, from_block: int = 0) -> list:
-    return chain.rpc_result("eth_getLogs", [{"address": address, "fromBlock": hex(from_block), "toBlock": "latest",
-                                             "topics": topics}])
+# Public RPCs refuse eth_getLogs over long block ranges, so logs are read in ranges of at most
+# `log_chunk` blocks (per chain in the config), and never from before the contract's deployment.
+LOG_CHUNK = CONFIG.get("logs", {}).get("chunk", 2_000)
 
 
-def revealed_secret(dep: dict, lid: bytes, from_block: int = 0) -> bytes | None:
+def _chain_config(chain: str) -> dict:
+    return BT_CONFIG if chain == "bittensor" else CHAIN_CONFIG[chain]
+
+
+def start_block(dep: dict, chain: str) -> int:
+    """The block the chain's contract was deployed in: none of its logs is older."""
+    return int((dep if chain == "bittensor" else dep["chains"][chain]).get("from_block", 0))
+
+
+def _get_logs(chain: str, address: str, topics: list, lo: int, hi: int) -> list:
+    return evm(chain).rpc_result("eth_getLogs", [{"address": address, "fromBlock": hex(lo), "toBlock": hex(hi),
+                                                  "topics": topics}])
+
+
+def logs(dep: dict, chain: str, topics: list, from_block: int | None = None, to_block: int | None = None) -> list:
+    """Every log of the chain's contract that matches `topics`, oldest first, from `from_block`
+    (by default the deployment's block) to `to_block` (by default the newest)."""
+    lo = max(from_block or 0, start_block(dep, chain))
+    hi = evm(chain).block_number() if to_block is None else to_block
+    n, out = _chain_config(chain).get("log_chunk", LOG_CHUNK), []
+    while lo <= hi:
+        out += _get_logs(chain, contract(dep, chain), topics, lo, min(hi, lo + n - 1))
+        lo += n
+    return out
+
+
+def last_log(dep: dict, chain: str, topics: list, from_block: int | None = None) -> dict | None:
+    """The newest log of the chain's contract that matches `topics` (a lock's or a bond's events),
+    searched from the newest block back to `from_block`. By default the search stops at the
+    deployment, or `log_lookback` blocks back when the chain's config sets one."""
+    hi, cfg = evm(chain).block_number(), _chain_config(chain)
+    floor = start_block(dep, chain)
+    if from_block is not None:
+        floor = max(floor, from_block)
+    elif cfg.get("log_lookback"):
+        floor = max(floor, hi - cfg["log_lookback"])
+    n = cfg.get("log_chunk", LOG_CHUNK)
+    while hi >= floor:
+        got = _get_logs(chain, contract(dep, chain), topics, max(floor, hi - n + 1), hi)
+        if got:
+            return got[-1]
+        hi -= n
+    return None
+
+
+def revealed_secret(dep: dict, lid: bytes, from_block: int | None = None) -> bytes | None:
     """The secret revealed for a Bittensor lock, read from the chain (None if not revealed)."""
-    logs = _logs(BT, dep["hashpayin"], [REVEALED, hx(b32(lid))], from_block)
-    return bytes.fromhex(logs[-1]["data"][2:66]) if logs else None
+    lg = last_log(dep, "bittensor", [REVEALED, hx(b32(lid))], from_block)
+    return bytes.fromhex(lg["data"][2:66]) if lg else None
 
 
-def delivery(dep: dict, lid: bytes) -> dict | None:
+def delivery(dep: dict, lid: bytes, from_block: int | None = None) -> dict | None:
     """A Bittensor lock's delivery, read from the chain: amount, whether plain, block (None if not yet)."""
-    logs = _logs(BT, dep["hashpayin"], [DELIVERED_BT, hx(b32(lid))])
-    if not logs:
+    lg = last_log(dep, "bittensor", [DELIVERED_BT, hx(b32(lid))], from_block)
+    if not lg:
         return None
-    data = bytes.fromhex(logs[-1]["data"][2:])
-    return {"out": int.from_bytes(data[:32], "big"), "plain": bool(data[63]), "block": int(logs[-1]["blockNumber"], 16)}
+    data = bytes.fromhex(lg["data"][2:])
+    return {"out": int.from_bytes(data[:32], "big"), "plain": bool(data[63]), "block": int(lg["blockNumber"], 16)}
 
 
-def claimed_secret(dep: dict, lid: bytes, chain: str = "base") -> bytes | None:
+def claimed_secret(dep: dict, lid: bytes, chain: str = "base", from_block: int | None = None) -> bytes | None:
     """The secret a claim on `chain` published (None if not claimed)."""
-    logs = _logs(OUTSIDE[chain], escrow(dep, chain), [CLAIMED, hx(b32(lid))])
-    if not logs:
+    lg = last_log(dep, chain, [CLAIMED, hx(b32(lid))], from_block)
+    if not lg:
         return None
-    return decode(["uint128", "uint128", "bytes32"], bytes.fromhex(logs[-1]["data"][2:]))[2]
+    return decode(["uint128", "uint128", "bytes32"], bytes.fromhex(lg["data"][2:]))[2]
 
 
 # ---------- checks a party makes before acting ----------
@@ -529,8 +574,8 @@ def final_block(chain: str) -> int:
 
 def lock_block(dep: dict, chain: str, lid: bytes) -> int | None:
     topic = LOCKED_BT if chain == "bittensor" else LOCKED_BASE
-    logs = _logs(evm(chain), contract(dep, chain), [topic, hx(b32(lid))])
-    return int(logs[-1]["blockNumber"], 16) if logs else None
+    lg = last_log(dep, chain, [topic, hx(b32(lid))])
+    return int(lg["blockNumber"], 16) if lg else None
 
 
 def wait_final(dep: dict, chain: str, lid: bytes, timeout: float = 60) -> bool:
@@ -571,8 +616,8 @@ BOND_PAID = "0x" + keccak(text="BondPaid(bytes32,address,uint128)").hex()
 
 def bond_paid_to(dep: dict, chain: str, bid: bytes) -> str | None:
     """Who a bond was paid out to (lowercase address), or None if not yet."""
-    logs = _logs(evm(chain), contract(dep, chain), [BOND_PAID, hx(b32(bid))])
-    return ("0x" + logs[-1]["topics"][2][-40:]).lower() if logs else None
+    lg = last_log(dep, chain, [BOND_PAID, hx(b32(bid))])
+    return ("0x" + lg["topics"][2][-40:]).lower() if lg else None
 
 
 def settle_bond_if_due(acct, dep: dict, chain: str, bid: bytes) -> dict | None:
