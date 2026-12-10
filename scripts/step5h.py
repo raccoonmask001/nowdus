@@ -377,14 +377,25 @@ def totals(k: dict, fees: int) -> None:
     section("Z  totals")
     chk(usdc_of(k["treasury"].address) == fees, f"the fees held for the treasury are exactly the USDC trades' fees "
         f"({fees / USDC} USDC)")
-    for chain, c in dep["chains"].items():
-        chk(all(coin_of(t, c["escrow"], chain) == 0 for t in c["tokens"]), f"nothing left in {chain}'s HashEscrow "
-            f"but the fees, in any coin ({', '.join(c['tokens'])})")
     hp_ck = mapped_account(dep["hashpayin"])
     pool = H.pool_hotkey(dep)
-    chk(BT.balance_wei(dep["hashpayin"]) == 0 and all(stake_of(hk, hp_ck, n) == 0 for hk, n in (
-        (k["seller_hk"], NETUID), (k["plain_hk"], k["plain"]), (pool, NETUID), (pool, k["plain"]))),
-        "nothing left in HashPayIn: no TAO, no alpha (on any hotkey, its own included)")
+
+    def escrow_empty(chain: str, c: dict) -> bool:
+        return all(coin_of(t, c["escrow"], chain) == 0 for t in c["tokens"])
+
+    def hashpayin_empty() -> bool:
+        return BT.balance_wei(dep["hashpayin"]) == 0 and all(stake_of(hk, hp_ck, n) == 0 for hk, n in (
+            (k["seller_hk"], NETUID), (k["plain_hk"], k["plain"]), (pool, NETUID), (pool, k["plain"])))
+
+    # The last trade's bonds are paid out by whoever settles them first (its parties or a keeper),
+    # a moment after the trade itself: wait for that, then check.
+    end = time.time() + 60
+    while time.time() < end and not (hashpayin_empty() and all(escrow_empty(n, c) for n, c in dep["chains"].items())):
+        time.sleep(1)
+    for chain, c in dep["chains"].items():
+        chk(escrow_empty(chain, c), f"nothing left in {chain}'s HashEscrow but the fees, in any coin "
+            f"({', '.join(c['tokens'])})")
+    chk(hashpayin_empty(), "nothing left in HashPayIn: no TAO, no alpha (on any hotkey, its own included)")
     src = (ROOT / "services" / "hl_gateway.py").read_text()
     chk(not any(s in src for s in ("evm_key", "private_key", "Account", ".tx(", ".send(")),
         "the gateway's code loads no key and sends no transaction")
