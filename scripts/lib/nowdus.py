@@ -417,30 +417,39 @@ def subnet_gamma_on(netuid: int) -> bool:
         eth_call(SUBNET, "getSubnetGammaEnabled(uint16)", (netuid,), ("bool",)))
 
 
-def ensure_plain_subnet() -> tuple[int, bytes]:
-    """A second test subnet, without Gamma: owned by wallet 'owner2', registered and started if
-    there is none yet. Setup, not measured. Returns (netuid, owner hotkey pubkey)."""
+def ensure_subnet(wallet: str, what: str) -> tuple[int, bytes]:
+    """A subnet owned by `wallet`, registered and started if there is none yet. Setup, not
+    measured. Returns (netuid, owner hotkey pubkey)."""
     import bittensor as bt
-    owner = ensure_wallet("owner2")
+    owner = ensure_wallet(wallet)
     s = bt.Subtensor(WS)
-    netuids = [r["netuid"] for r in btcli("subnets", "list", json_out=True)]
-    mine = [n for n in netuids if n and str(s.query(("SubtensorModule", "SubnetOwner"), [n])) == owner]
+
+    def owned() -> list[int]:
+        netuids = [r["netuid"] for r in btcli("subnets", "list", json_out=True)]
+        return [n for n in netuids if n and str(s.query(("SubtensorModule", "SubnetOwner"), [n])) == owner]
+    mine = owned()
     if not mine:
         btcli("tx", "transfer", "--dest", owner, "--amount-tao", "5000", "-w", "alice", "-y")
-        btcli("tx", "register-subnet", "-w", "owner2", "-H", "default", "-y")
-        netuids = [r["netuid"] for r in btcli("subnets", "list", json_out=True)]
-        mine = [n for n in netuids if n and str(s.query(("SubtensorModule", "SubnetOwner"), [n])) == owner]
-        check(bool(mine), "second test subnet registered")
+        btcli("tx", "register-subnet", "-w", wallet, "-H", "default", "-y")
+        mine = owned()
+        check(bool(mine), f"{what} registered")
     netuid = mine[0]
     if not s.query(("SubtensorModule", "SubtokenEnabled"), [netuid]):
         for _ in range(60):
-            ok, out = btcli_try("tx", "start-call", "--netuid", str(netuid), "-w", "owner2", "-y")
+            ok, out = btcli_try("tx", "start-call", "--netuid", str(netuid), "-w", wallet, "-y")
             if ok:
                 break
             time.sleep(5)
         check(bool(s.query(("SubtensorModule", "SubtokenEnabled"), [netuid])), f"subnet {netuid} started")
-    check(not subnet_gamma_on(netuid), f"subnet {netuid} has Gamma off")
     return netuid, pub(str(s.query(("SubtensorModule", "SubnetOwnerHotkey"), [netuid])))
+
+
+def ensure_plain_subnet() -> tuple[int, bytes]:
+    """A second test subnet, without Gamma: owned by wallet 'owner2'. Setup, not measured.
+    Returns (netuid, owner hotkey pubkey)."""
+    netuid, owner_hk = ensure_subnet("owner2", "second test subnet")
+    check(not subnet_gamma_on(netuid), f"subnet {netuid} has Gamma off")
+    return netuid, owner_hk
 
 
 def ensure_stake_evm(acct, hotkey: bytes, netuid: int, min_alpha: int, tao: int) -> int:

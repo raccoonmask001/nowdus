@@ -118,7 +118,7 @@ def alpha_for_usd(usd: int) -> int:
 
 
 def ensure_miner(acct, name: str) -> int:
-    """Registers a miner on the service's subnet from `acct`'s EVM key, once (fillers must be
+    """Registers a miner on our subnet from `acct`'s EVM key, once (fillers must be
     miners: services/identity.py). The test hotkey is a placeholder derived from the name; a real
     miner registers its own. Returns the UID."""
     import identity

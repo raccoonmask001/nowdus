@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Step 0: a fresh local Subtensor chain with EVM and Gamma on, a service subnet
 # with Gamma enabled and a published service, and a normal wallet that mints
-# Gamma with TAO and spends it at the service through the CLI.
+# Gamma with TAO and spends it at the service through the CLI. Then our own subnet and a
+# validator (scripts/subnet_setup.py).
 #
 # Usage: scripts/step0.sh            (restarts the chain from scratch)
 # Output is logged to runs/step0-<time>.log.
@@ -100,5 +101,8 @@ python3 -I -c 'import sys,json
 b=json.loads(sys.argv[1]); a=json.loads(sys.argv[2])
 v=lambda x: float(x if not isinstance(x, dict) else next(iter(x.values())))
 sys.exit(0 if abs(v(a)-v(b)-5) < 1e-9 else 1)' "$before" "$after" || die "spend not recorded at service"
+
+log "our subnet (the Clearing Subnet) and a validator"
+"$NOWDUS_ROOT/.venv/bin/python" "$NOWDUS_ROOT/scripts/subnet_setup.py"
 
 log "STEP 0 PASS (netuid $NETUID, service hotkey $SERVICE_HOTKEY)"
