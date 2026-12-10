@@ -6,6 +6,10 @@
 // wallet signs the order and every transaction. The web service only builds transactions and
 // checks the filler's bond and lock.
 // Works in browsers and in Node (web/test_app.mjs), with any EIP-1193 provider.
+//
+// ctx: {api, wallet, store, log, cfg, progress?, stopAfter?}. progress, if given, is called with
+// {phase: "sign" | "posted" | "awarded" | "step" | "wait" | "tx" | "end", ...} as the trade moves,
+// for a page to draw it; log gets the same story as text.
 
 // ---------- keccak-256 ----------
 const MASK = (1n << 64n) - 1n;
@@ -149,6 +153,8 @@ export function makeStore(storage) {
 export const ASSET = { gamma: "Gamma", alpha: "alpha", tao: "TAO" };
 const ENDS = ["settled", "unfilled", "expired", "no_counter_lock", "bad_lock", "bad_counter_lock", "refunded", "cancelled"];
 
+const noop = () => {};
+
 async function poll(fn, ok, timeoutS, everyMs = 700) {
   const end = Date.now() + timeoutS * 1000;
   let last;
@@ -179,15 +185,30 @@ export async function buy(p, ctx) {
     what: `${p.amount} ${p.token} on ${p.chain} for ${ASSET[p.want] || "Gamma"} on subnet ${p.netuid}` };
   store.save(rec); // the secret is saved before the order exists
   log(`order: ${rec.what}`);
+  const o = await postAndAward(rec, body, ctx);
+  const a = o.award;
+  rec.out = String(a.out); store.save(rec);
+  log(`awarded to ${a.by} (miner UID ${a.uid}): at least ${Number(a.out) / 1e9} ${ASSET[o.want] || "Gamma"}`);
+  return finish(rec, ctx);
+}
+
+async function postAndAward(rec, body, ctx) {
+  const { api, wallet, store, log } = ctx;
+  const emit = ctx.progress || noop;
+  emit({ phase: "sign", rec });
   const sig = await wallet.sign("/orders\n" + canonicalJson(body));
   const res = await api.post("/api/orders", { ...body, sig });
   rec.order = res.id; rec.status = "open"; store.save(rec);
+  emit({ phase: "posted", rec });
   log(`order ${res.id} posted; fillers are quoting`);
   const o = await poll(() => api.get(`/api/orders/${res.id}`), (x) => x.status !== "open", 30);
-  if (o.status !== "awarded") { rec.status = o.status; store.save(rec); throw new Error(`no fill: ${o.status}`); }
-  const a = o.award;
-  log(`awarded to ${a.by} (miner UID ${a.uid}): at least ${Number(a.out) / 1e9} ${ASSET[o.want] || "Gamma"}`);
-  return finish(rec, ctx);
+  if (o.status !== "awarded") {
+    rec.status = o.status; store.save(rec);
+    emit({ phase: "step", step: "match", state: "error", why: `no fill: ${o.status}`, rec });
+    throw new Error(`no fill: ${o.status}`);
+  }
+  emit({ phase: "awarded", rec, order: o });
+  return o;
 }
 
 async function toKey32(api, k) {
@@ -215,12 +236,8 @@ export async function sell(p, ctx) {
     t: Date.now(), what: `${p.amount} ${ASSET[asset]} on subnet ${p.netuid} for ${p.token} on ${p.chain}` };
   store.save(rec); // the secret is saved before the order exists
   log(`order: sell ${rec.what}`);
-  const sig = await wallet.sign("/orders\n" + canonicalJson(body));
-  const res = await api.post("/api/orders", { ...body, sig });
-  rec.order = res.id; rec.status = "open"; store.save(rec);
-  log(`order ${res.id} posted; fillers are quoting`);
-  const o = await poll(() => api.get(`/api/orders/${res.id}`), (x) => x.status !== "open", 30);
-  if (o.status !== "awarded") { rec.status = o.status; store.save(rec); throw new Error(`no fill: ${o.status}`); }
+  const o = await postAndAward(rec, body, ctx);
+  rec.out = String(o.award.amount); rec.decimals = decimals; store.save(rec);
   log(`awarded to ${o.award.by} (miner UID ${o.award.uid}): ${Number(o.award.amount) / 10 ** decimals} ${p.token}`);
   return finish(rec, ctx);
 }
@@ -235,35 +252,52 @@ const STEPS = {
 
 export async function finish(rec, ctx) {
   const { api, wallet, store, log } = ctx;
+  const emit = ctx.progress || noop;
   const k = STEPS[rec.kind || "buy"];
   const step = (s) => api.post(`/api/${k.path}/${rec.order}/${s}`, { [k.who]: rec[k.who] });
   const waits = k.waits;
+  const send = async (s, tx) => {
+    const rc = await wallet.send(tx, log);
+    emit({ phase: "tx", step: s, what: tx.what, chain: tx.chain, hash: rc?.transactionHash, rec });
+  };
   for (const s of k.steps) {
-    if (rec.done[s]) continue;
+    if (rec.done[s]) { emit({ phase: "step", step: s, state: "done", rec }); continue; }
     log(`${s}…`);
-    const r = await poll(() => step(s), (x) => x.ready || x.stop, waits[s], 1000);
+    emit({ phase: "step", step: s, state: "active", rec });
+    const asked = () => step(s).then((x) => { if (!x.ready && !x.stop) emit({ phase: "wait", step: s, why: x.why, rec }); return x; });
+    const r = await poll(asked, (x) => x.ready || x.stop, waits[s], 1000);
     if (r.stop || !r.ready) {
-      if (s === "settle") break; // a bond not yet due comes back later; nothing is lost
+      if (s === "settle") { // a bond not yet due comes back later; nothing is lost
+        emit({ phase: "step", step: s, state: "later", why: r.why, rec });
+        break;
+      }
       rec.status = `stopped at ${s}`; store.save(rec);
+      emit({ phase: "step", step: s, state: "error", why: r.why, rec });
       throw new Error(`${s}: ${r.why}`);
     }
     if (r.why) log(`  ${r.why}`);
     const withSecret = s === "reveal" ? r.reveal : s === "claim" ? r.claim : null;
-    if (withSecret && !r.done) {
-      await wallet.send({ ...withSecret, data: withSecret.data_prefix + rec.secret.slice(2) }, log);
+    try {
+      if (withSecret && !r.done) await send(s, { ...withSecret, data: withSecret.data_prefix + rec.secret.slice(2) });
+    } catch (e) {
+      emit({ phase: "step", step: s, state: "error", why: String(e.message || e), rec });
+      throw e;
     }
     try {
-      for (const tx of r.txs || []) await wallet.send(tx, log);
+      for (const tx of r.txs || []) await send(s, tx);
     } catch (e) {
       // anyone may deliver or pay a bond out: the filler or a keeper can do it a moment before us
-      if (s !== "deliver" && s !== "settle") throw e;
+      const fail = () => { emit({ phase: "step", step: s, state: "error", why: String(e.message || e), rec }); return e; };
+      if (s !== "deliver" && s !== "settle") throw fail();
       const again = await step(s);
-      if (!again.done && (again.txs || []).length) throw e;
+      if (!again.done && (again.txs || []).length) throw fail();
       log(s === "deliver" ? "  delivered already, by someone else" : "  the bond was paid out already");
     }
     rec.done[s] = true;
     rec.status = s === "deliver" ? "delivered" : s === "claim" ? "claimed" : `${s} done`;
+    if (r.delivered != null) rec.out = String(r.delivered);
     store.save(rec);
+    emit({ phase: "step", step: s, state: "done", rec });
     if (s === "deliver") log("delivered: the filler takes your coin with the now public secret");
     if (s === "claim") log("claimed: the coin is yours; the filler takes your alpha or TAO with the now public secret");
     if (ctx.stopAfter === s) return rec; // tests: the tab closes here
@@ -271,5 +305,6 @@ export async function finish(rec, ctx) {
   const o = await poll(() => api.get(`/api/orders/${rec.order}`), (x) => ENDS.includes(x.status), 60, 1000);
   rec.status = o.status; store.save(rec);
   log(`order ${rec.order}: ${o.status}`);
+  emit({ phase: "end", status: o.status, rec });
   return rec;
 }
