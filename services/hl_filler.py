@@ -35,11 +35,12 @@ import traceback
 
 import hashlock as H
 import identity
+import prices
 import subnets
 from common import CONFIG, RAO, USDC, b32, gateway_url, http, hx, log, post_signed
 from keeper import Keeper
 
-from nowdus import (ALPHA, BT, OUTSIDE, STAKING, TAO_USD_PRICE, WEI_PER_RAO, eth_call, evm_key, mapped_account,
+from nowdus import (ALPHA, BT, OUTSIDE, STAKING, WEI_PER_RAO, eth_call, evm_key, mapped_account,
                     sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, stake_of)
 
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
@@ -68,11 +69,12 @@ inventory: dict[int, set[bytes]] = {}  # netuid -> hotkeys it may hold alpha on
 
 
 def usdc_to_rao(usdc: int) -> int:
-    return usdc * RAO * RAO // (USDC * TAO_USD_PRICE)
+    """At the chain's TAO/USD price, the one Gamma is minted at (prices.py)."""
+    return usdc * RAO * RAO // (USDC * prices.tao_usd())
 
 
 def rao_to_usdc(rao: int) -> int:
-    return rao * TAO_USD_PRICE * USDC // (RAO * RAO)
+    return rao * prices.tao_usd() * USDC // (RAO * RAO)
 
 
 def bt_tx(to: str, sig: str, args: tuple, value_wei: int = 0, **kw) -> dict:

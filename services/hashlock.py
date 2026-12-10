@@ -16,11 +16,12 @@ import json
 import secrets
 import time
 
+import prices
 from common import CONFIG, ROOT, b32, hx
 from eth_abi import decode, encode
 from eth_utils import keccak
 
-from nowdus import BT, CHAIN_CONFIG, OUTSIDE, RAO as RAO_PER_TAO, STAKING, TAO_USD_PRICE, calldata, mapped_account, \
+from nowdus import BT, CHAIN_CONFIG, OUTSIDE, RAO as RAO_PER_TAO, STAKING, calldata, mapped_account, \
     selector, sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, stake_of, subnet_gamma_on
 
 DEPLOY_FILE = ROOT / "runs" / "hashlock-deploy.json"
@@ -71,19 +72,30 @@ def deployment() -> dict:
     return json.loads(DEPLOY_FILE.read_text())
 
 
+_dep = {"mtime": None, "dep": None}
+
+
+def _deployed() -> dict:
+    """The deployment, read again only when its file changes."""
+    m = DEPLOY_FILE.stat().st_mtime
+    if _dep["mtime"] != m:
+        _dep.update(mtime=m, dep=deployment())
+    return _dep["dep"]
+
+
 def decimals(chain: str, token: str) -> int:
     c = CHAIN_CONFIG[chain]
     return 18 if token == c["native"] else c["tokens"][token]
 
 
-def usd6(token: str, amount: int, chain: str = "base") -> int:
+def usd6(token: str, amount: int, chain: str = "base", block: int | None = None) -> int:
     """USD value, in millionths of a dollar, of `amount` base units of `token` on `chain`."""
-    return amount * round(PRICES[token] * 10**6) // 10 ** decimals(chain, token)
+    return amount * prices.coin_usd6(_deployed(), chain, token, block) // 10 ** decimals(chain, token)
 
 
 def from_usd6(token: str, usd: int, chain: str = "base") -> int:
     """Base units of `token` on `chain` worth `usd` millionths of a dollar."""
-    return usd * 10 ** decimals(chain, token) // round(PRICES[token] * 10**6)
+    return usd * 10 ** decimals(chain, token) // prices.coin_usd6(_deployed(), chain, token)
 
 
 def escrow(dep: dict, chain: str = "base") -> str:
@@ -470,7 +482,7 @@ def legs(dep: dict, o: dict) -> dict:
 
 
 def usd_to_rao(usd6_: int) -> int:
-    return usd6_ * RAO_PER_TAO * RAO_PER_TAO // (10**6 * TAO_USD_PRICE)
+    return usd6_ * RAO_PER_TAO * RAO_PER_TAO // (10**6 * prices.tao_usd())
 
 
 def native_wei(chain: str, usd6_: int) -> int:
@@ -608,7 +620,7 @@ def order_usd(o: dict) -> int:
     if o["kind"] == "pay_in":
         return usd6(o["token"], o["amount"], o["chain"])
     rao = o["tao"] if o.get("asset") == "tao" else sim_sell_alpha(o["netuid"], o["alpha"])
-    return rao * TAO_USD_PRICE * 10**6 // (RAO_PER_TAO * RAO_PER_TAO)
+    return rao * prices.tao_usd() * 10**6 // (RAO_PER_TAO * RAO_PER_TAO)
 
 
 BOND_PAID = "0x" + keccak(text="BondPaid(bytes32,address,uint128)").hex()

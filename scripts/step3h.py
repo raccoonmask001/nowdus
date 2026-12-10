@@ -166,10 +166,15 @@ def setup() -> dict:
             tokens[sym] = rc["contractAddress"]
             for n, amount in (("buyer3", 10_000), ("filler-a", 5_000), ("outsider", 1_000)):
                 ev.tx(k["base_deployer"], tokens[sym], "mint(address,uint256)", (k[n].address, amount * 10**decimals))
+        # The native coin's USD price: a Chainlink-style feed (8 decimals), as on the real chains.
+        rc = ev.deploy(k["base_deployer"], "MockPriceFeed", ["uint8", "int256"],
+                       [8, round(H.PRICES[c["native"]] * 10**8)])
+        note("setup", f"deploy {c['native']}/USD price feed on {name}", name, rc)
+        feeds = {c["native"]: rc["contractAddress"]}
         rc = ev.deploy(k["base_deployer"], "HashEscrow", ["address", "uint16"], [k["treasury"].address, FEE_BPS])
         note("setup", f"deploy HashEscrow on {name}", name, rc)
         chains[name] = {"chain_id": c["chain_id"], "escrow": rc["contractAddress"], "tokens": tokens,
-                        "from_block": rc["block"]}
+                        "from_block": rc["block"], "feeds": feeds}
         say(f"  {name} (chain id {c['chain_id']}): coins {sorted(tokens)}, HashEscrow {rc['contractAddress']} "
             f"(fee {FEE_BPS} bps)")
     dep["chains"] = chains

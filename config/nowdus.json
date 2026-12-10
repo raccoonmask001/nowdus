@@ -9,7 +9,8 @@
   "limits": {"max_usd": 5000},
   "identity": {"netuid": 2, "required": true},
   "subnets": {"watch_registrations": 1, "watch_lowest": 3, "cache_s": 12},
-  "bittensor": {"finality": "finalized"},
+  "bittensor": {"finality": "finalized", "price_max_age_blocks": 300},
+  "price_max_age_s": 3600,
   "prices_usd": {"USDC": 1, "USDT": 1, "DAI": 1, "ETH": 3000, "BNB": 600},
   "chains": {
     "base":     {"rpc": "http://127.0.0.1:18545", "chain_id": 31337, "native": "ETH", "tokens": {"USDC": 6, "USDT": 6, "DAI": 18}, "finality": 0},
