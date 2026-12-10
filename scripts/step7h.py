@@ -363,9 +363,13 @@ def r10_unsafe_subnet(k: dict, cold: bytes, hk: bytes) -> None:
         say(f"  root set the subnet limit to {total - 1} (the number of subnets) and immunity to 0")
         time.sleep(subnets.CACHE_S + 1)
         watch = sorted(subnets.prune_watch())
-        r_pruned = C.buy(buyer, NETUID, x, cold, hk, want="alpha")
-        chk(NETUID in watch and r_pruned["status"] == "rejected" and "dissolved" in (r_pruned.get("error") or ""),
-            f"subnets {watch} could be pruned next: the gateway refused an alpha pay-in ({r_pruned.get('error')})")
+        # Which subnets are cheapest depends on the trading so far: test one of the two whose alpha
+        # the tests trade that is in line.
+        target = next((n for n in (NETUID, k["plain"]) if n in watch), None)
+        r_pruned = C.buy(buyer, target, x, cold, hk, want="alpha") if target is not None else {"status": "not run"}
+        chk(target is not None and r_pruned["status"] == "rejected" and "dissolved" in (r_pruned.get("error") or ""),
+            f"subnets {watch} could be pruned next: the gateway refused an alpha pay-in on subnet {target} "
+            f"({r_pruned.get('error')})")
     finally:
         sudo("sudo_set_subnet_limit", {"max_subnets": old_limit}, lambda: net_limits()[4] == old_limit)
         sudo("sudo_set_network_immunity_period", {"immunity_period": old_immunity},
