@@ -3,8 +3,9 @@ register from their EVM keys: services/identity.py) and its validators score the
 and set weights (services/validator.py).
 
 Registers and starts the subnet (wallet "nowdus"), and registers and stakes a validator (hotkey
-"default" of wallet "validator", from EVM key "validator"), each once. Writes runs/subnet.json, which the services read when
-config identity.netuid is not set. Local chain only.
+"default" of wallet "validator", from EVM key "validator"), each once. The owner's hotkey holds
+stake from the owner's cut and can validate too. Writes runs/subnet.json, which the services read
+when config identity.netuid is not set. Local chain only.
 
 Usage: subnet_setup.py
 """
@@ -52,9 +53,10 @@ def main() -> int:
             evm_key(VALIDATOR, fund_tao=STAKE_TAO + 10)
         rc = BT.tx(acct, NEURON, "burnedRegister(uint16,bytes32)", (netuid, pub(hk)))
         check(rc["status_ok"] and uid(s, netuid, hk) is not None, f"validator registered on subnet {netuid}")
+
     ensure_stake_evm(acct, pub(hk), netuid, RAO, STAKE_TAO * RAO)
-    stake = s.query(("SubtensorModule", "TotalHotkeyAlpha"), [hk, netuid])
-    check(int(str(stake)) > 0, f"validator hotkey {hk} holds stake on subnet {netuid}")
+    stake = int(str(s.query(("SubtensorModule", "TotalHotkeyAlpha"), [hk, netuid])))
+    check(stake > 0, f"validator hotkey {hk} holds stake on subnet {netuid} ({stake / RAO:.1f} alpha)")
     v_uid = uid(s, netuid, hk)
     say(f"  validator UID {v_uid}")
     OUT.parent.mkdir(exist_ok=True)
