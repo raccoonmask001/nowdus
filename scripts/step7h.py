@@ -17,6 +17,8 @@ who walks; the keeper finishes trades for parties that went offline; nothing is 
      comes from TAO
   R11 requests in another's name (an order, a quote, a cancel, signed by the wrong key) are refused;
      a resting seller that is offline is not matched, and is once it says it is online
+  R12 malformed and oversized requests, bad fields, orders without funds and too many live orders are
+     refused; the gateway restarts without losing orders or strikes
 
 Base (anvil) is moved forward in time for the long deadlines; Bittensor runs in real time. Base then
 runs ahead of Bittensor, which a cash-out's deadline check would see (it compares the two chains'
@@ -413,10 +415,67 @@ def r11_not_yours(k: dict, cold: bytes, hk: bytes) -> None:
     chk(r2["status"] == "delivered" and o2["status"] == "settled" and o2["award"]["by"].startswith("match:"),
         f"once its match server said it was online, the seller was matched ({o2['award']['by']})")
     st, co = C.cancel(seller, rest["order"])
-    chk(st == 200 and co["status"] == "cancelled" and seller.address not in strikes(),
+    chk(st == 200 and co["status"] == "cancelled" and seller.address.lower() not in strikes(),
         "the seller cancelled the rest of its order, with no strike for the time it was offline")
     flow.update(offline=o1["award"]["by"], online=o2["award"]["by"])
     S5H.show_history(o2)
+
+
+def raw_post(path: str, data: bytes, length: int | None = None) -> int:
+    """A POST with any bytes as the body (and any Content-Length): the HTTP status."""
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(gateway_url(path), data, {"Content-Type": "application/json",
+                                                           "Content-Length": str(length or len(data))})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except (ConnectionError, urllib.error.URLError):
+        return 0
+
+
+def r12_bad_requests(k: dict, cold: bytes, hk: bytes) -> None:
+    section("R12 malformed requests, orders without funds and too many live orders are refused; the gateway "
+            "restarts without losing orders or strikes")
+    buyer, seller, shk, mallory = k["buyer4"], k["seller_evm"], k["seller_hk"], evm_key("mallory")
+    flow = results["flows"]["R12_bad_requests"] = {}
+    codes = {"not JSON": raw_post("/orders", b"{not json"), "a JSON list": raw_post("/orders", b"[1, 2]"),
+             "65 KiB": raw_post("/orders", b"{" + b" " * (65 * 1024) + b"}")}
+    chk(codes == {"not JSON": 400, "a JSON list": 400, "65 KiB": 413},
+        f"a body that is not JSON, not an object, or too long: refused {codes}")
+    _, h = H.new_secret()
+    good = {"kind": "pay_in", "netuid": NETUID, "chain": "base", "token": "USDC", "amount": 20 * USDC,
+            "buyer": buyer.address, "coldkey": hx(cold), "hotkey": hx(hk), "hashlock": hx(h)}
+    bad = {"a negative amount": {**good, "amount": -5}, "a 31-byte hashlock": {**good, "hashlock": hx(h)[:-2]},
+           "an amount as text": {**good, "amount": "20000000"}}
+    got = {what: post_signed(buyer, "/orders", body) for what, body in bad.items()}
+    chk(all(st == 400 for st, _ in got.values()),
+        "bad fields refused: " + "; ".join(f"{w} ({r.get('error')})" for w, (st, r) in got.items()))
+    st, r = post_signed(mallory, "/orders", {**good, "buyer": mallory.address})
+    chk(st == 400 and "holds less" in r.get("error", ""), f"an order from an address without the coin: refused "
+                                                         f"({r.get('error')})")
+    # Live orders per address: resting sales (never awarded, so no one is struck), then one too many.
+    limit = H.CONFIG["gateway"].get("max_open", 5)
+    alpha = T.alpha_for_usd(5)
+    rests = [C.sell(seller, NETUID, alpha, shk, seller, min_amount=10**12, rest=True) for _ in range(limit)]
+    extra = C.sell(seller, NETUID, alpha, shk, seller, min_amount=10**12, rest=True)
+    cancelled = [C.cancel(seller, r["order"])[0] for r in rests if r.get("order")]
+    chk(all(r["status"] == "resting" for r in rests) and extra["status"] == "rejected"
+        and "live orders" in (extra.get("error") or "") and cancelled == [200] * limit,
+        f"{limit} live orders from one address taken, one more refused ({extra.get('error')}); all cancelled")
+    # A restart: the gateway reads its orders and strikes back.
+    before = strikes()
+    some = rests[0]["order"]
+    T.stop("hl-gateway")
+    (RUN / "hl-gateway.log").rename(RUN / "hl-gateway-before-restart.log")
+    T.start("hl-gateway", PY, "services/hl_gateway.py")
+    T.wait_for("gateway", lambda: http("GET", gateway_url("/strikes"))[0] == 200)
+    st, o = http("GET", gateway_url(f"/orders/{some}"))
+    chk(strikes() == before and st == 200 and o["status"] == "cancelled",
+        f"after a restart the gateway still knows its orders and strikes ({before})")
+    flow.update(codes=codes, bad={w: r for w, (st, r) in got.items()}, no_funds=r, too_many=extra, strikes=before)
 
 
 def main() -> int:
@@ -447,6 +506,7 @@ def main() -> int:
         r7_struck_out(k, cold, hk)
         r10_unsafe_subnet(k, cold, hk)
         r11_not_yours(k, cold, hk)
+        r12_bad_requests(k, cold, hk)
         ok = all(c["ok"] for c in results["checks"])
         section("STEP 7h PASS" if ok else "STEP 7h FAIL")
     except CheckFailed as e:
