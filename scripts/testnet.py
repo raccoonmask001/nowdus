@@ -48,9 +48,9 @@ P = CONFIG.get("keys_prefix", "tn")
 REHEARSAL = bool(CONFIG.get("rehearsal"))
 FUND = CONFIG["funding"]
 SUB = CONFIG.get("subnet", {})
-# filler-x: the misbehaving filler of scripts/scenarios.py (S9); `up` does not run it
+# filler-x and walker: the filler and the buyer of scripts/scenarios.py that fail on purpose (S9, S8)
 EVM_NAMES = ("funder", "treasury", "keeper", "filler-a", "filler-b", "filler-x", "validator", "agent-1", "agent-2",
-             "agent-3")
+             "agent-3", "walker")
 FILLERS = {f["name"]: f["spread_bps"] for f in CONFIG["fillers"]}
 SUBNET_FILE = ROOT / CONFIG["identity"]["subnet_file"]
 PY = str(ROOT / ".venv" / "bin" / "python")

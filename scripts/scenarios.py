@@ -9,14 +9,16 @@ Run `testnet.py up` first; this script only trades, as agents would, with the ag
   S5  crash and resume: a buy and a sale stop once the filler has locked; `resume` finishes them
   S6  the MCP server: its tools, whoami, an estimate and a Gamma buy
   S7  the website: its pages and llms.txt; a buy and a TAO sale in the page's own code
-  S8  a buyer walks away once the filler has locked: its bond pays the filler, every lock comes back
+  S8  a buyer (the walker) walks away once the filler has locked: its bond pays the filler, every
+      lock comes back
   S9  a filler bonds and never locks (filler-x): its bond pays the buyer, the buyer's coin comes back
   S10 the validator: its rules count every trade the scenarios settled, and the weights it set on
       chain for the last epoch are the ones those rules give (miners by score, or the owner's burn)
 
 S8 to S10 wait out real deadlines and an epoch (on the testnets about half an hour, and up to an
 epoch of 361 blocks): they run together at the end. Each scenario passes or fails on its own; the
-results go to the config's state_dir, in scenarios-STAMP/.
+results go to the config's state_dir, in scenarios-STAMP/. A walk-away is a strike, and the gateway
+shuts out a key with three in an hour: S8 and S9 are skipped while their key is shut out.
 
 Usage: scenarios.py [--config FILE] [--only S1,S2] [--skip S9,S10]
 """
@@ -68,6 +70,10 @@ SEEN: list[tuple[int, dict]] = []  # every set of weights our validator showed o
 
 
 class Failed(Exception):
+    pass
+
+
+class Skipped(Exception):
     pass
 
 
@@ -245,6 +251,14 @@ def bond_to(chain: str, bid: bytes, timeout: float) -> str | None:
 
 def strikes() -> dict:
     return http("GET", gateway_url("/strikes"))[1].get("strikes", {})
+
+
+def unstruck(addr: str, who: str) -> None:
+    """The gateway shuts out a key with three strikes in an hour: a failure scenario run again too soon."""
+    st = http("GET", gateway_url("/strikes"))[1]
+    n, limit = st.get("strikes", {}).get(addr.lower(), 0), st.get("limit", 3)
+    if n >= limit:
+        raise Skipped(f"{who} has {n} strikes in the last hour (the gateway's limit is {limit}): run this again later")
 
 
 def block() -> int:
@@ -479,26 +493,27 @@ def s7(s: Scenario):
 
 
 def s8(s: Scenario):
-    a = K[2]["acct"].address
+    w = evm_key(f"{P}-walker")  # its own key: each walk-away is a strike, and three in an hour shut a key out
+    a, cold, hk = w.address, "0x" + mapped_account(w.address).hex(), ensure_hotkey(f"{P}-agents", "walker")
+    unstruck(a, "the walker")
     before = coin("arbitrum", "USDC", a)
-    code, j = agent("agent-2", "buy", "--netuid", str(NETUID), "--amount", "3", "--coldkey", K[2]["coldkey"],
-                    "--hotkey", K[2]["gamma_hk"], "--token", "USDC", "--chain", "arbitrum", "--stop-after-lock",
-                    name="buy-walk")
+    code, j = agent("walker", "buy", "--netuid", str(NETUID), "--amount", "3", "--coldkey", cold, "--hotkey", hk,
+                    "--token", "USDC", "--chain", "arbitrum", "--stop-after-lock", name="buy-walk")
     s.chk(j.get("status") == "counter_locked" and coin("arbitrum", "USDC", a) == before - 3 * 10**6,
-          f"both sides locked; agent-2 walks away with the secret ({j.get('status')}, order {j.get('order')})")
+          f"both sides locked; the walker walks away with the secret ({j.get('status')}, order {j.get('order')})")
     o = order(j["order"])
     ids, p, filler = bonds_of(o), H.plan(o), o["award"]["locker"].lower()
     s.note(f"waiting out the deadlines (the buyer's lock lasts {p['customer_life']} s)")
 
     def finish():
         s.chk(bond_to("bittensor", ids["customer"], 3 * p["counter_window"]) == filler,
-              f"agent-2's TAO bond went to {o['award']['by']}: it did not reveal in {p['customer_window']} s")
+              f"the walker's TAO bond went to {o['award']['by']}: it did not reveal in {p['customer_window']} s")
         s.chk(wait_for(lambda: H.bt_lock(DEP, H.legs(DEP, o)["counter"]["id"])["state"] == "refunded",
                        p["counter_life"] + 900), f"{o['award']['by']}'s lock went back to it after its deadline")
         s.chk(wait_for(lambda: coin("arbitrum", "USDC", a) == before, p["customer_life"] + 1200),
-              "agent-2's USDC came back after its deadline (a keeper sent it)")
+              "the walker's USDC came back after its deadline (a keeper sent it)")
         s.chk(bond_to("arbitrum", ids["counter"], 900) == a.lower(),
-              f"{o['award']['by']}'s bond went to agent-2: the larger bond pays the smaller")
+              f"{o['award']['by']}'s bond went to the walker: the larger bond pays the smaller")
         st = wait_order(j["order"], DONE, 600)
         s.chk(st.get("status") == "refunded", f"the gateway marks the order {st.get('status')}")
     return finish
@@ -507,6 +522,7 @@ def s8(s: Scenario):
 def s9(s: Scenario):
     fx = evm_key(f"{P}-filler-x")
     ensure_hotkey(f"{P}-miners", "filler-x")
+    unstruck(fx.address, "filler-x")
     log = (RUN / "filler-x.log").open("w")
     proc = subprocess.Popen([PY, "services/hl_filler.py", "--name", f"{P}-filler-x", "--spread-bps", "-300",
                              "--bond-then-walk", "--register", "--hotkey", f"{P}-miners/filler-x"],
@@ -619,6 +635,8 @@ def main() -> int:
                 s.status = "PASS"
         except Failed as e:
             s.status, s.error = "FAIL", str(e)
+        except Skipped as e:
+            s.status, s.error = "SKIP", str(e)
         except Exception as e:
             s.status, s.error = "FAIL", f"{type(e).__name__}: {e}"
             out(f"  [{sid}] ERROR {s.error}")
@@ -630,6 +648,8 @@ def main() -> int:
             s.status = "PASS"
         except Failed as e:
             s.status, s.error = "FAIL", str(e)
+        except Skipped as e:
+            s.status, s.error = "SKIP", str(e)
         except Exception as e:
             s.status, s.error = "FAIL", f"{type(e).__name__}: {e}"
             out(f"  [{s.sid}] ERROR {s.error}")
@@ -648,7 +668,7 @@ def main() -> int:
         {"config": os.environ["NOWDUS_CONFIG"], "netuid": NETUID, "scenarios": [
             {"id": s.sid, "title": s.title, "status": s.status, "error": s.error, "checks": s.checks,
              "seconds": round(time.time() - s.t0)} for s in runs]}, indent=1, default=hx))
-    ok = all(s.status == "PASS" for s in runs)
+    ok = all(s.status in ("PASS", "SKIP") for s in runs)
     say("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

@@ -141,7 +141,8 @@
       "tn-agent-1": 1,
       "tn-agent-2": 1,
       "tn-agent-3": 1,
-      "tn-filler-x": 2
+      "tn-filler-x": 2,
+      "tn-walker": 1
     },
     "native": {
       "tn-filler-a": 0.02,
@@ -150,7 +151,8 @@
       "tn-agent-1": 0.01,
       "tn-agent-2": 0.01,
       "tn-agent-3": 0.01,
-      "tn-filler-x": 0.02
+      "tn-filler-x": 0.02,
+      "tn-walker": 0.01
     },
     "native_bsc_factor": 3,
     "coins": {
@@ -159,7 +161,8 @@
       "tn-agent-1": 500,
       "tn-agent-2": 500,
       "tn-agent-3": 500,
-      "tn-filler-x": 1000
+      "tn-filler-x": 1000,
+      "tn-walker": 500
     }
   },
   "state_dir": "runs/testnet",
