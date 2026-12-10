@@ -1,0 +1,37 @@
+<section class="page-head">
+  <div class="wrap">
+    <span class="eyebrow">Activity</span>
+    <h1 style="margin-top:12px">Every order, in the open</h1>
+    <p>Live orders at the gateway and the trades that settled on chain. Trades are read from the chains themselves, the same way validators score them.</p>
+  </div>
+</section>
+<section style="padding-bottom:88px">
+  <div class="wrap">
+    <div class="grid g4" style="margin-bottom:20px">
+      <div class="card stat"><div class="label">Live orders</div><div class="value" id="a-live">—</div><div class="sub">quoting or settling</div></div>
+      <div class="card stat"><div class="label">Recent volume</div><div class="value" id="a-volume">—</div><div class="sub" id="a-blocks">—</div></div>
+      <div class="card stat"><div class="label">Trades settled</div><div class="value" id="a-trades">—</div><div class="sub">same window</div></div>
+      <div class="card stat"><div class="label">Median fill time</div><div class="value" id="a-speed">—</div><div class="sub">filler lock after the customer's</div></div>
+    </div>
+
+    <div class="card" style="margin-bottom:20px">
+      <div class="card-head"><h2>Order book</h2><span class="live"><span class="dot"></span>Live</span></div>
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead><tr><th>Order</th><th>Side</th><th>Pays</th><th>Gets</th><th>Subnet</th><th>Status</th><th>Filler</th><th class="r">Age</th></tr></thead>
+          <tbody id="orders"><tr><td colspan="8"><div class="empty">Loading orders…</div></td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Recent trades</h2><span class="mute small" id="trades-note">settled on chain</span></div>
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead><tr><th>Side</th><th>Asset</th><th>Coin</th><th>Subnet</th><th class="r">Value</th><th>Filler</th><th class="r">vs pool</th><th class="r">Fill time</th><th class="r">Block</th></tr></thead>
+          <tbody id="trades"><tr><td colspan="9"><div class="empty">Loading trades…</div></td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>

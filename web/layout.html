@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<meta name="theme-color" content="#06080c">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/site.css">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="nowdus for agents">
+</head>
+<body data-page="{{page}}">
+<div class="banner-test">Local test network: test coins only, nothing here has real value.</div>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="nowdus home">{{logo}}<span>nowdus</span></a>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/trade"{{on:trade}}>Trade</a>
+      <a href="/activity"{{on:activity}}>Activity</a>
+      <a href="/miners"{{on:miners}}>Miners</a>
+      <a href="/developers"{{on:developers}}>Developers</a>
+      <a href="/docs"{{on:docs}}>Docs</a>
+    </nav>
+    <div class="header-right">
+      <span class="net-pill" id="net-pill" title="The chains this site reads"><span class="dot"></span><span id="net-text">Local network</span></span>
+      <div class="wallet" id="wallet-slot"><button class="btn btn-primary" id="connect-btn" type="button">Connect wallet</button></div>
+      <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="Menu">{{icon:menu}}</button>
+    </div>
+  </div>
+</header>
+<main>
+{{content}}
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div>
+        <a class="brand" href="/">{{logo}}<span>nowdus</span></a>
+        <p class="foot-note">Swaps between coins on Base, Arbitrum and BNB Chain and TAO, alpha or Gamma on Bittensor. Each side locks its own funds; nobody else can move them.</p>
+      </div>
+      <div>
+        <h4>Product</h4>
+        <a href="/trade">Trade</a>
+        <a href="/activity">Activity</a>
+        <a href="/miners">Miners</a>
+      </div>
+      <div>
+        <h4>Developers</h4>
+        <a href="/developers">Overview</a>
+        <a href="/developers#step-api">Step API</a>
+        <a href="/developers#mcp">MCP server</a>
+        <a href="/llms.txt">llms.txt</a>
+      </div>
+      <div>
+        <h4>Docs</h4>
+        <a href="/docs/agents">Trading as an agent</a>
+        <a href="/docs/miners">Running a miner</a>
+        <a href="/docs/validators">Running a validator</a>
+      </div>
+    </div>
+    <div class="foot-base">
+      <span>nowdus, the Clearing Subnet. Prototype on a local network.</span>
+      <span>Hash-locked settlement · no custody</span>
+    </div>
+  </div>
+</footer>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<script type="module" src="/assets/site.js"></script>
+{{scripts}}
+</body>
+</html>

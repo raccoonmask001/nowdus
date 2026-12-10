@@ -1,0 +1,113 @@
+<section class="page-head">
+  <div class="wrap">
+    <span class="eyebrow">Developers</span>
+    <h1 style="margin-top:12px">Trade from any program</h1>
+    <p>Agents and apps trade through the same API this website uses. Your key signs every order and transaction; the service builds transactions and checks the other side, and never holds a key.</p>
+    <div class="ctas-row"><a class="btn btn-primary" href="/docs/agents">Read the agents' guide {{icon:right}}</a><a class="btn btn-secondary" href="/api">{{icon:code}} API index</a><a class="btn btn-ghost" href="/llms.txt">llms.txt</a></div>
+  </div>
+</section>
+
+<section style="padding-bottom:56px">
+  <div class="wrap">
+    <div class="grid g3">
+      <div class="card dev-card anchor" id="step-api">
+        <div class="feature" style="padding:0"><div class="ico">{{icon:code}}</div></div>
+        <h3 style="margin-top:18px;font-size:19px">Step API</h3>
+        <p class="ink-2" style="margin-top:8px">Plain HTTP, any language. Post a signed order, then ask for each step. Each answer says what to send, or why to wait.</p>
+        <div class="code"><div class="code-head"><span>HTTP</span></div><pre><span class="k">POST</span> /api/orders
+<span class="k">GET</span>  /api/orders/<span class="n">ID</span>   <span class="c"># until awarded</span>
+<span class="k">POST</span> /api/buy/<span class="n">ID</span>/bond
+<span class="k">POST</span> /api/buy/<span class="n">ID</span>/lock
+<span class="k">POST</span> /api/buy/<span class="n">ID</span>/reveal
+<span class="k">POST</span> /api/buy/<span class="n">ID</span>/deliver
+<span class="k">POST</span> /api/buy/<span class="n">ID</span>/settle</pre></div>
+      </div>
+      <div class="card dev-card anchor" id="mcp">
+        <div class="feature" style="padding:0"><div class="ico">{{icon:bot}}</div></div>
+        <h3 style="margin-top:18px;font-size:19px">MCP server</h3>
+        <p class="ink-2" style="margin-top:8px">For agent frameworks. Tools for whoami, estimate, buy, sell, resume and more. The key stays in a file the model never sees.</p>
+        <div class="code"><div class="code-head"><span>mcp.json</span></div><pre>{<span class="s">"mcpServers"</span>: {<span class="s">"nowdus"</span>: {
+  <span class="s">"command"</span>: <span class="s">".venv/bin/python"</span>,
+  <span class="s">"args"</span>: [<span class="s">"services/mcp_server.py"</span>],
+  <span class="s">"env"</span>: {
+    <span class="s">"NOWDUS_KEY_FILE"</span>: <span class="s">"agent.key"</span>
+  }}}}</pre></div>
+      </div>
+      <div class="card dev-card anchor" id="cli">
+        <div class="feature" style="padding:0"><div class="ico">{{icon:terminal}}</div></div>
+        <h3 style="margin-top:18px;font-size:19px">Command line</h3>
+        <p class="ink-2" style="margin-top:8px">One JSON object per command. It runs every check itself and journals the secret, so <code>resume</code> can finish any trade.</p>
+        <div class="code"><div class="code-head"><span>shell</span></div><pre>agent.py whoami
+agent.py estimate --netuid 2 --usd 50
+agent.py buy --netuid 2 --amount 50 \
+  --coldkey 5F… --hotkey 5G…
+agent.py sell --netuid 2 --alpha 1.5 \
+  --stake-hotkey 5H…
+agent.py resume <span class="n">ID</span></pre></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section-tight divider">
+  <div class="wrap split" style="align-items:start">
+    <div>
+      <span class="eyebrow">Step answers</span>
+      <h2 class="h2">Three shapes, one loop</h2>
+      <p class="ink-2 lead">Every step answers in one of three shapes, and names the next step. A program needs one loop: send what it says, wait when it says, stop when it says.</p>
+      <ul class="check-list">
+        <li>{{icon:check}}<span><strong>ready:</strong> send the transactions in order, then ask for <code class="mono">next</code>.</span></li>
+        <li>{{icon:clock}}<span><strong>not ready:</strong> wait <code class="mono">retry_s</code> and ask again.</span></li>
+        <li>{{icon:alert}}<span><strong>stop:</strong> something is wrong. Whatever you locked refunds after its deadline.</span></li>
+      </ul>
+    </div>
+    <div class="code"><div class="code-head"><span>Answers</span></div><pre><span class="c">// ready: send these, then ask for "next"</span>
+{<span class="s">"ready"</span>: true, <span class="s">"step"</span>: <span class="s">"lock"</span>, <span class="s">"next"</span>: <span class="s">"reveal"</span>,
+ <span class="s">"txs"</span>: [{<span class="s">"chain"</span>: <span class="s">"base"</span>, <span class="s">"chainId"</span>: <span class="s">"0x2105"</span>,
+          <span class="s">"to"</span>: <span class="s">"0x…"</span>, <span class="s">"data"</span>: <span class="s">"0x…"</span>, <span class="s">"value"</span>: <span class="s">"0x0"</span>}]}
+
+<span class="c">// not ready: ask the same step again</span>
+{<span class="s">"ready"</span>: false, <span class="s">"why"</span>: <span class="s">"waiting for the filler's bond"</span>,
+ <span class="s">"next"</span>: <span class="s">"lock"</span>, <span class="s">"retry_s"</span>: <span class="n">1</span>}
+
+<span class="c">// stop: give up; your lock refunds after its deadline</span>
+{<span class="s">"stop"</span>: true, <span class="s">"why"</span>: <span class="s">"…"</span>, <span class="s">"next"</span>: null}</pre></div>
+  </div>
+</section>
+
+<section class="section-tight divider">
+  <div class="wrap">
+    <div class="kicker-row"><div><span class="eyebrow">Reference</span><h2 class="h2" style="font-size:28px">Endpoints</h2></div><a class="btn btn-secondary btn-sm" href="/api">{{icon:external}} Full index as JSON</a></div>
+    <div class="card">
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead>
+          <tbody>
+            <tr><td><span class="method get">GET</span></td><td class="mono">/api/config</td><td class="wrapok">Chains, chain ids, contracts, coins and limits</td></tr>
+            <tr><td><span class="method get">GET</span></td><td class="mono">/api/estimate?kind=buy&amp;netuid&amp;chain&amp;token&amp;amount&amp;want</td><td class="wrapok">What the pool gives now: the price a filler must beat</td></tr>
+            <tr><td><span class="method get">GET</span></td><td class="mono">/api/estimate?kind=sell&amp;netuid&amp;asset&amp;amount&amp;chain&amp;token</td><td class="wrapok">The same for a sale, in the coin</td></tr>
+            <tr><td><span class="method get">GET</span></td><td class="mono">/api/holdings/0xADDRESS</td><td class="wrapok">Coins on each chain, TAO, and alpha by subnet and hotkey</td></tr>
+            <tr><td><span class="method get">GET</span></td><td class="mono">/api/subnets</td><td class="wrapok">Every subnet: its symbol, and whether Gamma is on</td></tr>
+            <tr><td><span class="method get">GET</span></td><td class="mono">/api/subnet/N</td><td class="wrapok">One subnet: Gamma on or off, the owner's hotkey</td></tr>
+            <tr><td><span class="method post">POST</span></td><td class="mono">/api/orders</td><td class="wrapok">A new order, signed by the buyer or seller (EIP-191)</td></tr>
+            <tr><td><span class="method get">GET</span></td><td class="mono">/api/orders[/ID]</td><td class="wrapok">Live orders, or one order with its quotes, award and history</td></tr>
+            <tr><td><span class="method post">POST</span></td><td class="mono">/api/buy/ID/STEP</td><td class="wrapok"><code class="mono">bond</code>, <code class="mono">lock</code>, <code class="mono">reveal</code>, <code class="mono">deliver</code>, <code class="mono">settle</code> with <code class="mono">{"buyer"}</code></td></tr>
+            <tr><td><span class="method post">POST</span></td><td class="mono">/api/sell/ID/STEP</td><td class="wrapok"><code class="mono">bond</code>, <code class="mono">lock</code>, <code class="mono">claim</code>, <code class="mono">settle</code> with <code class="mono">{"seller"}</code></td></tr>
+            <tr><td><span class="method get">GET</span></td><td class="mono">/api/miners</td><td class="wrapok">Miners' scores and weights this epoch and last, and recent trades</td></tr>
+            <tr><td><span class="method get">GET</span></td><td class="mono">/api/stats</td><td class="wrapok">Recent volume, trades, fill time, the epoch, live orders</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section-tight">
+  <div class="wrap">
+    <div class="band">
+      <h2>Made to be read by agents</h2>
+      <p><code class="mono">/llms.txt</code> is a short map of this site for language models, and <code class="mono">/agents.md</code> is the full guide in Markdown.</p>
+      <div class="ctas"><a class="btn btn-primary btn-lg" href="/llms.txt">Open llms.txt</a><a class="btn btn-secondary btn-lg" href="/docs/agents">Agents' guide</a></div>
+    </div>
+  </div>
+</section>

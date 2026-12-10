@@ -9,7 +9,9 @@ transactions the page asks the wallet to send, and checks the filler's bond and 
 page before it locks and before it reveals. The page trusts the host that serves it, as any web
 page does; agents can use services/agent.py (or its MCP server), which checks everything itself.
 
-  GET  /                       the page (web/index.html, web/ui.js, web/app.js)
+  GET  /, /trade, /activity, /miners, /developers, /docs[/NAME]   the website's pages
+                               (web/layout.html around web/pages/*.html; docs/*.md as pages)
+  GET  /assets/FILE, /app.js   the pages' styles and scripts
   GET  /api/config             chains, chain ids, contracts and coins
   GET  /api/orders[/ID]        from the gateway
   POST /api/orders             a signed order, passed on to the gateway as it is
@@ -17,6 +19,9 @@ page does; agents can use services/agent.py (or its MCP server), which checks ev
   GET  /api/miners             the miners' scores and weights in this epoch so far (validators set
                                them when it ends) and in the last epoch, and recent trades (cached)
   GET  /api/subnet/N           a subnet: Gamma on or off, its owner's hotkey (a default hotkey)
+  GET  /api/subnets            every subnet: its symbol, Gamma on or off, ours or not (cached)
+  GET  /api/stats              recent volume, trades, miners, price improvement, settle time,
+                               the epoch, and live orders
   GET  /api/estimate?...       what the pool gives now: kind=buy&netuid&chain&token&amount&want, or
                                kind=sell&netuid&asset&amount&chain&token (amounts in whole units)
   GET  /api/holdings/ADDRESS   an address's coins, TAO, and alpha by subnet and hotkey
@@ -36,19 +41,21 @@ Usage: web.py [--port 18100]
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import re
+import statistics
 import threading
 import time
 import traceback
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl
 
 import estimates
 import hashlock as H
 import identity
+import markdown
 import subnets
 from common import CONFIG, MAX_BODY, ROOT, b32, gateway_url, http, hx, log
 
@@ -57,10 +64,28 @@ from nowdus import BT, STAKING, WEI_PER_RAO, WS, calldata, selector, subnet_gamm
 
 NAME = "web"
 WEB = ROOT / "web"
-STATIC = {"/": (WEB / "index.html", "text/html; charset=utf-8"), "/app.js": (WEB / "app.js", "text/javascript; charset=utf-8"),
-          "/ui.js": (WEB / "ui.js", "text/javascript; charset=utf-8"),
+STATIC = {"/app.js": (WEB / "app.js", "text/javascript; charset=utf-8"),
           "/llms.txt": (WEB / "llms.txt", "text/plain; charset=utf-8"),
           "/agents.md": (ROOT / "docs" / "agents.md", "text/markdown; charset=utf-8")}
+ASSET_TYPES = {"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "svg": "image/svg+xml",
+               "json": "application/json"}
+# path: (page file, title, description, script)
+PAGES = {
+    "/": ("home", "nowdus · Swap into Bittensor without giving up custody",
+          ("Buy TAO, alpha or Gamma with USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain, or sell them back. "
+           "Miners compete to fill each order; hash locks settle both sides."), "home"),
+    "/trade": ("trade", "Trade · nowdus", ("Swap a coin on Base, Arbitrum or BNB Chain for TAO, alpha or Gamma, or back, "
+                                          "from your own wallet."), "trade"),
+    "/activity": ("activity", "Activity · nowdus", "Live orders and recent trades.", "activity"),
+    "/miners": ("miners", "Miners · nowdus", "The miners filling orders, their scores and weights this epoch.", "miners"),
+    "/developers": ("developers", "Developers · nowdus", ("Trade from any program: the step API, an MCP server and a "
+                                                         "command-line tool."), "developers"),
+    "/docs": ("docs", "Docs · nowdus", "Guides for traders, agents, miners and validators.", None),
+}
+DOCS = {"agents": ("Trading as an agent", "Orders, signatures, the step API, the CLI and the MCP server.", "bot"),
+        "miners": ("Running a miner", "Fill orders with your own money and earn weight.", "server"),
+        "validators": ("Running a validator", "Score each epoch's trades from the chains and set weights.", "scale")}
+ICONS = json.loads((WEB / "assets" / "icons.json").read_text())
 BUY_STEPS = ("bond", "lock", "reveal", "deliver", "settle")
 SELL_STEPS = ("bond", "lock", "claim", "settle")
 MINERS_EVERY_S = 30
@@ -168,6 +193,92 @@ def api_index(_m, _b):
                  "buy_steps": BUY_STEPS, "sell_steps": SELL_STEPS}
 
 
+# ---------- pages ----------
+
+def icon(name: str) -> str:
+    return ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+            f'stroke-linejoin="round" aria-hidden="true">{ICONS[name]}</svg>')
+
+
+def layout(page: str, title: str, description: str, content: str, script: str | None = None) -> bytes:
+    t = (WEB / "layout.html").read_text()
+    t = t.replace("{{content}}", content).replace("{{scripts}}", f'<script type="module" src="/assets/{script}.js"></script>'
+                                                   if script else "")
+    t = re.sub(r"\{\{on:(\w+)\}\}", lambda m: ' class="on" aria-current="page"' if m.group(1) == page else "", t)
+    t = re.sub(r"\{\{icon:([\w-]+)\}\}", lambda m: icon(m.group(1)), t)
+    logo = (WEB / "assets" / "logo.svg").read_text().strip()
+    return (t.replace("{{logo}}", logo).replace("{{title}}", html.escape(title))
+            .replace("{{description}}", html.escape(description)).replace("{{page}}", page).encode())
+
+
+def page(path: str) -> bytes:
+    name, title, description, script = PAGES[path]
+    content = (WEB / "pages" / f"{name}.html").read_text()
+    if name == "docs":
+        cards = "".join(f'<a class="card feature doc-card" href="/docs/{k}"><div class="ico">{{{{icon:{i}}}}}</div>'
+                        f'<h3>{html.escape(t)}</h3><p>{html.escape(d)}</p><span class="link">Read the guide {{{{icon:right}}}}</span></a>'
+                        for k, (t, d, i) in DOCS.items())
+        content = content.replace("{{doc_cards}}", cards)
+    return layout(name, title, description, content, script)
+
+
+def doc_page(name: str) -> bytes:
+    title, description, _ = DOCS[name]
+    body, toc = markdown.render((ROOT / "docs" / f"{name}.md").read_text())
+    body = body.replace("{{", "&#123;&#123;")
+    nav = "".join(f'<a href="/docs/{k}"{" class=on" if k == name else ""}>{html.escape(t)}</a>' for k, (t, _, _) in DOCS.items())
+    links = "".join(f'<a href="#{hid}"{" class=sub" if n == 3 else ""}>{html.escape(t)}</a>' for n, hid, t in toc)
+    content = (f'<div class="wrap"><div class="docs"><aside class="docs-nav"><h4>Guides</h4><a href="/docs">Overview</a>{nav}'
+               '<h4>Reference</h4><a href="/developers">Developers</a><a href="/api">API index (JSON)</a>'
+               f'<a href="/llms.txt">llms.txt</a></aside><article class="prose">{body}</article>'
+               f'<aside class="docs-toc"><h4>On this page</h4>{links}</aside></div></div>')
+    return layout("docs", f"{title} · nowdus docs", description, content)
+
+
+def not_found() -> bytes:
+    content = ('<section class="section"><div class="wrap center" style="max-width:560px;text-align:center">'
+               '<div class="eyebrow">404</div><h1 style="font-size:44px;margin-top:12px">Page not found</h1>'
+               '<p class="ink-2" style="margin-top:14px;font-size:17px">The page you asked for is not here.</p>'
+               '<div style="margin-top:28px;display:flex;gap:12px;justify-content:center">'
+               '<a class="btn btn-primary btn-lg" href="/">Go home</a><a class="btn btn-secondary btn-lg" href="/trade">Trade</a>'
+               '</div></div></section>')
+    return layout("", "Not found · nowdus", "Page not found", content)
+
+
+_subnets: dict = {"t": 0, "subnets": []}
+
+
+def subnet_list(_m, _b):
+    """Every subnet but the root, with its symbol and whether Gamma is on (cached for a minute)."""
+    if time.time() - _subnets["t"] > 60:
+        import bittensor as bt
+        s = bt.Subtensor(WS)
+        n = int(str(s.query(("SubtensorModule", "TotalNetworks"))))
+        rows = []
+        for i in range(1, n):
+            if not s.query(("SubtensorModule", "NetworksAdded"), [i]):
+                continue
+            sym = s.query(("SubtensorModule", "TokenSymbol"), [i])
+            sym = bytes(sym).decode("utf-8", "replace") if isinstance(sym, (bytes, list, tuple)) else str(sym or "")
+            rows.append({"netuid": i, "symbol": sym, "gamma": subnet_gamma_on(i), "ours": i == identity.NETUID,
+                         "risk": subnets.alpha_risk(i)})
+        _subnets.update(t=time.time(), subnets=rows)
+    return 200, {"subnets": _subnets["subnets"], "service_netuid": H.deployment().get("netuid"), "our_netuid": identity.NETUID}
+
+
+def stats(_m, _b):
+    st, j = http("GET", gateway_url("/orders"))
+    live = None
+    if st == 200:
+        live = sum(1 for o in j.get("orders", []) if o["status"] not in END_STATUSES)
+    return 200, {**_miners.get("stats", {}), "live_orders": live, "t": _miners.get("t")}
+
+
+END_STATUSES = ("settled", "unfilled", "expired", "no_counter_bond", "no_counter_lock", "bad_lock", "bad_counter_lock",
+                "refunded", "cancelled", "filled")
+_heads: list[tuple[float, int]] = []
+
+
 def score_loop() -> None:
     """The miners' table: their scores and weights in this epoch so far, which validators set once
     it ends, and in the last epoch, which they set now; and the trades of the last
@@ -188,12 +299,26 @@ def score_loop() -> None:
             last = validator.epoch_window(s)
             now = (last[1] + 1, head)
             recent = scoring.score(None, bt_from=max(0, head - trades_blocks), bt_to=head)
+            fills = recent["fills"]
             trades = [{k: f.get(k) for k in ("kind", "lock_kind", "netuid", "chain", "token", "usd", "filler_name",
                                               "improvement_pct", "seconds", "credit", "score", "delivery_block")}
-                      for f in recent["fills"][-50:]]
+                      for f in fills[-50:]]
+            tempo = int(str(s.query(("SubtensorModule", "Tempo"), [identity.NETUID])))
+            _heads.append((time.time(), head))
+            del _heads[1:-1]
+            (t0, h0), (t1, h1) = _heads[0], _heads[-1]
+            imps = [f["improvement_pct"] for f in fills if f.get("improvement_pct") is not None]
+            secs = [f["seconds"] for f in fills if f.get("seconds") is not None]
+            stat = {"blocks": trades_blocks, "volume_usd": round(sum(f["usd"] for f in fills), 2), "trades": len(fills),
+                    "miners": len({f["filler"] for f in fills if f.get("filler_name")}),
+                    "improvement_pct": round(statistics.mean(imps), 3) if imps else None,
+                    "median_s": statistics.median(secs) if secs else None,
+                    "block_s": round((t1 - t0) / (h1 - h0), 3) if h1 - h0 >= 10 else None,
+                    "epoch": {"netuid": identity.NETUID, "start": now[0], "next": now[0] + tempo + 1, "tempo": tempo,
+                              "head": head}}
             _miners.clear()
             _miners.update(t=time.time(), netuid=identity.NETUID, window=list(now), miners=rows(*now),
-                           last={"window": list(last), "miners": rows(*last)}, trades=trades[::-1])
+                           last={"window": list(last), "miners": rows(*last)}, trades=trades[::-1], stats=stat)
         except Exception as e:
             _miners.update(error=f"{type(e).__name__}: {e}")
             log(NAME, f"scoring failed: {e}")
@@ -401,6 +526,8 @@ ROUTES = [
     ("GET", r"/api/ss58/(\w+)", ss58),
     ("GET", r"/api/miners", miners),
     ("GET", r"/api/subnet/(\d+)", subnet),
+    ("GET", r"/api/subnets", subnet_list),
+    ("GET", r"/api/stats", stats),
     ("GET", r"/api/estimate", estimate),
     ("GET", r"/api/holdings/(0x[0-9a-fA-F]{40})", holdings),
     ("POST", r"/api/faucet", faucet),
@@ -414,6 +541,7 @@ class Handler(BaseHTTPRequestHandler):
     def _send(self, status: int, data: bytes, ctype: str) -> None:
         self.send_response(status)
         self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; connect-src *; style-src 'self' 'unsafe-inline'")
@@ -425,6 +553,8 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path in STATIC:
             f, ctype = STATIC[path]
             return self._send(200, f.read_bytes(), ctype)
+        if method == "GET" and not path.startswith("/api"):
+            return self._get_site(path.rstrip("/") or "/")
         body = dict(parse_qsl(query))
         if method == "POST":
             n = int(self.headers.get("Content-Length") or 0)
@@ -447,6 +577,20 @@ class Handler(BaseHTTPRequestHandler):
                     log(NAME, f"error on {method} {path}: {e}\n{traceback.format_exc()}")
                     return self._json(500, {"error": "internal error"})
         return self._json(404, {"error": "not found"})
+
+    def _get_site(self, path: str) -> None:
+        html_type = "text/html; charset=utf-8"
+        if path in PAGES:
+            return self._send(200, page(path), html_type)
+        m = re.fullmatch(r"/docs/(\w+)", path)
+        if m and m.group(1) in DOCS:
+            return self._send(200, doc_page(m.group(1)), html_type)
+        if path == "/assets/icons.js":
+            return self._send(200, f"export const ICONS = {json.dumps(ICONS)};\n".encode(), ASSET_TYPES["js"])
+        m = re.fullmatch(r"/assets/([a-z0-9_-]+)\.(css|js|svg|json)", path)
+        if m and (WEB / "assets" / f"{m.group(1)}.{m.group(2)}").is_file():
+            return self._send(200, (WEB / "assets" / f"{m.group(1)}.{m.group(2)}").read_bytes(), ASSET_TYPES[m.group(2)])
+        return self._send(404, not_found(), html_type)
 
     def _json(self, status: int, out) -> None:
         self._send(status, json.dumps(out, default=hx).encode(), "application/json")

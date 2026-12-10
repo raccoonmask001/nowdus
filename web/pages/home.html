@@ -1,0 +1,213 @@
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <span class="eyebrow"><span class="dot"></span>A Bittensor subnet for cross-chain swaps</span>
+      <h1 style="margin-top:18px">Swap into Bittensor.<br><span class="grad">Keep your keys.</span></h1>
+      <p class="lede">Buy TAO, alpha or Gamma with USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain, and sell back the same way. Miners compete to fill your order, and both sides settle with hash locks: nobody else can move your funds.</p>
+      <div class="ctas">
+        <a class="btn btn-primary btn-lg" href="/trade">Start trading {{icon:right}}</a>
+        <a class="btn btn-secondary btn-lg" href="/developers">{{icon:code}} Build with the API</a>
+      </div>
+      <div class="proof">
+        <span>{{icon:shield}} No custody</span>
+        <span>{{icon:lock}} Bonded fillers</span>
+        <span>{{icon:bot}} Agent-ready</span>
+      </div>
+    </div>
+    <div>
+      <div class="card quote-card" id="quote-card">
+        <div class="qc-head"><span class="mute">Live quote</span><span class="live"><span class="dot"></span>From the pool now</span></div>
+        <div class="qc-box">
+          <div class="qc-lbl">You pay</div>
+          <div class="qc-row"><span class="qc-amt" id="q-pay">100</span><span class="badge" id="q-pay-tok"></span></div>
+        </div>
+        <div class="qc-arrow">{{icon:down}}</div>
+        <div class="qc-box">
+          <div class="qc-lbl">You receive about</div>
+          <div class="qc-row"><span class="qc-amt" id="q-get"><span class="skeleton">00.0000</span></span><span class="badge" id="q-get-tok"></span></div>
+        </div>
+        <div class="qc-rows">
+          <div class="drow"><span>Subnet</span><span id="q-subnet">—</span></div>
+          <div class="drow"><span>Network fee</span><span id="q-fee">0.5%</span></div>
+          <div class="drow"><span>Settlement</span><span>Hash-locked, both sides</span></div>
+        </div>
+        <a class="btn btn-primary btn-block btn-lg" href="/trade">Trade now</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section-tight">
+  <div class="wrap">
+    <div class="stats-strip" id="stats">
+      <div class="stat"><div class="label">{{icon:activity}} Recent volume</div><div class="value" id="s-volume">—</div><div class="sub" id="s-volume-sub">last blocks</div></div>
+      <div class="stat"><div class="label">{{icon:check}} Trades settled</div><div class="value" id="s-trades">—</div><div class="sub">same window</div></div>
+      <div class="stat"><div class="label">{{icon:users}} Active miners</div><div class="value" id="s-miners">—</div><div class="sub">filled a trade</div></div>
+      <div class="stat"><div class="label">{{icon:clock}} Median fill time</div><div class="value" id="s-speed">—</div><div class="sub">filler lock after yours</div></div>
+      <div class="stat"><div class="label">{{icon:layers}} Live orders</div><div class="value" id="s-live">—</div><div class="sub"><a class="link" href="/activity">See the order book</a></div></div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="how">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">How it works</span>
+      <h2>Four steps, and you hold the key to each one</h2>
+      <p>Your browser makes a secret and sends only its hash. Each side locks its own funds under that hash, so the trade completes for both or for neither.</p>
+    </div>
+    <div class="grid g4 steps">
+      <div class="card step-card"><div class="n">01</div><h3>Sign an order</h3><p>Choose what to pay and what to get. Your wallet signs the order; the secret never leaves your browser.</p></div>
+      <div class="card step-card"><div class="n">02</div><h3>Miners compete</h3><p>Fillers quote for about two seconds. The best price wins, and the winner posts a bond.</p></div>
+      <div class="card step-card"><div class="n">03</div><h3>Both sides lock</h3><p>You lock your coin. The filler locks TAO, alpha or Gamma for you on Bittensor, under the same hash.</p></div>
+      <div class="card step-card"><div class="n">04</div><h3>Reveal and settle</h3><p>The page checks the filler's lock, then you reveal the secret and receive. Your bond comes back.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="section divider">
+  <div class="wrap split">
+    <div>
+      <span class="eyebrow">Safety</span>
+      <h2 class="h2">No one holds your funds. Not even us.</h2>
+      <p class="ink-2 lead">nowdus has no key that can move a customer's coins. Every trade is two hash locks, one on each chain, and the only way to unlock either is the secret your browser made.</p>
+      <ul class="check-list">
+        <li>{{icon:check}}<span><strong>Your coin stays in a lock you control.</strong> If the filler never locks, it refunds to you after its deadline.</span></li>
+        <li>{{icon:check}}<span><strong>Fillers post bonds.</strong> A side that walks away pays the other side its bond.</span></li>
+        <li>{{icon:check}}<span><strong>Checked before you reveal.</strong> The amount, the recipient, the deadline and finality of the filler's lock are checked first.</span></li>
+        <li>{{icon:check}}<span><strong>Small contracts.</strong> The two lock contracts are short, so they are easy to review line by line.</span></li>
+      </ul>
+    </div>
+    <div class="locks-visual" aria-hidden="true">
+      <div class="card lock-card">
+        <div class="lc-top"><span class="lc-chain"><span id="lv-coin"></span>Your lock · Base</span><span class="pill info">Locked</span></div>
+        <div class="lc-amt">100.00 USDC</div>
+        <div class="lc-row"><span>Payable to</span><span class="mono">filler 0x8f3…a91c</span></div>
+        <div class="lc-row"><span>Hash</span><span class="mono">0x9f2c…71be</span></div>
+        <div class="lc-row"><span>Refunds to you</span><span>after its deadline</span></div>
+      </div>
+      <div class="lv-link"><span>{{icon:link}} same hash, one secret</span></div>
+      <div class="card lock-card">
+        <div class="lc-top"><span class="lc-chain"><span id="lv-bt"></span>Filler's lock · Bittensor</span><span class="pill good">Checked</span></div>
+        <div class="lc-amt">95.21 Gamma</div>
+        <div class="lc-row"><span>Delivers to</span><span class="mono">your coldkey 5F7x…Qe2</span></div>
+        <div class="lc-row"><span>Hash</span><span class="mono">0x9f2c…71be</span></div>
+        <div class="lc-row"><span>Bond</span><span>pays you if it walks away</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section divider">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">Why nowdus</span>
+      <h2>Built like infrastructure, priced by competition</h2>
+    </div>
+    <div class="grid g3">
+      <div class="card feature"><div class="ico">{{icon:trend}}</div><h3>Prices set by competition</h3><p>Every order is an auction between miners. Validators weight each miner by the volume it filled and how much it beat the pool.</p></div>
+      <div class="card feature"><div class="ico">{{icon:globe}}</div><h3>Three chains, five coins</h3><p>Pay with USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain. One EVM wallet works on all of them.</p></div>
+      <div class="card feature"><div class="ico">{{icon:layers}}</div><h3>TAO, alpha or Gamma</h3><p>Get TAO, a subnet's alpha staked on the hotkey you choose, or Gamma credits to spend at a subnet's services.</p></div>
+      <div class="card feature"><div class="ico">{{icon:zap}}</div><h3>Fast fills</h3><p>Fillers are scored on speed, so they lock within seconds of you. The whole trade usually takes under a minute.</p></div>
+      <div class="card feature"><div class="ico">{{icon:bot}}</div><h3>Made for agents</h3><p>Every step is an HTTP call that answers with the transactions to send. There is an MCP server and a CLI too.</p></div>
+      <div class="card feature"><div class="ico">{{icon:eye}}</div><h3>Open scoring</h3><p>Validators score each epoch from the chains alone. No gateway record decides who earns, so anyone can check it.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="section divider">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">Supported</span>
+      <h2>Pay on the chain you already use</h2>
+    </div>
+    <div class="support-grid">
+      <div class="card card-pad">
+        <h3 class="sg-title">Chains</h3>
+        <div class="badge-row" id="sup-chains"></div>
+      </div>
+      <div class="card card-pad">
+        <h3 class="sg-title">Coins you pay or receive</h3>
+        <div class="badge-row" id="sup-coins"></div>
+      </div>
+      <div class="card card-pad">
+        <h3 class="sg-title">On Bittensor</h3>
+        <div class="badge-row" id="sup-bt"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section divider">
+  <div class="wrap split">
+    <div>
+      <span class="eyebrow">For developers and agents</span>
+      <h2 class="h2">Trade from any program in a few calls</h2>
+      <p class="ink-2 lead">Post a signed order, then ask for each step. Every answer says what to send next, or why to wait. Your key signs everything; the service never holds one.</p>
+      <ul class="check-list">
+        <li>{{icon:check}}<span><strong>Step API</strong> over plain HTTP, in any language</span></li>
+        <li>{{icon:check}}<span><strong>MCP server</strong> for agent frameworks</span></li>
+        <li>{{icon:check}}<span><strong>CLI</strong> that runs every check itself and can resume a trade</span></li>
+      </ul>
+      <div class="ctas-row"><a class="btn btn-primary" href="/developers">Developer overview {{icon:right}}</a><a class="btn btn-ghost" href="/docs/agents">Read the guide</a></div>
+    </div>
+    <div class="code">
+      <div class="code-head"><span>Buy Gamma with USDC · step API</span></div>
+<pre><span class="c"># 1. the price to beat</span>
+<span class="k">GET</span>  /api/estimate?kind=buy&amp;amount=25&amp;…
+
+<span class="c"># 2. post the order your key signed</span>
+<span class="k">POST</span> /api/orders
+     <span class="s">{"kind": "pay_in", "hashlock": "0x…", "sig": …}</span>
+
+<span class="c"># 3. ask for each step; send what it returns</span>
+<span class="k">POST</span> /api/buy/<span class="n">ID</span>/bond   <span class="s">{"buyer": "0x…"}</span>
+<span class="c">#  → {"ready": true, "txs": [...], "next": "lock"}</span>
+<span class="k">POST</span> /api/buy/<span class="n">ID</span>/lock … reveal … deliver … settle</pre>
+    </div>
+  </div>
+</section>
+
+<section class="section divider">
+  <div class="wrap split">
+    <div class="card card-pad miner-cta">
+      <div class="feature" style="padding:0"><div class="ico">{{icon:server}}</div></div>
+      <h3 style="margin-top:18px;font-size:22px">Run a miner</h3>
+      <p class="ink-2" style="margin-top:10px">Fill orders with your own TAO and coins, quote better than the pool, and earn weight each epoch. One EVM key is all a filler needs.</p>
+      <div class="ctas-row"><a class="btn btn-secondary" href="/docs/miners">Miner guide</a><a class="btn btn-ghost" href="/miners">Leaderboard {{icon:right}}</a></div>
+    </div>
+    <div class="card card-pad miner-cta">
+      <div class="feature" style="padding:0"><div class="ico">{{icon:scale}}</div></div>
+      <h3 style="margin-top:18px;font-size:22px">Run a validator</h3>
+      <p class="ink-2" style="margin-top:10px">Score each epoch from the chains alone and set weights. Every validator reads the same blocks, so they agree without talking to each other.</p>
+      <div class="ctas-row"><a class="btn btn-secondary" href="/docs/validators">Validator guide</a></div>
+    </div>
+  </div>
+</section>
+
+<section class="section divider" id="faq">
+  <div class="wrap">
+    <div class="section-head">
+      <span class="eyebrow">FAQ</span>
+      <h2>Questions people ask first</h2>
+    </div>
+    <div class="faq">
+      <details><summary>Can nowdus take my funds?{{icon:plus}}</summary><div class="a">No. Your coin sits in a hash lock that only the secret your browser made can open, and only the filler named in the lock can receive it. If the trade does not finish, the lock refunds to you after its deadline.</div></details>
+      <details><summary>What happens if I close the tab mid-trade?{{icon:plus}}</summary><div class="a">The secret is kept in this browser's storage. Open the Trade page again with the same wallet and press Continue next to the trade. Finish before the deadline: if you never reveal, your bond pays the filler.</div></details>
+      <details><summary>What is the bond?{{icon:plus}}</summary><div class="a">Both sides post a small bond (yours is 1% of the trade) when the order is matched. It comes back when the trade settles. A side that walks away after the other locked pays it to that side, so nobody can tie up your funds for free.</div></details>
+      <details><summary>What does it cost?{{icon:plus}}</summary><div class="a">A 0.5% fee on the coin side, plus the filler's spread, which competition keeps small, plus gas on each chain. The page shows what the pool gives now and the least you accept before you sign.</div></details>
+      <details><summary>What is Gamma?{{icon:plus}}</summary><div class="a">Gamma is a credit some subnets accept for their services. Buying Gamma deposits it for your coldkey and hotkey on that subnet, and your hotkey spends it. Subnets turn Gamma on or off themselves.</div></details>
+      <details><summary>Is this live on mainnet?{{icon:plus}}</summary><div class="a">Not yet. This site runs on a local test network with test coins. Addresses, chains and limits will change before launch.</div></details>
+    </div>
+  </div>
+</section>
+
+<section class="section-tight">
+  <div class="wrap">
+    <div class="band">
+      <h2>Make your first swap in under a minute</h2>
+      <p>Connect a wallet, get test coins from the faucet, and buy Gamma with USDC on Base.</p>
+      <div class="ctas"><a class="btn btn-primary btn-lg" href="/trade">Open the app {{icon:right}}</a><a class="btn btn-secondary btn-lg" href="/docs">Read the docs</a></div>
+    </div>
+  </div>
+</section>

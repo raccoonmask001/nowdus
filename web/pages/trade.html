@@ -1,0 +1,81 @@
+<div class="wrap">
+  <div class="trade-layout">
+    <div>
+      <div class="card swap" id="swap">
+        <div id="form">
+          <div class="swap-top">
+            <div class="seg" role="tablist" aria-label="Buy or sell">
+              <button class="on" type="button" data-mode="buy" role="tab">Buy</button>
+              <button type="button" data-mode="sell" role="tab">Sell</button>
+            </div>
+            <button class="icon-btn" id="settings-btn" type="button" title="Slippage" aria-label="Settings">{{icon:sliders}}</button>
+          </div>
+
+          <div class="swap-box">
+            <div class="lbl"><span id="pay-label">You pay</span><span id="pay-bal" class="tnum"></span></div>
+            <div class="row">
+              <input class="amount" id="pay-amount" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount to pay">
+              <button class="asset-btn" id="pay-asset" type="button"></button>
+            </div>
+            <div class="foot"><span id="pay-usd"></span><span id="pay-note"></span></div>
+          </div>
+          <div class="flip-wrap"><button class="flip" id="flip" type="button" title="Switch between buying and selling" aria-label="Switch">{{icon:flip}}</button></div>
+          <div class="swap-gap"></div>
+          <div class="swap-box">
+            <div class="lbl"><span>You receive</span><span id="get-bal" class="tnum"></span></div>
+            <div class="row">
+              <input class="amount" id="get-amount" readonly tabindex="-1" placeholder="0" aria-label="Estimated amount to receive">
+              <button class="asset-btn" id="get-asset" type="button"></button>
+            </div>
+            <div class="foot"><span id="get-usd"></span><span id="get-note"></span></div>
+          </div>
+
+          <div class="details" id="details" hidden>
+            <div class="drow"><span>Rate</span><span id="d-rate">—</span></div>
+            <div class="drow"><span>Least you accept <span class="tip" title="Fillers must quote at least this. Set by your slippage.">{{icon:info}}</span></span><span id="d-min">—</span></div>
+            <div class="drow"><span>Network fee</span><span id="d-fee">—</span></div>
+            <div class="drow"><span>Your bond <span class="tip" title="Posted when matched, returned when the trade settles.">{{icon:info}}</span></span><span id="d-bond">—</span></div>
+            <div class="drow"><span>Settlement</span><span>Hash locks on both chains</span></div>
+          </div>
+
+          <details class="recipient" id="recipient">
+            <summary><span>Delivery</span><span id="recipient-sum" class="ink-2"></span></summary>
+            <div class="fields" id="recipient-fields">
+              <div class="field" id="f-coldkey">
+                <label for="coldkey">Bittensor coldkey</label>
+                <input class="input mono" id="coldkey" autocomplete="off" spellcheck="false" placeholder="your wallet's own account">
+                <div class="hint">Who receives it. Leave empty for the Bittensor account of the wallet you connected.</div>
+              </div>
+              <div class="field" id="f-hotkey">
+                <label for="hotkey" id="hotkey-label">Hotkey</label>
+                <input class="input mono" id="hotkey" autocomplete="off" spellcheck="false">
+                <div class="hint" id="hotkey-hint"></div>
+              </div>
+              <div class="field" id="f-payout" hidden>
+                <label>Paid to</label>
+                <div class="input readonly mono" id="payout"></div>
+                <div class="hint">Sales pay the wallet you connected, on the chain you choose.</div>
+              </div>
+            </div>
+          </details>
+
+          <div id="form-notice"></div>
+          <button class="btn btn-primary btn-lg btn-block cta" id="cta" type="button">Connect wallet</button>
+        </div>
+        <div id="progress" hidden></div>
+      </div>
+      <p class="trade-foot">{{icon:shield}} Your wallet signs everything. The secret that unlocks your trade stays in this browser.</p>
+    </div>
+
+    <aside class="side">
+      <div class="card" id="wallet-card">
+        <div class="card-head"><h3>Wallet</h3><div id="wallet-actions"></div></div>
+        <div class="card-body" id="wallet-body"></div>
+      </div>
+      <div class="card" id="mine">
+        <div class="card-head"><h3>Your trades</h3><span class="mute small">in this browser</span></div>
+        <div class="card-body" id="mine-body"></div>
+      </div>
+    </aside>
+  </div>
+</div>
