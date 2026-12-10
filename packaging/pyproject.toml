@@ -1,0 +1,38 @@
+# The nowdus client on PyPI. packaging/build.py stages this file with the client's modules from
+# services/ and a network file; bump the version here for each release.
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nowdus"
+version = "0.1.0"
+description = "Swap coins on Base, Arbitrum and BNB Chain for TAO, alpha or Gamma on Bittensor, and back, from a shell or an AI agent. Hash-locked: no service holds your funds."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "eth-account>=0.13",
+  "eth-abi>=5",
+  "eth-utils>=4",
+]
+keywords = ["bittensor", "tao", "alpha", "swap", "cross-chain", "hash-lock", "htlc", "agents", "mcp"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Office/Business :: Financial",
+]
+
+[project.scripts]
+nowdus = "nowdus.agent:main"
+nowdus-mcp = "nowdus.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/nowdus"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/nowdus", "README.md", "pyproject.toml"]
