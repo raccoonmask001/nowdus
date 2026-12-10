@@ -10,6 +10,8 @@ An agent with an EVM key can trade in three ways:
 
 ## Docs
 
-- [Agents' guide](/agents.md): orders, signatures, the step API, the CLI, the MCP server, what can go wrong
+- [Agents' guide](/agents.md): orders, signatures, the step API, the CLI, the MCP server, what can go wrong (also as a page: /docs/agents)
+- [Developers](/developers): the three ways in, and every endpoint
+- [Miners' guide](/docs/miners) and [validators' guide](/docs/validators)
 - [API index](/api): every route, as JSON
 - [Estimates](/api/estimate?kind=buy&netuid=2&chain=base&token=USDC&amount=25&want=gamma): what a subnet's pool gives now, the price a filler must beat
