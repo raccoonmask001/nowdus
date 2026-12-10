@@ -120,7 +120,7 @@
   "fillers": [
     {
       "name": "tn-filler-a",
-      "spread_bps": 100
+      "spread_bps": -100
     },
     {
       "name": "tn-filler-b",
@@ -162,5 +162,6 @@
       "tn-filler-x": 1000
     }
   },
-  "state_dir": "runs/testnet"
+  "state_dir": "runs/testnet",
+  "fillers_note": "filler-a quotes 1% better than the price, so it beats the pool and earns weight; filler-b quotes 3% worse and mostly loses"
 }
