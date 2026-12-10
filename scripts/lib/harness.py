@@ -16,9 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "services"))
 
 from bittensor.evm.addresses import h160_to_ss58  # noqa: E402
 from common import USDC, gateway_url, http  # noqa: E402
+from eth_utils import keccak  # noqa: E402
 from nowdus import (  # noqa: E402,F401
     ALPHA,
     BASE,
+    BT,
+    NEURON,
     BASE_RPC,
     CHAIN_CONFIG,
     OUTSIDE,
@@ -112,6 +115,21 @@ def alpha_for_usd(usd: int) -> int:
     """Alpha worth about `usd` dollars at the pool's spot price (the price moves a lot on a localnet)."""
     spot = eth_call(ALPHA, "getAlphaPrice(uint16)", (NETUID,), ("uint256",)) // RAO  # rao of TAO per alpha
     return usdc_to_rao(usd * USDC) * RAO // spot
+
+
+def ensure_miner(acct, name: str) -> int:
+    """Registers a miner on the service's subnet from `acct`'s EVM key, once (fillers must be
+    miners: services/identity.py). The test hotkey is a placeholder derived from the name; a real
+    miner registers its own. Returns the UID."""
+    import identity
+    uid = identity.uid_of(acct.address)
+    if uid is None:
+        hotkey = keccak(text=f"nowdus test miner hotkey {name}")
+        rc = BT.tx(acct, NEURON, "burnedRegister(uint16,bytes32)", (identity.NETUID, hotkey))
+        uid = identity.uid_of(acct.address)
+        check(rc["status_ok"] and uid is not None, f"{name} registered as a miner on subnet {identity.NETUID}")
+    say(f"  {name}: miner UID {uid} on subnet {identity.NETUID}")
+    return uid
 
 
 def fund_bt(acct, tao: float) -> None:
