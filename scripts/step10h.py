@@ -8,7 +8,8 @@ the local chains with a test wallet, and the routes for agents.
   W3  a closed tab: the page stops after locking; reopened, it continues from the browser's storage
       and delivers
   W4  a stranger asks for the buyer's steps: refused
-  W5  the miners' table: filler-a's UID, its fills and its weight
+  W5  the miners' table (this epoch of our subnet so far, or the last): filler-a's UID, its fills
+      and its weight
   W6  a sale in the page's code: alpha for USDC; the wallet signs the order, a bond, the approve
       and the lock, the claim and the bond's settlement; the secret leaves only in the claim
   W7  a TAO sale for USDT on Arbitrum; the tab closes after locking and the reopened page claims
@@ -200,7 +201,8 @@ def w5(k: dict) -> None:
 
     def listed():
         st, m = http("GET", WEB + "/api/miners")
-        return next((x for x in m.get("miners", []) if x["uid"] == uid and x["fills"] >= 2), None)
+        rows = m.get("miners", []) + m.get("last", {}).get("miners", [])  # the trades' epoch may have just ended
+        return next((x for x in rows if x["uid"] == uid and x["fills"] >= 1), None)
     T.wait_for("filler-a in the miners' table", listed, 90)
     x = listed()
     chk(x["weight"] > 0, f"UID {uid}: {x['fills']} fills, {x['usd']:.2f} USD, weight {x['weight']:.4f}")

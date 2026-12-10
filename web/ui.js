@@ -227,8 +227,9 @@ async function refresh() {
         ["", "", "num", "num"]);
     }));
     const m = await api.get("/api/miners");
-    if (m.window) $("window").textContent = `last epoch of subnet ${m.netuid}: blocks ${m.window[0]}–${m.window[1]}`;
-    $("miners").replaceChildren(...(m.miners || []).map((x) =>
+    const view = (m.miners || []).length || !(m.last?.miners || []).length ? { what: "this epoch so far", ...m } : { what: "last epoch", ...m.last };
+    if (view.window) $("window").textContent = `${view.what}, subnet ${m.netuid}: blocks ${view.window[0]}–${view.window[1]}`;
+    $("miners").replaceChildren(...(view.miners || []).map((x) =>
       row([`UID ${x.uid}`, x.fills, x.usd.toFixed(2), x.weight.toFixed(4)], ["", "num", "num", "num"])));
     $("trades").replaceChildren(...(m.trades || []).slice(0, 15).map((t) =>
       row([t.kind === "pay_in" ? `buy ${t.lock_kind}` : "sell", t.netuid, t.usd.toFixed(2), t.filler_name || "",

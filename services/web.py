@@ -14,7 +14,8 @@ page does; agents can use services/agent.py (or its MCP server), which checks ev
   GET  /api/orders[/ID]        from the gateway
   POST /api/orders             a signed order, passed on to the gateway as it is
   GET  /api/ss58/ADDRESS       an ss58 address as a 0x public key (checksum checked)
-  GET  /api/miners             the miners' scores and weights in the validators' window (cached)
+  GET  /api/miners             the miners' scores and weights in this epoch so far (validators set
+                               them when it ends) and in the last epoch, and recent trades (cached)
   GET  /api/subnet/N           a subnet: Gamma on or off, its owner's hotkey (a default hotkey)
   GET  /api/estimate?...       what the pool gives now: kind=buy&netuid&chain&token&amount&want, or
                                kind=sell&netuid&asset&amount&chain&token (amounts in whole units)
@@ -168,20 +169,31 @@ def api_index(_m, _b):
 
 
 def score_loop() -> None:
+    """The miners' table: their scores and weights in this epoch so far, which validators set once
+    it ends, and in the last epoch, which they set now; and the trades of the last
+    `web.trades_blocks` blocks."""
     import scoring
-    window = CONFIG.get("validator", {}).get("window_blocks", 7200)
+    import validator
+    trades_blocks = CONFIG.get("web", {}).get("trades_blocks", 7200)
+
+    def rows(lo: int, hi: int) -> list[dict]:
+        r = scoring.score(None, bt_from=lo, bt_to=hi)
+        return sorted(({"name": e["name"], "uid": e.get("uid"), "fills": e["fills"], "usd": round(e["usd"], 2),
+                        "score": e["score"], "weight": e["weight"]} for e in r["weights"].values()),
+                      key=lambda x: -x["weight"])
     while True:
         try:
             head = BT.block_number()
-            r = scoring.score(None, bt_from=max(0, head - window), bt_to=head)
-            rows = [{"name": e["name"], "uid": e.get("uid"), "fills": e["fills"], "usd": round(e["usd"], 2),
-                     "score": e["score"], "weight": e["weight"]} for e in r["weights"].values()]
+            s = validator.chain()
+            last = validator.epoch_window(s)
+            now = (last[1] + 1, head)
+            recent = scoring.score(None, bt_from=max(0, head - trades_blocks), bt_to=head)
             trades = [{k: f.get(k) for k in ("kind", "lock_kind", "netuid", "chain", "token", "usd", "filler_name",
                                               "improvement_pct", "seconds", "credit", "score", "delivery_block")}
-                      for f in r["fills"][-50:]]
+                      for f in recent["fills"][-50:]]
             _miners.clear()
-            _miners.update(t=time.time(), window=[max(0, head - window), head], netuid=identity.NETUID,
-                           miners=sorted(rows, key=lambda x: -x["weight"]), trades=trades[::-1])
+            _miners.update(t=time.time(), netuid=identity.NETUID, window=list(now), miners=rows(*now),
+                           last={"window": list(last), "miners": rows(*last)}, trades=trades[::-1])
         except Exception as e:
             _miners.update(error=f"{type(e).__name__}: {e}")
             log(NAME, f"scoring failed: {e}")
