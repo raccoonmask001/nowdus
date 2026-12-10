@@ -253,16 +253,17 @@ def w6_w7(k: dict) -> None:
     section("W6 a sale in the page's code: alpha for USDC")
     h0 = holding(acct.address)
     stake = next((x for x in h0["alpha"] if x["netuid"] == NETUID and x["hotkey_hex"] == hx(k["seller_hk"])), None)
-    chk(stake is not None and stake["alpha"] >= 0.01, f"holdings list the wallet's alpha: "
+    alpha = T.alpha_for_usd(20)  # sized in dollars: a localnet's alpha price moves a lot
+    chk(stake is not None and stake["alpha"] * RAO >= alpha, f"holdings list the wallet's alpha: "
         f"{stake and stake['alpha']:.6f} on subnet {NETUID}, hotkey {stake and stake['hotkey'][:10]}…")
     a0 = stake_of(k["seller_hk"], mapped_account(acct.address), NETUID)
     n0 = len(signed_log)
-    r = page("sell", "sell", PARAMS=json.dumps({"netuid": NETUID, "asset": "alpha", "amount": "0.01",
+    r = page("sell", "sell", PARAMS=json.dumps({"netuid": NETUID, "asset": "alpha", "amount": f"{alpha / RAO:.9f}",
                                                  "stakeHotkey": stake["hotkey"], "chain": "base", "token": "USDC"}))
     h1 = holding(acct.address)
     a1 = stake_of(k["seller_hk"], mapped_account(acct.address), NETUID)
     got = h1["coins"]["base"]["USDC"] - h0["coins"]["base"]["USDC"]
-    chk(r.get("status") == "settled" and got > 0 and a0 - a1 >= RAO // 100 - RAO // 1000,
+    chk(r.get("status") == "settled" and got > 0 and a0 - a1 >= alpha * 9 // 10,
         f"sold {(a0 - a1) / RAO:.6f} alpha for {got:.6f} USDC in the page ({r.get('status') or r.get('error')})")
     signed = signed_log[n0:]
     kinds = [s["what"] if s["what"] != "tx" else s["data"][:10] for s in signed]
