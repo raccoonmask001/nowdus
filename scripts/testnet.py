@@ -261,8 +261,10 @@ def subnet() -> int:
     section("our subnet")
     netuid = _owned_netuid(hk)
     if netuid is None:
-        say(f"  registering, owner {ck} (the lock costs about "
-            f"{int.from_bytes(storage('SubtensorModule', 'NetworkLastLockCost') or bytes(8), 'little') / RAO:g} TAO or more)")
+        lock = int.from_bytes(storage('SubtensorModule', 'NetworkLastLockCost') or bytes(8), 'little') / RAO
+        if not REHEARSAL and lock > SUB.get("max_lock_tao", 10):  # a test chain's lock is about 1 TAO
+            raise SystemExit(f"a subnet costs {lock:g} TAO here: is {CONFIG['bittensor_rpc']} a test chain?")
+        say(f"  registering, owner {ck} (the lock costs about {lock:g} TAO or more)")
         ok, out = btcli_try("tx", "register-subnet", "-w", f"{P}-owner", "-H", "default", "-y")
         netuid = _owned_netuid(hk)
         if netuid is None:
