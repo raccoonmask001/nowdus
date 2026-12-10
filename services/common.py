@@ -14,13 +14,22 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+# Installed from PyPI, the client ships with the network it trades on (network.json beside this
+# file: the client's part of the config and the deployment's addresses) and keeps its state in
+# ~/.nowdus. In the repository, the config is in config/ and the state in runs/.
+NETWORK_FILE = HERE / "network.json"
+PACKAGED = NETWORK_FILE.is_file()
+if not PACKAGED:
+    sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
-CONFIG_FILE = Path(os.environ.get("NOWDUS_CONFIG") or ROOT / "config" / "nowdus.json")
+CONFIG_FILE = Path(os.environ.get("NOWDUS_CONFIG") or (NETWORK_FILE if PACKAGED else ROOT / "config" / "nowdus.json"))
 CONFIG = json.loads(CONFIG_FILE.read_text())
-STATE_DIR = ROOT / CONFIG.get("state_dir", "runs")  # deployment, gateway, keeper and validator state
-STATE_DIR.mkdir(parents=True, exist_ok=True)
+# deployment, gateway, keeper and validator state
+STATE_DIR = (Path(os.environ.get("NOWDUS_HOME") or "~/.nowdus").expanduser() if PACKAGED
+             else ROOT / CONFIG.get("state_dir", "runs"))
+STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
 USDC = 10**6  # mock USDC base units per dollar
 RAO = 10**9
 
@@ -131,7 +140,7 @@ def http(method: str, url: str, body: dict | None = None, timeout: float = 60) -
 
 def gateway_url(path: str) -> str:
     g = CONFIG["gateway"]
-    return f"http://{g['host']}:{g['port']}{path}"
+    return (g.get("url") or f"http://{g['host']}:{g['port']}").rstrip("/") + path
 
 
 # ---------- signed requests ----------

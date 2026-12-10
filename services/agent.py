@@ -41,7 +41,7 @@ import hl_client as C
 from common import gateway_url, http, hx
 from eth_account import Account
 
-from nowdus import ALPHA, RAO, eth_call, mapped_account, pub, sim_mint_gamma, ss58_of
+from chain import ALPHA, RAO, eth_call, mapped_account, pub, sim_mint_gamma, ss58_of
 
 STATE = Path(os.environ.get("NOWDUS_STATE") or Path.home() / ".nowdus" / "trades")
 

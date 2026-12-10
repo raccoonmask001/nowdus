@@ -19,7 +19,7 @@ from __future__ import annotations
 import time
 
 from common import CONFIG
-from nowdus import ALPHA, BT, SUBNET
+from chain import ALPHA, BT, SUBNET
 
 CFG = CONFIG.get("subnets", {})
 REGISTRATIONS = CFG.get("watch_registrations", 1)  # watch when this many registrations reach the limit

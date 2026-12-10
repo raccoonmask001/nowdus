@@ -201,7 +201,9 @@ class Keeper:
 
 
 def main() -> None:
-    from nowdus import evm_key
+    """The repository's own keeper, with a local test key. The CLI's `keeper` command runs one for a
+    trader's key."""
+    from nowdus import evm_key  # repository only
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", default="keeper")
     ap.add_argument("--every", type=float, default=1.0)

@@ -9,6 +9,7 @@ minute.
 Configure it in an MCP client as a stdio server, for example:
   {"command": "/path/to/nowdus/.venv/bin/python", "args": ["/path/to/nowdus/services/mcp_server.py"],
    "env": {"NOWDUS_KEY_FILE": "/path/to/key", "NOWDUS_CONFIG": "/path/to/config.json"}}
+or, installed from PyPI (pip install nowdus), {"command": "nowdus-mcp", "env": {"NOWDUS_KEY_FILE": "/path/to/key"}}.
 """
 
 from __future__ import annotations
@@ -136,7 +137,8 @@ def main() -> int:
     proto = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(2, 1)
     sys.stdout = sys.stderr
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    if not __package__:  # run as a script from the repository; installed, it is a package module
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     for line in sys.stdin:
         if not line.strip():
             continue

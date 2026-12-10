@@ -21,7 +21,7 @@ from common import CONFIG, STATE_DIR, b32, hx
 from eth_abi import decode, encode
 from eth_utils import keccak
 
-from nowdus import BT, CHAIN_CONFIG, OUTSIDE, RAO as RAO_PER_TAO, STAKING, calldata, gamma_deposit, hotkey_owner, \
+from chain import BT, CHAIN_CONFIG, OUTSIDE, RAO as RAO_PER_TAO, STAKING, calldata, gamma_deposit, hotkey_owner, \
     mapped_account, selector, sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, stake_of, subnet_gamma_on
 
 DEPLOY_FILE = STATE_DIR / "hashlock-deploy.json"
@@ -69,6 +69,10 @@ NATIVE = "0x" + "00" * 20
 
 
 def deployment() -> dict:
+    """The contracts' addresses: in the network file the installed client ships with, or in the
+    file the deployment wrote."""
+    if "deployment" in CONFIG:
+        return CONFIG["deployment"]
     return json.loads(DEPLOY_FILE.read_text())
 
 
@@ -77,8 +81,8 @@ _dep = {"mtime": None, "dep": None}
 
 def _deployed() -> dict:
     """The deployment, read again only when its file changes."""
-    m = DEPLOY_FILE.stat().st_mtime
-    if _dep["mtime"] != m:
+    m = None if "deployment" in CONFIG else DEPLOY_FILE.stat().st_mtime
+    if _dep["dep"] is None or _dep["mtime"] != m:
         _dep.update(mtime=m, dep=deployment())
     return _dep["dep"]
 

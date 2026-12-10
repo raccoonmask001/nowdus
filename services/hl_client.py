@@ -24,7 +24,7 @@ import hashlock as H
 import subnets
 from common import b32, gateway_url, http, hx, log, post_signed
 
-from nowdus import BT, OUTSIDE, STAKING, WEI_PER_RAO
+from chain import BT, OUTSIDE, STAKING, WEI_PER_RAO
 
 GAS_FOR_FAILING_DELIVER = 1_000_000  # so a deliver that would revert is sent and recorded, not refused
 

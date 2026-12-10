@@ -18,7 +18,7 @@ import time
 
 from common import CONFIG
 
-from nowdus import BT, CHAIN_CONFIG, OUTSIDE
+from chain import BT, CHAIN_CONFIG, OUTSIDE
 
 # twox128("SubtensorModule") + twox128("TaoUsdPrice"): the storage key of the TAO/USD price, a
 # struct of three little-endian u64s (accepted price, latest feed, block of the latest feed).
