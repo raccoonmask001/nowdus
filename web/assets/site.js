@@ -69,9 +69,9 @@ export function duration(s) {
 // ---------- coins and chains ----------
 export const CHAINS = {
   base: { name: "Base", color: "#0052ff", glyph: "" },
-  arbitrum: { name: "Arbitrum", color: "#213147", glyph: "A", ink: "#28a0f0" },
+  arbitrum: { name: "Arbitrum", color: "#213147", glyph: "A", ink: "#5fb8ff" },
   bsc: { name: "BNB Chain", color: "#f0b90b", glyph: "B", ink: "#1a1400" },
-  bittensor: { name: "Bittensor", color: "#0b0d12", glyph: "τ", ink: "#e8ebf1" },
+  bittensor: { name: "Bittensor", color: "#0b0d12", glyph: "τ", ink: "#ffffff" },
 };
 const TOKENS = {
   USDC: { color: "#2775ca", glyph: "$", name: "USD Coin" },
@@ -79,9 +79,9 @@ const TOKENS = {
   DAI: { color: "#f5ac37", glyph: "◈", name: "Dai", ink: "#2a1a00" },
   ETH: { color: "#627eea", glyph: "Ξ", name: "Ether" },
   BNB: { color: "#f0b90b", glyph: "B", name: "BNB", ink: "#1a1400" },
-  TAO: { color: "#11141b", glyph: "τ", name: "TAO", ink: "#e8ebf1", ring: true },
-  alpha: { color: "linear-gradient(135deg,#3ee6c1,#5b8cff)", glyph: "α", name: "Alpha", ink: "#04121a" },
-  gamma: { color: "linear-gradient(135deg,#a78bfa,#6d5dfc)", glyph: "γ", name: "Gamma" },
+  TAO: { color: "#0b0d12", glyph: "τ", name: "TAO" },
+  alpha: { color: "#0d9488", glyph: "α", name: "Alpha" },
+  gamma: { color: "#7c4dff", glyph: "γ", name: "Gamma" },
 };
 export const ASSET_NAME = { gamma: "Gamma", alpha: "alpha", tao: "TAO" };
 export const chainName = (c) => CHAINS[c]?.name || c;
@@ -90,9 +90,8 @@ export const tokenName = (t) => TOKENS[t]?.name || t;
 export function tok(symbol, chain = null, size = "") {
   const t = TOKENS[symbol] || TOKENS[symbol?.toUpperCase?.()] || { color: "#334", glyph: (symbol || "?")[0] };
   const c = chain && CHAINS[chain];
-  const ring = t.ring ? "box-shadow:inset 0 0 0 1.5px rgba(232,235,241,.35);" : "";
   const sub = c ? `<span class="chain c" style="background:${c.color};color:${c.ink || "#fff"}">${c.glyph}</span>` : "";
-  return `<span class="tok ${size}"><span class="c" style="background:${t.color};color:${t.ink || "#fff"};${ring}">${t.glyph}</span>${sub}</span>`;
+  return `<span class="tok ${size}"><span class="c" style="background:${t.color};color:${t.ink || "#fff"}">${t.glyph}</span>${sub}</span>`;
 }
 
 export function chainBadge(chain, size = "tok-sm") {
