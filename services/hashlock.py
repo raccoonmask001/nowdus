@@ -661,7 +661,9 @@ def settle_bond_if_due(acct, dep: dict, chain: str, bid: bytes) -> dict | None:
         return None
     try:
         return evm(chain).tx(acct, c, "settleBond(bytes32)", (b32(bid),))
-    except RuntimeError:  # refused when sent: a keeper or the other side may have paid it out just now
-        if call_error(evm(chain), c, acct.address, "settleBond(bytes32)", (b32(bid),)):
+    except RuntimeError as e:  # refused when sent: a keeper or the other side paid it out just now, or
+        # its payout is pending (gas is estimated on the pending block; the check above read the last one)
+        if (any(s[2:] in str(e) for s, n in ERRORS.items() if n in ("BadBond", "BondOpen"))
+                or call_error(evm(chain), c, acct.address, "settleBond(bytes32)", (b32(bid),))):
             return None
         raise
