@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -295,9 +296,20 @@ def w8(k: dict) -> None:
         llms = r.read().decode()
     with urllib.request.urlopen(WEB + "/agents.md") as r:
         guide = r.read().decode()
+    with urllib.request.urlopen(WEB + "/llms-full.txt") as r:
+        full = r.read().decode()
+    links = re.findall(r"\]\((http[^)]+)\)", llms)
+    dead = []
+    for u in links:
+        try:
+            urllib.request.urlopen(u.replace("0xADDRESS", "0x" + "00" * 19 + "01")).close()
+        except OSError:
+            dead.append(u)
     chk(st == 200 and any("/api/sell/ID/STEP" in x for x in idx["routes"]) and idx["sell_steps"] == ["bond", "lock", "claim", "settle"]
-        and llms.startswith("# nowdus") and "/agents.md" in llms and "step" in guide.lower(),
-        f"/api lists {len(idx.get('routes', []))} lines of routes; /llms.txt and /agents.md are served")
+        and llms.startswith("# nowdus\n\n> ") and "## Optional" in llms and "/docs/agents.md" in llms and "step" in guide.lower()
+        and full.startswith(llms) and "# Running a validator" in full and len(links) >= 10 and not dead,
+        f"/api lists {len(idx.get('routes', []))} lines of routes; /llms.txt links {len(links)} pages, all served"
+        f"{'' if not dead else ' (dead: ' + ', '.join(dead) + ')'}; /llms-full.txt and /agents.md are served")
     q = f"kind=buy&netuid={NETUID}&chain=base&token=USDC&amount=25&want=gamma"
     st1, e1 = http("GET", WEB + f"/api/estimate?{q}")
     st2, e2 = http("GET", WEB + f"/api/estimate?kind=sell&netuid={NETUID}&asset=alpha&amount=0.01&chain=base&token=USDC")
