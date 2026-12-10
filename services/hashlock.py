@@ -659,4 +659,9 @@ def settle_bond_if_due(acct, dep: dict, chain: str, bid: bytes) -> dict | None:
     c = contract(dep, chain)
     if call_error(evm(chain), c, acct.address, "settleBond(bytes32)", (b32(bid),)):
         return None
-    return evm(chain).tx(acct, c, "settleBond(bytes32)", (b32(bid),))
+    try:
+        return evm(chain).tx(acct, c, "settleBond(bytes32)", (b32(bid),))
+    except RuntimeError:  # refused when sent: a keeper or the other side may have paid it out just now
+        if call_error(evm(chain), c, acct.address, "settleBond(bytes32)", (b32(bid),)):
+            return None
+        raise
