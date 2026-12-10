@@ -35,7 +35,9 @@ import traceback
 
 import hashlock as H
 import identity
-from common import CONFIG, RAO, USDC, b32, gateway_url, http, hx, log
+import subnets
+from common import CONFIG, RAO, USDC, b32, gateway_url, http, hx, log, post_signed
+from keeper import Keeper
 
 from nowdus import (ALPHA, BT, OUTSIDE, STAKING, TAO_USD_PRICE, WEI_PER_RAO, eth_call, evm_key, mapped_account,
                     sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, stake_of)
@@ -123,11 +125,14 @@ def quote_pay_in(o: dict) -> dict | None:
     body = {"filler": NAME, "uid": UID, "payee": key.address, "locker": key.address}
     if want == "tao":
         return {**body, "out": rao}
+    risk = subnets.alpha_risk(netuid)  # no alpha lock where alpha could get stuck; Gamma from TAO still works
     if want == "alpha":
+        if risk:
+            return None
         out = eth_call(ALPHA, "simSwapTaoForAlpha(uint16,uint64)", (netuid, rao), ("uint256",))
         return {**body, "out": out} if out else None
     # Gamma: it commits to lock at least `lock_amount` (with a cushion), named in the buyer's bond.
-    if not opt.no_inventory:
+    if not opt.no_inventory and not risk:
         alpha = alpha_worth(netuid, rao)
         lock = alpha * (10_000 + CUSHION_BPS) // 10_000 + 1
         for hk in inventory.get(netuid, ()):
@@ -139,8 +144,35 @@ def quote_pay_in(o: dict) -> dict | None:
     return {**body, "out": sim[2], "lock_amount": rao * (10_000 + CUSHION_BPS) // 10_000 + 1} if sim else None
 
 
+TERMS = ("kind", "netuid", "chain", "token", "amount", "want", "coldkey", "hotkey", "asset", "alpha", "tao",
+         "stake_hotkey", "hashlock")
+
+
+def award_is_ours(o: dict) -> str | None:
+    """Why the award is not what this filler quoted, or None. Anyone could post a quote under our
+    name, so we execute only our own terms, on the order as it was when we quoted."""
+    q, a = plans.get(o["id"]), o["award"]
+    if not q:
+        return "we have no quote for this order"
+    if any(o.get(k) != q["_order"].get(k) for k in TERMS):
+        return "the order changed since we quoted"
+    me = key.address.lower()
+    if o["kind"] == "pay_in":
+        kind = "alpha_to_gamma" if q.get("via") == "alpha_to_gamma" else \
+            {"gamma": "tao_to_gamma", "alpha": "alpha", "tao": "tao"}[o["want"]]
+        if a["payee"].lower() != me or a["locker"].lower() != me:
+            return "the award names another key"
+        if a["out"] > q["out"] or (a.get("lock_amount") or 0) > (q.get("lock_amount") or 0):
+            return f"the award promises more than we quoted ({a['out']} > {q['out']})"
+        if a["lock_kind"] != kind or (kind == "alpha_to_gamma" and a.get("stake_hotkey") != q["stake_hotkey"]):
+            return "the award locks another way than we quoted"
+    elif a["payer"].lower() != me or b32(a["deliver_to"]) != mirror or a["amount"] > q["amount_out"]:
+        return f"the award pays more, or with another key, than we quoted ({a['amount']} > {q['amount_out']})"
+    return None
+
+
 def quote(o: dict) -> None:
-    if H.order_usd(o) > H.MAX_USD * 10**6:
+    if H.order_usd(o) > H.MAX_USD * 10**6 or subnets.order_risk(o):
         return
     if o["kind"] == "pay_in":
         body = quote_pay_in(o)
@@ -152,8 +184,9 @@ def quote(o: dict) -> None:
             body = {"filler": NAME, "uid": UID, "amount_out": out, "payer": key.address, "deliver_to": hx(mirror)}
     if not body:
         return
+    body["_order"] = {k: o.get(k) for k in TERMS}
     plans[o["id"]] = body
-    st, _ = http("POST", gateway_url(f"/orders/{o['id']}/quote"), {k: v for k, v in body.items() if k[0] != "_"})
+    st, _ = post_signed(key, f"/orders/{o['id']}/quote", {k: v for k, v in body.items() if k[0] != "_"})
     log(NAME, f"quoted {o['kind']} {o['id']}: {body.get('out') or body.get('amount_out')} {body.get('via', '')} ({st})")
 
 
@@ -169,12 +202,16 @@ def wait_order(oid: str, statuses: tuple, timeout: float) -> dict | None:
 def fill_pay_in(o: dict) -> None:
     a, h, netuid, chain = o["award"], b32(o["hashlock"]), o["netuid"], o["chain"]
     p, legs = H.plan(o), H.legs(dep, o)
+    err = award_is_ours(o)
+    if err:
+        raise RuntimeError(f"not bonding for {o['id']}: {err}")
     # 1. The buyer's bond on Bittensor on our lock to come; 2. ours on the buyer's lock to come.
     ok = H.wait(lambda: H.check_bond(dep, legs["counter"], a["bonds"]["customer"] * 9 // 10, p["customer_window"],
                                      H.bt_now() + p["step"]) is None, p["step"], 0.3)
     if not ok:
         raise RuntimeError(f"not bonding for {o['id']}: {H.check_bond(dep, legs['counter'], 0, p['customer_window'], 0)}")
-    blocked = H.token_blocked(dep, chain, o["token"], [o["buyer"], key.address]) or H.bonds_fair(o, "counter")
+    blocked = H.token_blocked(dep, chain, o["token"], [o["buyer"], key.address]) or H.bonds_fair(o, "counter") \
+        or subnets.order_risk(o)
     if blocked:
         raise RuntimeError(f"not bonding for {o['id']}: {blocked}")
     bond_on(legs["customer"], a["bonds"]["counter"], p["counter_window"], H.base_now(chain) + 2 * p["step"])
@@ -191,7 +228,7 @@ def fill_pay_in(o: dict) -> None:
                             chain=chain)
     if not err and not H.wait_final(dep, chain, base_id, p["step"]):
         err = "the buyer's lock is not final"
-    err = err or H.too_late_to_lock(dep, o)
+    err = err or H.too_late_to_lock(dep, o) or subnets.order_risk(o)
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
     # 4. Lock on Bittensor, at least what the buyer's bond names.
@@ -278,15 +315,16 @@ def settle_later(legs: dict, after_s: float) -> None:
 def fill_cash_out(o: dict) -> None:
     a, h, netuid, chain = o["award"], b32(o["hashlock"]), o["netuid"], o["chain"]
     p, legs = H.plan(o), H.legs(dep, o)
-    if b32(a["deliver_to"]) != mirror:
-        raise RuntimeError(f"not bonding for {o['id']}: the award delivers to another coldkey")
+    err = award_is_ours(o)
+    if err:
+        raise RuntimeError(f"not bonding for {o['id']}: {err}")
     # 1. The seller's bond on the coin's chain on our lock to come; 2. ours on Bittensor on its lock.
     ok = H.wait(lambda: H.check_bond(dep, legs["counter"], a["bonds"]["customer"] * 9 // 10, p["customer_window"],
                                      H.base_now(chain) + p["step"]) is None, p["step"], 0.3)
     if not ok:
         raise RuntimeError(f"not bonding for {o['id']}: {H.check_bond(dep, legs['counter'], 0, p['customer_window'], 0)}")
     blocked = H.token_blocked(dep, chain, o["token"], [o["payout"], key.address]) or \
-        H.bonds_fair(o, "counter", a["amount"])
+        H.bonds_fair(o, "counter", a["amount"]) or subnets.order_risk(o)
     if blocked:
         raise RuntimeError(f"not bonding for {o['id']}: {blocked}")
     bond_on(legs["customer"], a["bonds"]["counter"], p["counter_window"], H.bt_now() + 2 * p["step"])
@@ -302,7 +340,7 @@ def fill_cash_out(o: dict) -> None:
     err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["counter_life"] + p["margin"])
     if not err and not H.wait_final(dep, "bittensor", bt_id, p["step"]):
         err = "the seller's lock is not final"
-    err = err or H.too_late_to_lock(dep, o)
+    err = err or H.too_late_to_lock(dep, o) or subnets.order_risk(o)
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
     # 4. Lock the coin for the seller.
@@ -351,6 +389,11 @@ def main() -> None:
     mode = "NEVER LOCKS (failure test)" if opt.never_lock else "fills"
     log(NAME, f"EVM {key.address}, mirror coldkey {hx(mirror)}, miner UID {UID} on subnet {identity.NETUID}, "
               f"spread {SPREAD} bps, {mode}, hash locks")
+    # Its own keeper, for its own trades: claims with public secrets, refunds, bonds, even after a
+    # restart and with no one else's keeper running. It sends with the same locks as the fills.
+    own = Keeper(f"{NAME}-keeper", key, dep, only={key.address, hx(mirror)},
+                 send_locks={"bittensor": send_lock["bt"], **{c: send_lock[c] for c in OUTSIDE}})
+    threading.Thread(target=own.run, daemon=True).start()
     while True:
         time.sleep(0.3)
         st, r = http("GET", gateway_url("/orders"))

@@ -1,12 +1,14 @@
 {
   "note": "Local prototype only. Chains: the local Subtensor chain, and anvil instances standing in for Base, Arbitrum and BSC (local chain ids; token decimals as on the real chains). Prices are fixed test values.",
   "bittensor_rpc": "http://127.0.0.1:19944",
-  "gateway": {"host": "127.0.0.1", "port": 18090, "quote_window_s": 2.0, "lock_window_s": 60},
+  "gateway": {"host": "127.0.0.1", "port": 18090, "quote_window_s": 2.0, "lock_window_s": 60, "auth": true,
+              "online_s": 10},
   "escrow": {"fee_bps": 50},
   "timing": {"step_s": 30, "window_s": 30, "claim_s": 60, "safe_s": 30, "margin_s": 180},
   "bonds": {"customer_bps": 100, "counter_bps": 50},
   "limits": {"max_usd": 5000},
   "identity": {"netuid": 2, "required": true},
+  "subnets": {"watch_registrations": 1, "watch_lowest": 3, "cache_s": 12},
   "bittensor": {"finality": "finalized"},
   "prices_usd": {"USDC": 1, "USDT": 1, "DAI": 1, "ETH": 3000, "BNB": 600},
   "chains": {

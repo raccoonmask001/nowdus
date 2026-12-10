@@ -30,6 +30,12 @@ how much. Orders above the size cap are refused. A party that walks away from tr
 for an hour: its quotes are ignored, or its orders refused. Its bonds already cost it money. A
 filler must be a miner of the service's subnet, registered from the EVM key it quotes with
 (identity.py), so a strike can't be shed with a fresh key.
+
+Every request that changes something is signed by the key it speaks for (common.signed): an order
+by its buyer or seller, a quote by the filler's key, a cancel by the order's owner. So no one can
+quote at another filler's price or earn another party strikes. A resting seller is matched only
+while it says, signed, that it is online (`online_s`). The gateway takes no alpha order on a subnet
+where alpha could get stuck (subnets.py).
 """
 
 from __future__ import annotations
@@ -41,7 +47,8 @@ import time
 
 import hashlock as H
 import identity
-from common import CONFIG, ROOT, JsonServer, b32, hx, log
+import subnets
+from common import CONFIG, ROOT, JsonServer, b32, hx, log, signer
 from eth_utils import to_checksum_address
 
 from nowdus import BT, sim_mint_gamma_with_stake
@@ -60,6 +67,15 @@ DONE = ("settled", "unfilled", "expired", "no_counter_bond", "no_counter_lock", 
 dep = H.deployment()
 orders: dict[str, dict] = {}
 mu = threading.RLock()
+
+
+AUTH = CONFIG["gateway"].get("auth", True)  # every request that changes something is signed
+ONLINE_S = CONFIG["gateway"].get("online_s", 10)  # a resting seller is matched only if seen this recently
+
+
+def signed_by(path: str, b: dict, addr: str | None) -> bool:
+    """Whether the request was signed by `addr`'s key (always true with auth off, in tests only)."""
+    return not AUTH or bool(addr) and signer(path, b) == addr.lower()
 
 
 def strike(addr: str, why: str) -> None:
@@ -122,11 +138,16 @@ def create(_m, b: dict):
     else:
         return 400, {"error": "kind must be pay_in or cash_out"}
     who = o.get("buyer") or o.get("seller")
+    if not signed_by("/orders", b, who):  # no one can place an order, and earn it strikes, in another's name
+        return 401, {"error": "the order must be signed by its buyer's or seller's key"}
     if struck_out(who):
         return 403, {"error": "this address walked away from recent trades; try again later"}
     usd = H.order_usd(o)
     if usd > H.MAX_USD * 10**6:
         return 400, {"error": f"order is {usd / 1e6:,.2f} USD; the limit is {H.MAX_USD:,} USD per order"}
+    risk = subnets.order_risk(o)
+    if risk:
+        return 400, {"error": f"{risk}; try TAO or Gamma, or later"}
     with mu:
         orders[o["id"]] = o
         set_status(o, "open")
@@ -155,6 +176,8 @@ def quote(m, b: dict):
         if not o or o["status"] != "open":
             return 409, {"error": "order not open for quotes"}
         addr = b.get("locker") or b.get("payer")
+        if not signed_by(f"/orders/{o['id']}/quote", b, addr):  # no quote in another filler's name
+            return 401, {"error": "the quote must be signed by the key that locks (pay_in) or pays (cash_out)"}
         if addr and struck_out(addr):
             return 403, {"error": "this filler walked away from recent trades; quotes ignored for now"}
         # A filler is a miner of the service's subnet, registered from the EVM key it locks with,
@@ -182,15 +205,33 @@ def list_strikes(_m, _b):
 
 
 def cancel(m, _b):
-    """Withdraw an order that is still open or resting. (Prototype: no authentication; in
-    production the order's owner signs this.)"""
+    """Withdraw an order that is still open or resting; signed by its buyer or seller."""
     with mu:
         o = orders.get(m.group(1))
         if not o or o["status"] not in ("open", "resting"):
             return 409, {"error": "only open or resting orders can be cancelled"}
+        if not signed_by(f"/orders/{o['id']}/cancel", _b, o.get("buyer") or o.get("seller")):
+            return 401, {"error": "only the order's buyer or seller can cancel it"}
         set_status(o, "cancelled", remaining_alpha=o.get("remaining_alpha"))
         save()
     return 200, o
+
+
+def online(m, b: dict):
+    """A resting seller says it is online to lock for matches: signed by the seller, with a fresh
+    time `t`. Sellers not seen for ONLINE_S are not matched (a buyer's trade would wait for a lock
+    that never comes)."""
+    with mu:
+        o = orders.get(m.group(1))
+        if not o or o["kind"] != "cash_out" or o["status"] not in ("resting", "filled"):
+            return 409, {"error": "not a resting order"}
+        if not signed_by(f"/orders/{o['id']}/online", b, o["seller"]):
+            return 401, {"error": "only the order's seller can say it is online"}
+        t = float(b.get("t") or 0)
+        if abs(t - time.time()) > 30 or t <= o.get("online_t", 0):
+            return 400, {"error": "t must be the current time, later than the last"}
+        o.update(online_t=t, online_at=time.time())
+    return 200, {"ok": True}
 
 
 # ---------- auction and matching ----------
@@ -205,7 +246,8 @@ def match_candidate(o: dict) -> dict | None:
     to_seller = o["amount"] * (10_000 - FEE_BPS) // 10_000
     for co in orders.values():
         if (co["kind"] != "cash_out" or co["status"] != "resting" or co["netuid"] != o["netuid"]
-                or co["chain"] != o["chain"] or co["token"] != o["token"] or not co["min_amount"]):
+                or co["chain"] != o["chain"] or co["token"] != o["token"] or not co["min_amount"]
+                or time.time() - co.get("online_at", 0) > ONLINE_S):
             continue
         if o["want"] == "alpha" and co["stake_hotkey"] != o["hotkey"]:
             continue
@@ -226,9 +268,13 @@ def match_candidate(o: dict) -> dict | None:
 
 
 def award_pay_in(o: dict) -> None:
-    fillers = sorted(o["quotes"], key=lambda q: -q["out"])
+    quotes = o["quotes"]
+    alpha_risk = subnets.alpha_risk(o["netuid"]) if o["want"] == "gamma" else None
+    if alpha_risk:  # Gamma only from TAO: no alpha lock on a subnet where alpha could get stuck
+        quotes = [q for q in quotes if q.get("via") != "alpha_to_gamma"]
+    fillers = sorted(quotes, key=lambda q: -q["out"])
     best_filler = fillers[0] if fillers else None
-    m = match_candidate(o)
+    m = None if alpha_risk else match_candidate(o)
     use_match = bool(m) and (not best_filler or m["out"] >= best_filler["out"])
     if use_match:
         w = {"by": f"match:{m['cash_out']}", "payee": m["payee"], "locker": m["locker"], "out": m["out"],
@@ -312,7 +358,10 @@ def follow(o: dict) -> bool:
                 legs = H.legs(dep, o)
                 bonded = {k: H.get_bond(dep, leg["chain"], H.bond_id(leg["depositor"], leg["id"]))["exists"]
                           for k, leg in legs.items()}
-                if bonded["counter"] and not bonded["customer"]:
+                risk = subnets.order_risk(o)  # stopping because alpha could get stuck is no fault
+                if risk:
+                    set_status(o, "expired", reason=f"stopped before locking: {risk}")
+                elif bonded["counter"] and not bonded["customer"]:
                     set_status(o, "no_counter_bond", reason="the other side did not bond, so the customer did not lock")
                     strike(counter, f"did not bond for {o['id']}")
                 else:
@@ -343,10 +392,13 @@ def follow(o: dict) -> bool:
             exists = H.base_lock(dep, base_id, chain)["exists"]
         if not exists:
             if now > o["history"][-1]["t"] + p["lock_by"]:
-                set_status(o, "no_counter_lock", reason="the other side did not lock in time; the customer's lock "
-                                                        "goes back to it after its deadline")
+                risk = subnets.order_risk(o)
+                set_status(o, "no_counter_lock", reason=(f"the other side stopped: {risk}" if risk else
+                                                         "the other side did not lock in time") +
+                           "; the customer's lock goes back to it after its deadline")
                 release_match(o, "no_counter_lock")
-                strike(counter, f"did not lock for {o['id']}")
+                if not risk:
+                    strike(counter, f"did not lock for {o['id']}")
                 return True
             return False
         if second == "bt":
@@ -420,5 +472,6 @@ if __name__ == "__main__":
         ("GET", r"/orders/(\w+)"): get_order,
         ("POST", r"/orders/(\w+)/quote"): quote,
         ("POST", r"/orders/(\w+)/cancel"): cancel,
+        ("POST", r"/orders/(\w+)/online"): online,
         ("GET", "/strikes"): list_strikes,
     }).serve()

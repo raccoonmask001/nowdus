@@ -16,7 +16,8 @@ import threading
 import time
 
 import hashlock as H
-from common import b32, gateway_url, http, hx, log
+import subnets
+from common import b32, gateway_url, http, hx, log, post_signed
 
 from nowdus import BT, OUTSIDE, STAKING, WEI_PER_RAO
 
@@ -74,7 +75,7 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
     blocked = H.token_blocked(dep, chain, token, [acct.address])
     if blocked:
         return {**rec, "status": "rejected", "error": blocked}
-    st, o = http("POST", gateway_url("/orders"), body)
+    st, o = post_signed(acct, "/orders", body)
     if st != 200:
         return {**rec, "status": "rejected", "error": o.get("error")}
     rec["order"] = o["id"]
@@ -84,7 +85,7 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
     a = rec["award"] = o["award"]
     rec["t_awarded"] = time.time()
     p, legs = H.plan(o), H.legs(dep, o)
-    err = _bonds_fair(o)
+    err = _bonds_fair(o) or subnets.order_risk(o)
     if err:
         return {**rec, "status": "bad_award", "error": err}
 
@@ -98,6 +99,9 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
                 "error": H.check_bond(dep, legs["customer"], 0, p["counter_window"], 0)}
 
     # 3. Lock the coin, for long enough that the filler's bond binds and the filler can claim.
+    risk = subnets.order_risk(o)  # nothing is locked yet, so both bonds come back
+    if risk:
+        return {**rec, "status": "not_locked", "error": risk}
     deadline = H.base_now(chain) + p["customer_life"]
     for to, sig, args, value in H.base_lock_calls(dep, token, h, a["payee"], amount, deadline, chain):
         rc = _tx(rec, chain, f"{sig.split('(')[0]} {token} (buyer)", OUTSIDE[chain].tx(acct, to, sig, args,
@@ -157,7 +161,7 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
             "token": token,
             "min_amount": min_amount, "rest": rest, "hashlock": hx(h)}
     body.update({"asset": "tao", "tao": amount} if tao else {"alpha": amount, "stake_hotkey": hx(stake_hotkey)})
-    st, o = http("POST", gateway_url("/orders"), body)
+    st, o = post_signed(acct, "/orders", body)
     if st != 200:
         return {**rec, "status": "rejected", "error": o.get("error")}
     rec["order"] = o["id"]
@@ -167,7 +171,7 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
     a = rec["award"] = o["award"]
     rec["t_awarded"] = time.time()
     p, legs = H.plan(o), H.legs(dep, o)
-    err = _bonds_fair(o, a["amount"])
+    err = _bonds_fair(o, a["amount"]) or subnets.order_risk(o)
     if err:
         return {**rec, "status": "bad_award", "error": err}
 
@@ -180,6 +184,9 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
         return {**rec, "status": "no_counter_bond", "error": H.check_bond(dep, legs["customer"], 0, p["counter_window"], 0)}
 
     # 3. Lock the alpha or TAO for the filler's coldkey.
+    risk = subnets.order_risk(o)
+    if risk:
+        return {**rec, "status": "not_locked", "error": risk}
     hp = dep["hashpayin"]
     deadline = H.bt_now() + p["customer_life"]
     if tao:
@@ -219,6 +226,11 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
     return {**rec, "status": "claimed", "amount": a["amount"], "t_claimed": time.time()}
 
 
+def cancel(acct, order_id: str) -> tuple[int, dict]:
+    """Withdraws an open or resting order of `acct`'s."""
+    return post_signed(acct, f"/orders/{order_id}/cancel", {})
+
+
 class MatchServer:
     """A resting seller online: for each pay-in the gateway matches with its order, it bonds on the
     buyer's lock, checks that lock on the buyer's chain, locks its alpha on Bittensor under the
@@ -236,7 +248,11 @@ class MatchServer:
         return self
 
     def _loop(self) -> None:
+        said = 0.0
         while not self.stop.wait(0.3):
+            if time.time() - said > 2:  # the gateway matches only sellers it has seen lately
+                said = time.time()
+                post_signed(self.acct, f"/orders/{self.order_id}/online", {"t": said})
             st, r = http("GET", gateway_url("/orders"))
             if st != 200:
                 continue
@@ -258,6 +274,10 @@ class MatchServer:
     def _fill_inner(self, o: dict, rec: dict) -> None:
         dep, a, h, netuid, chain = H.deployment(), o["award"], b32(o["hashlock"]), o["netuid"], o["chain"]
         p, legs = H.plan(o), H.legs(dep, o)
+        risk = subnets.order_risk(o)
+        if risk:
+            rec.update(status="not_locked", error=risk)
+            return
         ok = H.wait(lambda: H.check_bond(dep, legs["counter"], a["bonds"]["customer"] * 9 // 10, p["customer_window"],
                                          H.bt_now() + p["step"]) is None, p["step"], 0.3)
         if not ok:
@@ -273,7 +293,7 @@ class MatchServer:
                                 p["counter_life"] + p["margin"], chain=chain)
         if not err and not H.wait_final(dep, chain, base_id, p["step"]):
             err = "the buyer's lock is not final"
-        err = err or H.too_late_to_lock(dep, o)
+        err = err or H.too_late_to_lock(dep, o) or subnets.order_risk(o)
         if err:
             rec.update(status="not_locked", error=err)
             return
