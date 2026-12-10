@@ -43,7 +43,7 @@ import step3h as S3H  # noqa: E402
 from common import CONFIG, gateway_url, http, hx  # noqa: E402
 from eth_account.messages import encode_defunct  # noqa: E402
 from nowdus import (BT, OUTSIDE, RAO, ROOT, CheckFailed, ensure_hotkey, ensure_stake_evm, feed_price,  # noqa: E402
-                    gamma_deposit, mapped_account, pub, say, section, ss58_of, stake_of)
+                    gamma_deposit, mapped_account, pub, say, section, selector, ss58_of, stake_of)
 
 NETUID = T.NETUID
 STAMP = time.strftime("%Y%m%d-%H%M%S")
@@ -120,6 +120,22 @@ def page(mode: str, name: str, **env) -> dict:
     return res
 
 
+RACED = {"0x" + selector("deliver(bytes32)").hex(): "delivered already, by someone else",
+         "0x" + selector("settleBond(bytes32)").hex(): "the bond was paid out already"}
+
+
+def all_ok(signed: list[dict], name: str) -> bool:
+    """Every transaction succeeded, but for a deliver or a bond payout that the filler or a keeper
+    did a moment before the page (anyone may), which the page saw and went on from."""
+    log = (RUN / f"page-{name}.log").read_text()
+    return all(s.get("ok", True) or RACED.get(s["data"][:10], "\0") in log for s in signed)
+
+
+def raced(signed: list[dict]) -> str:
+    n = sum(1 for s in signed if not s.get("ok", True))
+    return f"; {n} lost a race to the filler or a keeper, and the page went on" if n else ""
+
+
 def storage() -> dict:
     return json.loads(json.loads((RUN / "browser-storage.json").read_text())["nowdus.trades"])
 
@@ -191,8 +207,8 @@ def w2_w4(k: dict) -> None:
     signed = signed_log[n0:]
     kinds = [s["what"] if s["what"] != "tx" else s["data"][:10] for s in signed]
     chk(signed[0]["what"] == "personal_sign" and signed[0]["text"].startswith("/orders\n") and len(signed) >= 5
-        and all(s.get("ok", True) for s in signed), f"the wallet signed the order and {len(signed) - 1} transactions, "
-        f"all succeeded ({', '.join(kinds)})")
+        and all_ok(signed, "buy"), f"the wallet signed the order and {len(signed) - 1} transactions, "
+        f"all succeeded{raced(signed)} ({', '.join(kinds)})")
     rec = storage()[r["hashlock"]]
     reveal = next(s for s in signed if s["what"] == "tx" and s["data"].startswith("0xfc334e8c"))  # reveal(bytes32,bytes32)
     chk(rec["secret"][2:] in reveal["data"] and not any(rec["secret"][2:] in json.dumps(s) for s in signed
@@ -252,8 +268,8 @@ def w6_w7(k: dict) -> None:
     kinds = [s["what"] if s["what"] != "tx" else s["data"][:10] for s in signed]
     claim = next((s for s in signed if s["what"] == "tx" and s["data"].startswith("0x84cc9dfb")), None)  # claim(bytes32,bytes32)
     rec = storage()[r["hashlock"]]
-    chk(signed[0]["what"] == "personal_sign" and len(signed) == 6 and all(s.get("ok", True) for s in signed),
-        f"the wallet signed the order and 5 transactions ({', '.join(kinds)})")
+    chk(signed[0]["what"] == "personal_sign" and len(signed) == 6 and all_ok(signed, "sell"),
+        f"the wallet signed the order and 5 transactions{raced(signed)} ({', '.join(kinds)})")
     chk(claim is not None and rec["secret"][2:] in claim["data"]
         and not any(rec["secret"][2:] in json.dumps(s) for s in signed if s is not claim),
         "the secret was in the browser's storage, and left it only in the claim")
