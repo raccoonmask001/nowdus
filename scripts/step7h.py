@@ -12,6 +12,11 @@ who walks; the keeper finishes trades for parties that went offline; nothing is 
      is no miner of the service's subnet is not heard at all
   R8 a blacklisted address, or a paused coin: the buyer refuses before anything is locked
   R9 an order over the size limit: the gateway refuses it
+  R10 a subnet where alpha could get stuck (stake transfers off, or next in line to be pruned): an
+     open alpha lock waits until transfers are on again; no new alpha order or lock; Gamma still
+     comes from TAO
+  R11 requests in another's name (an order, a quote, a cancel, signed by the wrong key) are refused;
+     a resting seller that is offline is not matched, and is once it says it is online
 
 Base (anvil) is moved forward in time for the long deadlines; Bittensor runs in real time. Base then
 runs ahead of Bittensor, which a cash-out's deadline check would see (it compares the two chains'
@@ -36,9 +41,11 @@ import hl_client as C  # noqa: E402
 import harness as T  # noqa: E402
 import step3h as S3H  # noqa: E402
 import step5h as S5H  # noqa: E402
-from common import USDC, gateway_url, http, hx  # noqa: E402
-from nowdus import (OUTSIDE, RAO, ROOT, CheckFailed, ensure_hotkey, feed_price, mapped_account, pub, say,  # noqa: E402
-                    section, ss58_of)
+import subnets  # noqa: E402
+from common import USDC, gateway_url, http, hx, post_signed  # noqa: E402
+from nowdus import (ALPHA, BT, OUTSIDE, RAO, ROOT, STAKING, SUBNET, CheckFailed, btcli_try,  # noqa: E402
+                    ensure_hotkey, eth_call, evm_key, feed_price, mapped_account, pub, say, section, ss58_of,
+                    stake_of)
 
 NETUID = T.NETUID
 STAMP = time.strftime("%Y%m%d-%H%M%S")
@@ -124,7 +131,7 @@ def r1_buyer_walks(k: dict, cold: bytes, hk: bytes) -> None:
     chk(True, f"{a['by']}'s TAO lock went back to it after its deadline")
     warp(H.plan(o)["customer_life"] + 1)
     T.wait_for("the buyer's USDC to come back", lambda: usdc_of(buyer.address) == before, 30)
-    chk(usdc_of(buyer.address) == before, "the buyer's USDC went back to it after its deadline (sent by the keeper)")
+    chk(usdc_of(buyer.address) == before, "the buyer's USDC went back to it after its deadline (sent by a keeper)")
     chk(bond_to("base", ids["counter"], 30) == buyer.address.lower(),
         f"{a['by']}'s bond went to the buyer too: the buyer's bond is larger "
         f"({a['bonds']['customer'] / 1e18:.6f} TAO against {a['bonds']['counter'] / 1e18:.6f} ETH)")
@@ -275,6 +282,143 @@ def r9_over_limit(k: dict, cold: bytes, hk: bytes) -> None:
     results["flows"]["R9_over_limit"] = rec
 
 
+def sudo(call: str, args: dict, done) -> None:
+    """A root call on the local chain (alice is sudo there), resent until it takes effect: root too
+    waits out a subnet's admin freeze window."""
+    for _ in range(60):
+        if done():
+            return
+        btcli_try("call", f"AdminUtils.{call}", "--args", json.dumps(args), "--sudo", "-w", "alice", "-y")
+        if done():
+            return
+        time.sleep(3)
+    raise CheckFailed(f"root call {call} {args} did not take effect")
+
+
+def transfers(netuid: int, on: bool) -> None:
+    sudo("sudo_set_toggle_transfer", {"netuid": netuid, "toggle": on},
+         lambda: BT.call(SUBNET, "getSubnetCapacityConfig(uint16)", (netuid,), subnets.CAPACITY)[9] == on)
+
+
+def net_limits() -> tuple:
+    return BT.call(SUBNET, "getGlobalNetworkLimits()", (), subnets.LIMITS)
+
+
+def r10_unsafe_subnet(k: dict, cold: bytes, hk: bytes) -> None:
+    section("R10 a subnet where alpha could get stuck (stake transfers off, or next in line to be pruned): an open "
+            "alpha lock waits; no new alpha order or lock; Gamma still comes from TAO")
+    seller, shk, buyer, hp = k["seller_evm"], k["seller_hk"], k["buyer4"], dep["hashpayin"]
+    alpha, x = T.alpha_for_usd(20), 20 * USDC
+    flow = results["flows"]["R10_unsafe_subnet"] = {}
+
+    # A. A lock already open when the subnet's transfers go off.
+    s, h = H.new_secret()
+    BT.tx(seller, STAKING, "approve(address,uint256,uint256)", (hp, NETUID, alpha))
+    rc = BT.tx(seller, hp, H.LOCK_ALPHA, (h, NETUID, cold, H.ZERO32, shk, alpha, 0, H.bt_now() + 600))
+    lid = H.lock_id(seller.address, h)
+    chk(rc["status_ok"], f"the seller locked {alpha / RAO:.6f} alpha for the buyer's coldkey")
+    held0 = stake_of(shk, cold, NETUID)
+    transfers(NETUID, False)
+    say(f"  root turned stake transfers off on subnet {NETUID}")
+    rc_r = BT.tx(seller, hp, "reveal(bytes32,bytes32)", (lid, s))
+    err = H.call_error(BT, hp, seller.address, "deliver(bytes32)", (lid,))
+    time.sleep(10)  # the keeper sees the reveal and tries to deliver
+    chk(rc_r["status_ok"] and err and H.bt_lock(dep, lid)["state"] == "revealed",
+        f"the secret is out, but deliver reverts while transfers are off ({err if len(err or '') > 2 else 'no reason'}"
+        "): the alpha waits in the contract")
+
+    # B. New orders on the subnet while transfers are off.
+    r_buy = C.buy(buyer, NETUID, x, cold, hk, want="alpha")
+    r_sell = C.sell(seller, NETUID, alpha, shk, seller)
+    chk(all(r["status"] == "rejected" and "transfers off" in (r.get("error") or "") for r in (r_buy, r_sell)),
+        f"the gateway refused an alpha pay-in and an alpha cash-out ({r_buy.get('error')})")
+    r_gamma = C.buy(buyer, NETUID, x, cold, hk)
+    o = S5H.wait_status(r_gamma["order"], DONE, 120) if r_gamma.get("order") else {}
+    chk(r_gamma["status"] == "delivered" and o.get("status") == "settled"
+        and o["award"]["lock_kind"] == "tao_to_gamma",
+        f"a Gamma pay-in settled, made from TAO ({(o.get('award') or {}).get('lock_kind')}): no alpha was locked")
+    S5H.show_history(o)
+
+    # C. Transfers on again: the waiting lock is delivered.
+    transfers(NETUID, True)
+    say(f"  root turned stake transfers on again on subnet {NETUID}")
+    T.wait_for("the open alpha lock to be delivered", lambda: H.bt_lock(dep, lid)["state"] == "delivered", 60)
+    d = H.delivery(dep, lid)
+    got = stake_of(shk, cold, NETUID) - held0
+    chk(d and d["out"] >= alpha - 2 and got >= d["out"] - 1,
+        f"transfers on: the keeper delivered the waiting lock; the buyer's coldkey got {got / RAO:.6f} alpha")
+
+    # D. The subnet next in line to be pruned: root lowers the subnet limit to the number of subnets
+    # and ends every subnet's immunity, so the next registration would dissolve the cheapest one.
+    lim = net_limits()
+    old_limit, total, old_immunity = lim[4], lim[5], lim[6]
+    try:
+        sudo("sudo_set_subnet_limit", {"max_subnets": total - 1}, lambda: net_limits()[4] == total - 1)
+        sudo("sudo_set_network_immunity_period", {"immunity_period": 0}, lambda: net_limits()[6] == 0)
+        say(f"  root set the subnet limit to {total - 1} (the number of subnets) and immunity to 0")
+        time.sleep(subnets.CACHE_S + 1)
+        watch = sorted(subnets.prune_watch())
+        r_pruned = C.buy(buyer, NETUID, x, cold, hk, want="alpha")
+        chk(NETUID in watch and r_pruned["status"] == "rejected" and "dissolved" in (r_pruned.get("error") or ""),
+            f"subnets {watch} could be pruned next: the gateway refused an alpha pay-in ({r_pruned.get('error')})")
+    finally:
+        sudo("sudo_set_subnet_limit", {"max_subnets": old_limit}, lambda: net_limits()[4] == old_limit)
+        sudo("sudo_set_network_immunity_period", {"immunity_period": old_immunity},
+             lambda: net_limits()[6] == old_immunity)
+    time.sleep(subnets.CACHE_S + 1)
+    chk(subnets.alpha_risk(NETUID) is None, f"limit ({old_limit}) and immunity restored: the subnet is safe again")
+    flow.update(waiting_lock=hx(lid), delivered=d["out"] if d else None, refused=[r_buy, r_sell, r_pruned],
+                gamma_order=o.get("id"), prune_watch=watch)
+
+
+def r11_not_yours(k: dict, cold: bytes, hk: bytes) -> None:
+    section("R11 requests in another's name are refused; a resting seller that is offline is not matched")
+    mallory, buyer, fa = evm_key("mallory"), k["buyer4"], k["filler-a"]
+    flow = results["flows"]["R11_not_yours"] = {}
+    _, h = H.new_secret()
+    body = {"kind": "pay_in", "netuid": NETUID, "chain": "base", "token": "USDC", "amount": 20 * USDC,
+            "buyer": buyer.address, "coldkey": hx(cold), "hotkey": hx(hk), "hashlock": hx(h)}
+    st_order, r_order = post_signed(mallory, "/orders", body)
+    chk(st_order == 401, f"an order in buyer4's name, signed by another key: refused ({r_order.get('error')})")
+    # A real order, open for quotes: a quote in filler-a's name and a cancel, both signed by another key.
+    st, o = post_signed(buyer, "/orders", body)
+    chk(st == 200, "buyer4's own signed order was taken")
+    q = {"filler": "filler-a", "uid": None, "out": 10**15, "payee": fa.address, "locker": fa.address}
+    st_q, r_q = post_signed(mallory, f"/orders/{o['id']}/quote", q)
+    st_c, r_c = post_signed(mallory, f"/orders/{o['id']}/cancel", {})
+    st_own, own = C.cancel(buyer, o["id"])
+    quoted = S5H.wait_status(o["id"], ("cancelled",), 10) or {}
+    chk(st_q == 401 and st_c == 401 and st_own == 200
+        and not any(x["out"] == q["out"] for x in quoted.get("quotes", [])),
+        f"a quote in filler-a's name and a cancel, signed by another key: refused ({r_q.get('error')}; "
+        f"{r_c.get('error')}); buyer4 cancelled its own order")
+    flow.update(order=r_order, quote=r_q, cancel=r_c)
+
+    # A resting seller with a better price than the fillers, offline: not matched.
+    seller, shk = k["seller_evm"], k["seller_hk"]
+    alpha = T.alpha_for_usd(60)
+    spot = eth_call(ALPHA, "getAlphaPrice(uint16)", (NETUID,), ("uint256",)) // RAO
+    limit = T.rao_to_usdc(spot) * 998 // 1_000
+    rest = C.sell(seller, NETUID, alpha, shk, seller, min_amount=alpha * limit // RAO, rest=True)
+    chk(rest["status"] == "resting", f"a seller's order rests at {limit / USDC:,.2f} USD per alpha; no match server")
+    r1 = C.buy(buyer, NETUID, 20 * USDC, cold, hk)
+    o1 = S5H.wait_status(r1["order"], DONE, 120)
+    chk(r1["status"] == "delivered" and o1["status"] == "settled" and not o1["award"]["by"].startswith("match:"),
+        f"the offline seller was not matched: {o1['award']['by']} filled the buyer instead")
+    server = C.MatchServer("seller", seller, seller, rest["order"]).start()
+    time.sleep(1)
+    r2 = C.buy(buyer, NETUID, 20 * USDC, cold, hk)
+    o2 = S5H.wait_status(r2["order"], DONE, 120)
+    server.stop.set()
+    chk(r2["status"] == "delivered" and o2["status"] == "settled" and o2["award"]["by"].startswith("match:"),
+        f"once its match server said it was online, the seller was matched ({o2['award']['by']})")
+    st, co = C.cancel(seller, rest["order"])
+    chk(st == 200 and co["status"] == "cancelled" and seller.address not in strikes(),
+        "the seller cancelled the rest of its order, with no strike for the time it was offline")
+    flow.update(offline=o1["award"]["by"], online=o2["award"]["by"])
+    S5H.show_history(o2)
+
+
 def main() -> int:
     RUN.mkdir(parents=True, exist_ok=True)
     T.RUN = RUN
@@ -301,6 +445,8 @@ def main() -> int:
         r5_cheat_terms(k, cold, hk)
         r6_never_bonds(k, cold, hk)
         r7_struck_out(k, cold, hk)
+        r10_unsafe_subnet(k, cold, hk)
+        r11_not_yours(k, cold, hk)
         ok = all(c["ok"] for c in results["checks"])
         section("STEP 7h PASS" if ok else "STEP 7h FAIL")
     except CheckFailed as e:
