@@ -20,8 +20,8 @@ from common import CONFIG, ROOT, b32, hx
 from eth_abi import decode, encode
 from eth_utils import keccak
 
-from nowdus import BT, CHAIN_CONFIG, OUTSIDE, calldata, selector, sim_mint_gamma, sim_mint_gamma_with_stake, \
-    subnet_gamma_on
+from nowdus import BT, CHAIN_CONFIG, OUTSIDE, RAO as RAO_PER_TAO, TAO_USD_PRICE, calldata, selector, sim_mint_gamma, \
+    sim_mint_gamma_with_stake, sim_sell_alpha, subnet_gamma_on
 
 DEPLOY_FILE = ROOT / "runs" / "hashlock-deploy.json"
 BASE_LOCK = ("address", "uint64", "bool", "address", "uint64", "address", "uint64", "uint128", "bytes32")
@@ -43,12 +43,19 @@ LOCK_TAO = "lockTao(bytes32,uint16,bytes32,bytes32,uint64,uint64)"  # hotkey 0: 
 LOCK_ALPHA = "lockAlpha(bytes32,uint16,bytes32,bytes32,bytes32,uint64,uint64,uint64)"  # hotkey 0: plain alpha
 ZERO32 = bytes(32)
 
-# Deadlines (seconds). The customer's lock must outlive the other side's by MARGIN, and a party
-# reveals or claims only while at least SAFE remains before the deadline it depends on.
+# Fixed deadlines used where step 3h plays every party itself (no bonds). The services use the
+# config's "timing" through plan() instead.
 CUSTOMER_DEADLINE_S = 600
 COUNTER_DEADLINE_S = 300
 MARGIN_S = 180
 SAFE_S = 60
+
+TIMING = CONFIG["timing"]
+BONDS = CONFIG["bonds"]
+BT_CONFIG = CONFIG.get("bittensor", {})
+MAX_USD = CONFIG["limits"]["max_usd"]
+BOND = ("address", "uint64", "uint32", "uint128", "uint128", "bytes32", "bytes32")
+GWEI = 10**9
 
 
 # Coins: a USD price per symbol (fixed test prices here; a price feed in production), and per chain
@@ -169,6 +176,15 @@ def revealed_secret(dep: dict, lid: bytes, from_block: int = 0) -> bytes | None:
     return bytes.fromhex(logs[-1]["data"][2:66]) if logs else None
 
 
+def delivery(dep: dict, lid: bytes) -> dict | None:
+    """A Bittensor lock's delivery, read from the chain: amount, whether plain, block (None if not yet)."""
+    logs = _logs(BT, dep["hashpayin"], [DELIVERED_BT, hx(b32(lid))])
+    if not logs:
+        return None
+    data = bytes.fromhex(logs[-1]["data"][2:])
+    return {"out": int.from_bytes(data[:32], "big"), "plain": bool(data[63]), "block": int(logs[-1]["blockNumber"], 16)}
+
+
 def claimed_secret(dep: dict, lid: bytes, chain: str = "base") -> bytes | None:
     """The secret a claim on `chain` published (None if not claimed)."""
     logs = _logs(OUTSIDE[chain], escrow(dep, chain), [CLAIMED, hx(b32(lid))])
@@ -269,3 +285,241 @@ def wait(fn, timeout: float, every: float = 0.5):
             return r
         time.sleep(every)
     return None
+
+
+# ---------- the two legs of a trade, bonds, finality ----------
+#
+# Each trade has the customer's lock on chain A and the other side's (the counter lock) on chain B:
+# a pay-in locks the coin on the outside chain (A) and TAO or alpha on Bittensor (B); a cash-out the
+# other way round. Order: the customer bonds on B (on the counter lock to come), the other side
+# bonds on A (on the customer's lock to come), the customer locks on A, the other side locks on B,
+# the customer completes B (reveal or claim) within its window, the other side completes A.
+
+KIND_IDS = {v: k for k, v in KINDS.items()}
+
+
+def evm(chain: str):
+    return BT if chain == "bittensor" else OUTSIDE[chain]
+
+
+def contract(dep: dict, chain: str) -> str:
+    return dep["hashpayin"] if chain == "bittensor" else escrow(dep, chain)
+
+
+def chain_now(chain: str) -> int:
+    return bt_now() if chain == "bittensor" else base_now(chain)
+
+
+def timing(chain: str) -> dict:
+    """Seconds for locks on `chain` ("bittensor" or an outside chain): the config's "timing", with
+    that chain's own "timing" over it. In production, margin_s follows the chain's worst halt."""
+    own = BT_CONFIG.get("timing", {}) if chain == "bittensor" else CHAIN_CONFIG[chain].get("timing", {})
+    return {**TIMING, **own}
+
+
+def plan(o: dict) -> dict:
+    """Chains, bond windows and deadlines of an order's two legs.
+
+    customer_window  the customer must complete the counter lock (B) within this of it being made,
+                     or its bond goes to the other side: the only time anyone can wait for free
+    counter_window   the other side must complete the customer's lock (A) within this of it being
+                     made: lock B, the customer's window, then its own claim
+    customer_life    the customer's lock lasts this from when it is made: the whole trade, plus
+                     `margin_s` for the other side to claim on A if chain A halts
+    counter_life     the counter lock lasts this: the customer's window plus `safe_s`
+    """
+    a_chain, b_chain = (o["chain"], "bittensor") if o["kind"] == "pay_in" else ("bittensor", o["chain"])
+    ta, tb, step = timing(a_chain), timing(b_chain), TIMING["step_s"]
+    window, counter_window = tb["window_s"], step + tb["window_s"] + ta["claim_s"]
+    return {"a": a_chain, "b": b_chain, "step": step, "customer_window": window, "counter_window": counter_window,
+            "customer_life": max(step + window + tb["safe_s"] + ta["margin_s"], counter_window + 1),
+            "counter_life": window + tb["safe_s"], "safe": tb["safe_s"], "margin": ta["margin_s"]}
+
+
+def escrow_terms(token_address: str, payee: str) -> bytes:
+    return keccak(encode(["address", "address"], [token_address, payee]))
+
+
+def payin_terms(kind: str, netuid: int, coldkey, hotkey, stake_hotkey, min_gamma: int) -> bytes:
+    return keccak(encode(["uint8", "uint16", "bytes32", "bytes32", "bytes32", "uint64"],
+                         [KIND_IDS[kind], netuid, b32(coldkey), b32(hotkey or ZERO32), b32(stake_hotkey or ZERO32),
+                          min_gamma]))
+
+
+def legs(dep: dict, o: dict) -> dict:
+    """The customer's lock and the counter lock of an awarded order: chain, locker, id, the terms a
+    bond on it names, and the least it must hold. For pay-ins, also the counter lock's arguments."""
+    a, h, chain = o["award"], b32(o["hashlock"]), o["chain"]
+    token = dep["chains"][chain]["tokens"][o["token"]]
+    if o["kind"] == "pay_in":
+        customer = {"chain": chain, "locker": o["buyer"], "terms": escrow_terms(token, a["payee"]), "min": o["amount"]}
+        kind, net, ck, hk = a["lock_kind"], o["netuid"], o["coldkey"], o.get("hotkey")
+        if kind == "tao_to_gamma":
+            args = (net, ck, hk, None, a["out"], a["lock_amount"])
+        elif kind == "alpha_to_gamma":
+            args = (net, ck, hk, a["stake_hotkey"], a["out"], (a.get("lock_amount") or a["alpha"]) - 1)  # as below
+        elif kind == "alpha":
+            args = (net, ck, None, a.get("stake_hotkey") or hk, 0, a["out"] - 1)  # stake moves may round down 1 rao
+        else:
+            args = (0, ck, None, None, 0, a["out"])
+        counter = {"chain": "bittensor", "locker": a["locker"], "terms": payin_terms(kind, *args[:5]), "min": args[5],
+                   "args": args}
+    else:
+        if o.get("asset") == "tao":
+            terms, least = payin_terms("tao", 0, a["deliver_to"], None, None, 0), o["tao"]
+        else:
+            terms = payin_terms("alpha", o["netuid"], a["deliver_to"], None, o["stake_hotkey"], 0)
+            least = o["alpha"] - 1
+        customer = {"chain": "bittensor", "locker": o["seller"], "terms": terms, "min": least}
+        counter = {"chain": chain, "locker": a["payer"], "terms": escrow_terms(token, o["payout"]), "min": a["amount"]}
+    for leg in (customer, counter):
+        leg["id"] = lock_id(leg["locker"], h)
+    customer["depositor"] = a["payee"] if o["kind"] == "pay_in" else a["payer"]  # bonds on the customer's lock
+    counter["depositor"] = o["buyer"] if o["kind"] == "pay_in" else o["payout"]  # bonds on the counter lock
+    return {"customer": customer, "counter": counter}
+
+
+def usd_to_rao(usd6_: int) -> int:
+    return usd6_ * RAO_PER_TAO * RAO_PER_TAO // (10**6 * TAO_USD_PRICE)
+
+
+def native_wei(chain: str, usd6_: int) -> int:
+    """`usd6_` millionths of a dollar in wei of `chain`'s native coin (TAO on Bittensor), in whole gwei."""
+    if chain == "bittensor":
+        return max(usd_to_rao(usd6_), 1) * GWEI
+    return max(from_usd6(CHAIN_CONFIG[chain]["native"], usd6_, chain) // GWEI, 1) * GWEI
+
+
+def bond_sizes(o: dict, amount: int | None = None) -> dict:
+    """The two bonds, in wei: the customer's (on chain B), and the other side's (on chain A)."""
+    p = plan(o)
+    usd = usd6(o["token"], amount if amount is not None else o["amount"], o["chain"])
+    return {"customer": native_wei(p["b"], usd * BONDS["customer_bps"] // 10_000),
+            "counter": native_wei(p["a"], usd * BONDS["counter_bps"] // 10_000)}
+
+
+def bond_id(depositor: str, lid: bytes) -> bytes:
+    return keccak(encode(["address", "bytes32"], [depositor, b32(lid)]))
+
+
+def get_bond(dep: dict, chain: str, bid: bytes) -> dict:
+    r = evm(chain).call(contract(dep, chain), "bonds(bytes32)", (b32(bid),), BOND)
+    keys = ("depositor", "lock_by", "window", "amount", "min_amount", "lock_id", "terms")
+    d = dict(zip(keys, r))
+    d["depositor"] = d["depositor"].lower()
+    d["exists"] = int(d["depositor"], 16) != 0
+    return d
+
+
+def bond_args(leg: dict, lock_by: int, window: int) -> tuple:
+    return (b32(leg["id"]), leg["terms"], leg["min"], lock_by, window)
+
+
+BOND_SIG = "bond(bytes32,bytes32,uint128,uint64,uint32)"
+
+
+def check_bond(dep: dict, leg: dict, least_wei: int, max_window: int, min_lock_by: int) -> str | None:
+    """None if `leg`'s depositor has a bond on that lock, unpaid, as agreed: at least `least_wei`,
+    the lock's terms and at most its least amount, a window of at most `max_window`, and time to
+    lock until at least `min_lock_by`; otherwise what is wrong."""
+    b = get_bond(dep, leg["chain"], bond_id(leg["depositor"], leg["id"]))
+    if not b["exists"]:
+        return f"no bond on {leg['chain']}"
+    if b["amount"] < least_wei:
+        return f"the bond is {b['amount']} wei, less than {least_wei}" if b["amount"] else "the bond was paid out"
+    if b["terms"] != leg["terms"] or b["lock_id"] != b32(leg["id"]) or b["min_amount"] > leg["min"]:
+        return "the bond names other terms"
+    if b["window"] > max_window:
+        return f"the bond's window is {b['window']} s, more than {max_window}"
+    if b["lock_by"] < min_lock_by:
+        return "the bond leaves too little time to lock"
+    return None
+
+
+def bond_binds(dep: dict, leg: dict) -> str | None:
+    """None if the lock made for `leg` meets its depositor's bond (so the bond is at stake);
+    otherwise why not. The depositor reads this before completing the lock."""
+    b = get_bond(dep, leg["chain"], bond_id(leg["depositor"], leg["id"]))
+    if not b["exists"]:
+        return "no bond"
+    if leg["chain"] == "bittensor":
+        lk = bt_lock(dep, leg["id"])
+        terms = payin_terms(lk["kind"], lk["netuid"], lk["coldkey"], lk["hotkey"], lk["stake_hotkey"], lk["min_gamma"]) \
+            if lk["kind"] else None
+    else:
+        lk = base_lock(dep, leg["id"], leg["chain"])
+        terms = escrow_terms(lk["token_address"], lk["payee"])
+    if terms != b["terms"] or lk["amount"] < b["min_amount"]:
+        return "the lock is not the one bonded on"
+    if lk["locked_at"] > b["lock_by"] or lk["deadline"] < lk["locked_at"] + b["window"]:
+        return "the lock was made too late, or ends inside the window"
+    return None
+
+
+def finality(chain: str):
+    """How a chain's block counts as final: a block tag ("finalized", "safe") or a number of
+    confirmations. Anvil stands in with 0; Bittensor's EVM serves GRANDPA finality."""
+    return BT_CONFIG.get("finality", "finalized") if chain == "bittensor" else CHAIN_CONFIG[chain].get("finality", 0)
+
+
+def final_block(chain: str) -> int:
+    f, ev = finality(chain), evm(chain)
+    if isinstance(f, int):
+        return ev.block_number() - f
+    return int(ev.rpc_result("eth_getBlockByNumber", [f, False])["number"], 16)
+
+
+def lock_block(dep: dict, chain: str, lid: bytes) -> int | None:
+    topic = LOCKED_BT if chain == "bittensor" else LOCKED_BASE
+    logs = _logs(evm(chain), contract(dep, chain), [topic, hx(b32(lid))])
+    return int(logs[-1]["blockNumber"], 16) if logs else None
+
+
+def wait_final(dep: dict, chain: str, lid: bytes, timeout: float = 60) -> bool:
+    """Waits until the lock is in a final block, so no reorg can take it away after one acts on it."""
+    def f():
+        b = lock_block(dep, chain, lid)
+        return b is not None and final_block(chain) >= b
+    return bool(wait(f, timeout, 0.25))
+
+
+def token_blocked(dep: dict, chain: str, token: str, addrs: list[str]) -> str | None:
+    """Why `token` on `chain` could not be paid to or from `addrs` now (paused, or an address
+    blacklisted, as USDC and USDT can do), or None. A claim that fails after the secret is public
+    loses the payee its coin, so parties check before locking."""
+    addr = dep["chains"][chain]["tokens"][token]
+    if addr == NATIVE:
+        return None
+    ev = OUTSIDE[chain]
+    if ev.call(addr, "paused()", (), ("bool",)):
+        return f"{token} on {chain} is paused"
+    for who in addrs:
+        if ev.call(addr, "isBlacklisted(address)", (who,), ("bool",)) or \
+                ev.call(addr, "isBlackListed(address)", (who,), ("bool",)):
+            return f"{who} is blacklisted by {token} on {chain}"
+    return None
+
+
+def order_usd(o: dict) -> int:
+    """An order's size in millionths of a dollar (cash-outs at the pool's price)."""
+    if o["kind"] == "pay_in":
+        return usd6(o["token"], o["amount"], o["chain"])
+    rao = o["tao"] if o.get("asset") == "tao" else sim_sell_alpha(o["netuid"], o["alpha"])
+    return rao * TAO_USD_PRICE * 10**6 // (RAO_PER_TAO * RAO_PER_TAO)
+
+
+BOND_PAID = "0x" + keccak(text="BondPaid(bytes32,address,uint128)").hex()
+
+
+def bond_paid_to(dep: dict, chain: str, bid: bytes) -> str | None:
+    """Who a bond was paid out to (lowercase address), or None if not yet."""
+    logs = _logs(evm(chain), contract(dep, chain), [BOND_PAID, hx(b32(bid))])
+    return ("0x" + logs[-1]["topics"][2][-40:]).lower() if logs else None
+
+
+def settle_bond_if_due(acct, dep: dict, chain: str, bid: bytes) -> dict | None:
+    """Pays a bond out if its outcome is known (anyone may); None if not due or already paid."""
+    c = contract(dep, chain)
+    if call_error(evm(chain), c, acct.address, "settleBond(bytes32)", (b32(bid),)):
+        return None
+    return evm(chain).tx(acct, c, "settleBond(bytes32)", (b32(bid),))
