@@ -2,7 +2,7 @@
 pragma solidity 0.8.24;
 
 import {HashEscrow} from "../src/HashEscrow.sol";
-import {MockToken} from "./MockToken.sol";
+import {MockToken, ReentrantToken} from "./MockToken.sol";
 
 /// Foundry's cheatcodes, declared here (the project has no forge-std).
 interface Vm {
@@ -192,5 +192,22 @@ contract HashEscrowTest {
         escrow.sendFees(address(usdc));
         _eq(usdc.balanceOf(PAYEE) + usdc.balanceOf(TREASURY), amount, "payee + fee = amount");
         _eq(usdc.balanceOf(address(escrow)), 0, "nothing left");
+    }
+
+    function test_aTokenCannotLockInsideItsOwnTransfer() public {
+        ReentrantToken t = new ReentrantToken();
+        t.mint(address(t), 1_000); // the inner lock is the token's own, paid from its own balance
+        t.mint(PAYER, 1_000);
+        vm.prank(PAYER);
+        t.approve(address(escrow), type(uint256).max);
+        vm.prank(PAYER);
+        vm.expectRevert(HashEscrow.TransferFailed.selector); // the inner lock is refused, so the transfer fails
+        escrow.lock(address(t), HASH, PAYEE, 100, deadline);
+        _eq(t.balanceOf(address(escrow)), 0, "no lock made, nothing moved");
+    }
+
+    function test_treasuryRequired() public {
+        vm.expectRevert(HashEscrow.NoTreasury.selector);
+        new HashEscrow(address(0), 50);
     }
 }

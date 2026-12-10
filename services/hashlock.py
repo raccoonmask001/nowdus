@@ -31,7 +31,8 @@ KINDS = {1: "tao_to_gamma", 2: "alpha_to_gamma", 3: "alpha", 4: "tao"}
 STATES = {0: "none", 1: "locked", 2: "revealed", 3: "delivered", 4: "refunded"}
 ERRORS = {"0x" + selector(f"{e}()").hex(): e for e in (
     "BadLock", "IdTaken", "WrongState", "DeadlinePassed", "DeadlineNotPassed", "WrongSecret", "TooEarly", "NoFallback",
-    "NothingMinted", "TransferFailed", "FeeTooHigh", "PoolHotkeyNotOwned")}
+    "NothingMinted", "TransferFailed", "FeeTooHigh", "NoTreasury", "PoolHotkeyNotOwned", "BadBond", "BondTaken",
+    "BondOpen")}
 REVEALED = "0x" + keccak(text="Revealed(bytes32,bytes32)").hex()
 CLAIMED = "0x" + keccak(text="Claimed(bytes32,address,uint128,uint128,bytes32)").hex()
 LOCKED_BASE = "0x" + keccak(text="Locked(bytes32,address,address,address,uint128,uint64,bytes32)").hex()

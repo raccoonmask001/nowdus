@@ -59,3 +59,45 @@ contract MockToken {
         return true;
     }
 }
+
+/// A token that makes a second lock from inside the first lock's transferFrom, moving coins only
+/// for the inner one: without a guard the escrow would count that one deposit for both locks.
+interface IEscrowLock {
+    function lock(address token, bytes32 hashlock, address payee, uint128 amount, uint64 deadline)
+        external
+        payable
+        returns (bytes32);
+}
+
+contract ReentrantToken {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+    bool private inside;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+
+    function transfer(address to, uint256 amount) external returns (bool) {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        if (!inside) {
+            inside = true;
+            IEscrowLock(to).lock(address(this), keccak256("inner"), from, uint128(amount), uint64(block.timestamp + 600));
+            inside = false;
+            return true; // the outer transfer moves nothing
+        }
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+}

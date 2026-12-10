@@ -40,6 +40,9 @@ contract HashEscrow is HashBond {
     mapping(bytes32 => Lock) public locks;
     /// Fees held for the treasury, per token. Kept apart so that no claim depends on the treasury.
     mapping(address => uint256) public fees;
+    /// Set while a lock calls its token: a token cannot make another lock inside that call, which
+    /// would count one deposit for both.
+    bool private locking;
 
     event Locked(
         bytes32 indexed id, address indexed payer, address indexed payee, address token, uint128 amount,
@@ -49,6 +52,7 @@ contract HashEscrow is HashBond {
     event Refunded(bytes32 indexed id, address indexed payer, uint128 amount);
 
     error FeeTooHigh();
+    error NoTreasury();
     error BadLock();
     error IdTaken();
     error WrongState();
@@ -59,6 +63,7 @@ contract HashEscrow is HashBond {
 
     constructor(address treasury_, uint16 feeBps_) {
         if (feeBps_ > 1_000) revert FeeTooHigh();
+        if (treasury_ == address(0)) revert NoTreasury();
         treasury = treasury_;
         feeBps = feeBps_;
     }
@@ -70,15 +75,17 @@ contract HashEscrow is HashBond {
         payable
         returns (bytes32 id)
     {
-        if (payee == address(0) || amount == 0 || deadline <= block.timestamp) revert BadLock();
+        if (payee == address(0) || amount == 0 || deadline <= block.timestamp || locking) revert BadLock();
         if (msg.value != (token == address(0) ? amount : 0)) revert BadLock();
         id = keccak256(abi.encode(msg.sender, hashlock));
         if (locks[id].payer != address(0)) revert IdTaken();
         locks[id] = Lock(msg.sender, deadline, false, payee, uint64(block.timestamp), token, 0, amount, hashlock);
         if (token != address(0)) {
+            locking = true;
             uint256 before = IERC20(token).balanceOf(address(this));
             _call(token, abi.encodeCall(IERC20.transferFrom, (msg.sender, address(this), amount)));
             if (IERC20(token).balanceOf(address(this)) - before != amount) revert BadLock();
+            locking = false;
         }
         emit Locked(id, msg.sender, payee, token, amount, deadline, hashlock);
     }
