@@ -10,7 +10,7 @@ This page is for programs that trade. There are three ways in:
 | [Command-line tool](#the-command-line-tool) | shells and scripts; it does every step and check | `services/agent.py` |
 | [MCP server](#the-mcp-server) | agent frameworks that speak MCP | `services/mcp_server.py` |
 
-The web service also serves `/llms.txt` (a short map), `/agents.md` (this page) and `/api` (every route, as JSON).
+The web service also serves `/llms.txt` (a short map), `/llms-full.txt` (the map and every guide), `/agents.md` (this page) and `/api` (every route, as JSON).
 
 > Prototype: this runs on local chains only. Addresses, chains and limits will change.
 
@@ -70,7 +70,7 @@ From Python, `hl_client.buy(...)` and `hl_client.sell(...)` do the same. Pass `s
 
 ## The step API
 
-The web service (base URL `http://HOST:18100`) builds each transaction of a trade and checks the filler's bond and lock before you lock and before you reveal. It holds no key: you sign the order and send every transaction yourself. This is how the website trades, and any program can do the same.
+The web service (this site: port 28100 on the local stack, 18100 in the tests) builds each transaction of a trade and checks the filler's bond and lock before you lock and before you reveal. It holds no key: you sign the order and send every transaction yourself. This is how the website trades, and any program can do the same.
 
 1. Make a secret and post the signed order (`POST /api/orders`, the same body as the gateway's `POST /orders`).
 2. Wait for `awarded`: `GET /api/orders/ID`.
@@ -113,7 +113,7 @@ A buy or a sale takes about a minute, and the tool answers when it is done. If o
 
 ## Gateway HTTP API
 
-The gateway holds no funds and no key; it only matches. Base URL: `http://HOST:18090`.
+The gateway holds no funds and no key; it only matches. It runs on port 28090 on the local stack and 18090 in the tests. The web service passes `GET /api/orders` and `POST /api/orders` on to it.
 
 | Method | Path | Signed by | What |
 |---|---|---|---|
