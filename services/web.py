@@ -68,7 +68,7 @@ STATIC = {"/app.js": (WEB / "app.js", "text/javascript; charset=utf-8"),
           "/llms.txt": (WEB / "llms.txt", "text/plain; charset=utf-8"),
           "/agents.md": (ROOT / "docs" / "agents.md", "text/markdown; charset=utf-8")}
 ASSET_TYPES = {"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "svg": "image/svg+xml",
-               "json": "application/json"}
+               "json": "application/json", "woff2": "font/woff2", "txt": "text/plain; charset=utf-8"}
 # path: (page file, title, description, script)
 PAGES = {
     "/": ("home", "nowdus · Swap into Bittensor without giving up custody",
@@ -236,11 +236,11 @@ def doc_page(name: str) -> bytes:
 
 
 def not_found() -> bytes:
-    content = ('<section class="section"><div class="wrap center" style="max-width:560px;text-align:center">'
-               '<div class="eyebrow">404</div><h1 style="font-size:44px;margin-top:12px">Page not found</h1>'
-               '<p class="ink-2" style="margin-top:14px;font-size:17px">The page you asked for is not here.</p>'
-               '<div style="margin-top:28px;display:flex;gap:12px;justify-content:center">'
-               '<a class="btn btn-primary btn-lg" href="/">Go home</a><a class="btn btn-secondary btn-lg" href="/trade">Trade</a>'
+    content = ('<section class="page-head" style="padding:96px 0 120px"><div class="wrap"><div>'
+               '<h1>This page is not here</h1>'
+               '<p>The link may be old, or the address may have a typo. Error 404.</p>'
+               '<div class="ctas-row"><a class="btn btn-primary btn-lg" href="/">Go home</a>'
+               '<a class="btn btn-secondary btn-lg" href="/trade">Trade</a></div>'
                '</div></div></section>')
     return layout("", "Not found · nowdus", "Page not found", content)
 
@@ -587,7 +587,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, doc_page(m.group(1)), html_type)
         if path == "/assets/icons.js":
             return self._send(200, f"export const ICONS = {json.dumps(ICONS)};\n".encode(), ASSET_TYPES["js"])
-        m = re.fullmatch(r"/assets/([a-z0-9_-]+)\.(css|js|svg|json)", path)
+        m = re.fullmatch(r"/assets/((?:fonts/)?[a-zA-Z0-9_-]+)\.(css|js|svg|json|woff2|txt)", path)
         if m and (WEB / "assets" / f"{m.group(1)}.{m.group(2)}").is_file():
             return self._send(200, (WEB / "assets" / f"{m.group(1)}.{m.group(2)}").read_bytes(), ASSET_TYPES[m.group(2)])
         return self._send(404, not_found(), html_type)
