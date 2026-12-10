@@ -276,7 +276,7 @@ def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     delta = pool_deltas(NETUID, b)
     chk(no_trade_in(delta, b), "no trade in the subnet's pool in the burn block")
     server.stop.set()
-    st, co = http("POST", gateway_url(f"/orders/{rest['order']}/cancel"), {})
+    st, co = C.cancel(seller, rest["order"])
     chk(st == 200 and co["status"] == "cancelled", "the seller cancelled the rest of its resting order")
     record(flow, rec, o, usdc=x / USDC, gamma=got / RAO, alpha=a["alpha"] / RAO, seller=server.records)
     return fee_of(x)
