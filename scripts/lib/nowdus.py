@@ -180,6 +180,26 @@ class Evm:
         res = decode(list(out), bytes.fromhex(r["result"][2:]))
         return res[0] if len(out) == 1 else res
 
+    def call_many(self, calls: list[tuple], chunk: int = 100) -> list:
+        """Many eth_calls in few batch requests. Each call is (to, sig, args, out); None for a revert."""
+        got = {}
+        for start in range(0, len(calls), chunk):
+            body = [{"jsonrpc": "2.0", "id": start + i, "method": "eth_call",
+                     "params": [{"to": to, "data": "0x" + calldata(sig, args).hex()}, "latest"]}
+                    for i, (to, sig, args, _) in enumerate(calls[start:start + chunk])]
+            req = urllib.request.Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                got.update({x["id"]: x for x in json.load(r)})
+        res = []
+        for i, (*_, out) in enumerate(calls):
+            r = got.get(i, {})
+            if "result" not in r:
+                res.append(None)
+                continue
+            v = decode(list(out), bytes.fromhex(r["result"][2:]))
+            res.append(v[0] if len(out) == 1 else v)
+        return res
+
     def balance_wei(self, addr: str) -> int:
         return int(self.rpc_result("eth_getBalance", [addr, "latest"]), 16)
 
