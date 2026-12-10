@@ -577,6 +577,7 @@ async function init() {
   if (q.get("mode") === "sell" || q.get("mode") === "buy") S.mode = q.get("mode");
   if (q.get("want") in ASSET_NAME) S.want = q.get("want");
   if (q.get("netuid")) S.netuid = Number(q.get("netuid"));
+  if (/^\d+(\.\d+)?$/.test(q.get("amount") || "")) { S.mode = "buy"; $("#pay-amount").value = q.get("amount"); }
   const sn = await subnet(S.netuid);
   if (sn && !sn.gamma && S.want === "gamma") S.want = "alpha";
 
@@ -599,6 +600,7 @@ async function init() {
   });
   loadSubnets();
   render();
+  if (amountText()) estimate();
 }
 
 init();
