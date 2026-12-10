@@ -20,12 +20,12 @@ from common import CONFIG, ROOT, b32, hx
 from eth_abi import decode, encode
 from eth_utils import keccak
 
-from nowdus import BT, CHAIN_CONFIG, OUTSIDE, RAO as RAO_PER_TAO, TAO_USD_PRICE, calldata, selector, sim_mint_gamma, \
-    sim_mint_gamma_with_stake, sim_sell_alpha, subnet_gamma_on
+from nowdus import BT, CHAIN_CONFIG, OUTSIDE, RAO as RAO_PER_TAO, STAKING, TAO_USD_PRICE, calldata, mapped_account, \
+    selector, sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, stake_of, subnet_gamma_on
 
 DEPLOY_FILE = ROOT / "runs" / "hashlock-deploy.json"
 BASE_LOCK = ("address", "uint64", "bool", "address", "uint64", "address", "uint64", "uint128", "bytes32")
-BT_LOCK = ("uint8", "uint8", "uint16", "address", "uint64", "uint64", "uint64", "uint64", "uint64", "uint64",
+BT_LOCK = ("uint8", "uint8", "uint16", "address", "uint64", "uint64", "uint64", "uint64", "uint64",
            "bytes32", "bytes32", "bytes32", "bytes32")
 KINDS = {1: "tao_to_gamma", 2: "alpha_to_gamma", 3: "alpha", 4: "tao"}
 STATES = {0: "none", 1: "locked", 2: "revealed", 3: "delivered", 4: "refunded"}
@@ -52,6 +52,8 @@ SAFE_S = 60
 
 TIMING = CONFIG["timing"]
 BONDS = CONFIG["bonds"]
+if BONDS["customer_bps"] <= BONDS["counter_bps"]:  # see HashBond: or walking away costs the customer nothing
+    raise ValueError("config: bonds.customer_bps must be larger than bonds.counter_bps")
 BT_CONFIG = CONFIG.get("bittensor", {})
 MAX_USD = CONFIG["limits"]["max_usd"]
 BOND = ("address", "uint64", "uint32", "uint128", "uint128", "bytes32", "bytes32")
@@ -142,11 +144,27 @@ def base_lock(dep: dict, lid: bytes, chain: str = "base") -> dict:
 
 def bt_lock(dep: dict, lid: bytes) -> dict:
     r = BT.call(dep["hashpayin"], "locks(bytes32)", (b32(lid),), BT_LOCK)
-    keys = ("kind", "state", "netuid", "locker", "deadline", "amount", "min_gamma", "revealed_at", "shares", "locked_at",
+    keys = ("kind", "state", "netuid", "locker", "deadline", "amount", "min_gamma", "revealed_at", "locked_at",
             "hashlock", "coldkey", "hotkey", "stake_hotkey")
     d = dict(zip(keys, r))
     d["kind"], d["state"], d["locker"] = KINDS.get(d["kind"]), STATES[d["state"]], d["locker"].lower()
     return d
+
+
+def pool_hotkey(dep: dict) -> bytes:
+    """HashPayIn's own hotkey, where locked alpha waits. A refund or the plain fallback of alpha
+    arrives there, staked for its recipient, who moves it with one moveStake (no pool trade)."""
+    return BT.call(dep["hashpayin"], "poolHotkey()", (), ("bytes32",))
+
+
+def reclaim_alpha(acct, dep: dict, netuid: int, hotkey: bytes) -> dict | None:
+    """Moves `acct`'s alpha on the pool hotkey to `hotkey`; None if it has none there."""
+    pool = pool_hotkey(dep)
+    amount = stake_of(pool, mapped_account(acct.address), netuid)
+    if not amount:
+        return None
+    return BT.tx(acct, STAKING, "moveStake(bytes32,bytes32,uint256,uint256,uint256)",
+                 (pool, b32(hotkey), netuid, netuid, amount))
 
 
 def gamma_on(netuid: int) -> bool:
@@ -320,20 +338,47 @@ def timing(chain: str) -> dict:
 def plan(o: dict) -> dict:
     """Chains, bond windows and deadlines of an order's two legs.
 
-    customer_window  the customer must complete the counter lock (B) within this of it being made,
-                     or its bond goes to the other side: the only time anyone can wait for free
+    lock_by          the counter lock (B) must be made within this of the customer's bond, or the
+                     customer's bond does not bind (and the other side loses its own)
+    customer_window  the customer must complete the counter lock within this of it being made, or
+                     its bond goes to the other side: the only time anyone can wait for free
     counter_window   the other side must complete the customer's lock (A) within this of it being
-                     made: lock B, the customer's window, then its own claim
+                     made: time to lock B, the customer's whole window, then its own claim; so
+                     however late the customer completes, an other side that locked in time keeps
+                     its bond
     customer_life    the customer's lock lasts this from when it is made: the whole trade, plus
                      `margin_s` for the other side to claim on A if chain A halts
     counter_life     the counter lock lasts this: the customer's window plus `safe_s`
     """
     a_chain, b_chain = (o["chain"], "bittensor") if o["kind"] == "pay_in" else ("bittensor", o["chain"])
     ta, tb, step = timing(a_chain), timing(b_chain), TIMING["step_s"]
-    window, counter_window = tb["window_s"], step + tb["window_s"] + ta["claim_s"]
-    return {"a": a_chain, "b": b_chain, "step": step, "customer_window": window, "counter_window": counter_window,
-            "customer_life": max(step + window + tb["safe_s"] + ta["margin_s"], counter_window + 1),
+    lock_by, window = 3 * step, tb["window_s"]
+    counter_window = lock_by + window + ta["claim_s"]
+    return {"a": a_chain, "b": b_chain, "step": step, "lock_by": lock_by, "customer_window": window,
+            "counter_window": counter_window,
+            "customer_life": max(lock_by + window + tb["safe_s"] + ta["margin_s"], counter_window + 1),
             "counter_life": window + tb["safe_s"], "safe": tb["safe_s"], "margin": ta["margin_s"]}
+
+
+def too_late_to_lock(dep: dict, o: dict) -> str | None:
+    """Why the other side should not lock now (it could not be sure to keep its bond), or None."""
+    by, now = counter_lock_by(dep, o), chain_now(plan(o)["b"])
+    if by is None:
+        return "the customer's bond or lock is missing"
+    return f"too late to lock and keep the bond ({now} > {by - 2})" if now > by - 2 else None
+
+
+def counter_lock_by(dep: dict, o: dict) -> int | None:
+    """The latest time, on the counter lock's chain, the other side may lock and be sure to keep its
+    bond: by the customer's bond's `lockBy`, and early enough that its own window (from the
+    customer's lock) holds the customer's whole window and its claim. None before both exist."""
+    p, lg = plan(o), legs(dep, o)
+    b = get_bond(dep, lg["counter"]["chain"], bond_id(lg["counter"]["depositor"], lg["counter"]["id"]))
+    cust = base_lock(dep, lg["customer"]["id"], o["chain"]) if lg["customer"]["chain"] != "bittensor" \
+        else bt_lock(dep, lg["customer"]["id"])
+    if not b["exists"] or not cust.get("locked_at"):
+        return None
+    return min(b["lock_by"], cust["locked_at"] + p["lock_by"])
 
 
 def escrow_terms(token_address: str, payee: str) -> bytes:
@@ -396,6 +441,19 @@ def bond_sizes(o: dict, amount: int | None = None) -> dict:
     usd = usd6(o["token"], amount if amount is not None else o["amount"], o["chain"])
     return {"customer": native_wei(p["b"], usd * BONDS["customer_bps"] // 10_000),
             "counter": native_wei(p["a"], usd * BONDS["counter_bps"] // 10_000)}
+
+
+def bonds_fair(o: dict, side: str, amount: int | None = None) -> str | None:
+    """Why an award's bonds don't match this side's own sizing from the config, or None. Within
+    10% (prices move a little between the two). `side` is "customer" or "counter": each pays one
+    bond and checks the other's is large enough; the config makes the customer's the larger."""
+    mine, award = bond_sizes(o, amount), o["award"]["bonds"]
+    other = "counter" if side == "customer" else "customer"
+    if award[side] > mine[side] * 11 // 10:
+        return f"the award asks for a larger {side} bond than agreed"
+    if award[other] < mine[other] * 9 // 10:
+        return f"the award's {other} bond is too small"
+    return None
 
 
 def bond_id(depositor: str, lid: bytes) -> bytes:

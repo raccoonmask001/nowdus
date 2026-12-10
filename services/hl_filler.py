@@ -34,6 +34,7 @@ import time
 import traceback
 
 import hashlock as H
+import identity
 from common import CONFIG, RAO, USDC, b32, gateway_url, http, hx, log
 
 from nowdus import (ALPHA, BT, OUTSIDE, STAKING, TAO_USD_PRICE, WEI_PER_RAO, eth_call, evm_key, mapped_account,
@@ -56,6 +57,7 @@ NAME, SPREAD = opt.name, opt.spread_bps
 key = evm_key(NAME)
 dep = H.deployment()
 mirror = mapped_account(key.address)  # this key's coldkey on the Bittensor chain
+UID = identity.uid_of(key.address)  # its miner UID on the service's subnet (the gateway checks it)
 send_lock = {name: threading.Lock() for name in ("bt", *OUTSIDE)}
 quoted: set[str] = set()
 handled: set[str] = set()
@@ -118,7 +120,7 @@ def alpha_worth(netuid: int, rao: int) -> int:
 def quote_pay_in(o: dict) -> dict | None:
     netuid, want = o["netuid"], o["want"]
     rao = usdc_to_rao(H.usd6(o["token"], o["amount"], o["chain"]) * (10_000 - FEE_BPS) * (10_000 - SPREAD) // 10_000**2)
-    body = {"filler": NAME, "payee": key.address, "locker": key.address}
+    body = {"filler": NAME, "uid": UID, "payee": key.address, "locker": key.address}
     if want == "tao":
         return {**body, "out": rao}
     if want == "alpha":
@@ -147,7 +149,7 @@ def quote(o: dict) -> None:
         out = H.from_usd6(o["token"], rao_to_usdc(tao) * (10_000 - SPREAD) // 10_000, o["chain"]) if tao else 0
         body = None
         if out and out <= H.balance(dep, o["token"], key.address, o["chain"]):
-            body = {"filler": NAME, "amount_out": out, "payer": key.address, "deliver_to": hx(mirror)}
+            body = {"filler": NAME, "uid": UID, "amount_out": out, "payer": key.address, "deliver_to": hx(mirror)}
     if not body:
         return
     plans[o["id"]] = body
@@ -172,7 +174,7 @@ def fill_pay_in(o: dict) -> None:
                                      H.bt_now() + p["step"]) is None, p["step"], 0.3)
     if not ok:
         raise RuntimeError(f"not bonding for {o['id']}: {H.check_bond(dep, legs['counter'], 0, p['customer_window'], 0)}")
-    blocked = H.token_blocked(dep, chain, o["token"], [o["buyer"], key.address])
+    blocked = H.token_blocked(dep, chain, o["token"], [o["buyer"], key.address]) or H.bonds_fair(o, "counter")
     if blocked:
         raise RuntimeError(f"not bonding for {o['id']}: {blocked}")
     bond_on(legs["customer"], a["bonds"]["counter"], p["counter_window"], H.base_now(chain) + 2 * p["step"])
@@ -189,6 +191,7 @@ def fill_pay_in(o: dict) -> None:
                             chain=chain)
     if not err and not H.wait_final(dep, chain, base_id, p["step"]):
         err = "the buyer's lock is not final"
+    err = err or H.too_late_to_lock(dep, o)
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
     # 4. Lock on Bittensor, at least what the buyer's bond names.
@@ -246,9 +249,12 @@ def fill_pay_in(o: dict) -> None:
             break
         if H.bt_now() > deadline:
             settle_bonds(legs)  # the buyer walked away: its bond is ours
-            if H.bt_lock(dep, bt_id)["state"] == "locked":
+            lk = H.bt_lock(dep, bt_id)
+            if lk["state"] == "locked":
                 rc = bt_tx(hp, "refund(bytes32)", (bt_id,))
                 log(NAME, f"no reveal for {o['id']}: took its lock back {rc['transactionHash']}")
+            if kind in ("alpha", "alpha_to_gamma") and H.reclaim_alpha(key, dep, netuid, lk["stake_hotkey"]):
+                log(NAME, f"moved the refunded alpha back to {hx(lk['stake_hotkey'])[:12]}")
             return
         time.sleep(0.5)
     if not H.base_lock(dep, base_id, chain)["settled"]:  # a keeper may have claimed it for us already
@@ -279,7 +285,8 @@ def fill_cash_out(o: dict) -> None:
                                      H.base_now(chain) + p["step"]) is None, p["step"], 0.3)
     if not ok:
         raise RuntimeError(f"not bonding for {o['id']}: {H.check_bond(dep, legs['counter'], 0, p['customer_window'], 0)}")
-    blocked = H.token_blocked(dep, chain, o["token"], [o["payout"], key.address])
+    blocked = H.token_blocked(dep, chain, o["token"], [o["payout"], key.address]) or \
+        H.bonds_fair(o, "counter", a["amount"])
     if blocked:
         raise RuntimeError(f"not bonding for {o['id']}: {blocked}")
     bond_on(legs["customer"], a["bonds"]["counter"], p["counter_window"], H.bt_now() + 2 * p["step"])
@@ -295,6 +302,7 @@ def fill_cash_out(o: dict) -> None:
     err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["counter_life"] + p["margin"])
     if not err and not H.wait_final(dep, "bittensor", bt_id, p["step"]):
         err = "the seller's lock is not final"
+    err = err or H.too_late_to_lock(dep, o)
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
     # 4. Lock the coin for the seller.
@@ -341,7 +349,8 @@ def run(job, o: dict) -> None:
 
 def main() -> None:
     mode = "NEVER LOCKS (failure test)" if opt.never_lock else "fills"
-    log(NAME, f"EVM {key.address}, mirror coldkey {hx(mirror)}, spread {SPREAD} bps, {mode}, hash locks")
+    log(NAME, f"EVM {key.address}, mirror coldkey {hx(mirror)}, miner UID {UID} on subnet {identity.NETUID}, "
+              f"spread {SPREAD} bps, {mode}, hash locks")
     while True:
         time.sleep(0.3)
         st, r = http("GET", gateway_url("/orders"))

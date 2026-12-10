@@ -45,21 +45,14 @@ def _bond(rec: dict, acct, dep: dict, leg: dict, amount: int, window: int, lock_
 
 
 def _bonds_fair(o: dict, amount: int | None = None) -> str | None:
-    """The award's bonds against this customer's own sizing: its own at most 10% more, the other
-    side's at least 10% less (prices move a little between the two)."""
-    mine, award = H.bond_sizes(o, amount), o["award"]["bonds"]
-    if award["customer"] > mine["customer"] * 11 // 10:
-        return "the award asks the customer for a larger bond than agreed"
-    if award["counter"] < mine["counter"] * 9 // 10:
-        return "the award's bond from the other side is too small"
-    return None
+    return H.bonds_fair(o, "customer", amount)
 
 
 def _settle_own_bond(rec: dict, acct, dep: dict) -> None:
     b = rec.get("bond")
     if b:
         rc = H.settle_bond_if_due(acct, dep, b["chain"], bytes.fromhex(b["id"][2:]))
-        if rc:
+        if rc and rc["status_ok"]:  # a keeper may have paid it out a moment earlier
             _tx(rec, b["chain"], "settleBond (customer)", rc)
 
 
@@ -97,7 +90,7 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
 
     # 1. Bond on Bittensor on the filler's lock to come; 2. the filler's bond on this chain on ours.
     _bond(rec, acct, dep, legs["counter"], a["bonds"]["customer"], p["customer_window"],
-          H.bt_now() + 3 * p["step"], "buyer")
+          H.bt_now() + p["lock_by"], "buyer")
     ok = H.wait(lambda: H.check_bond(dep, legs["customer"], a["bonds"]["counter"] * 9 // 10, p["counter_window"],
                                      H.base_now(chain) + 2) is None, p["step"], 0.3)
     if not ok:
@@ -116,7 +109,7 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
     # 4. The other side's lock, checked on Bittensor by the buyer itself, in a final block.
     bt_id = legs["counter"]["id"]
     rec["bt_lock"] = hx(bt_id)
-    if not H.wait(lambda: H.bt_lock(dep, bt_id)["state"] != "none", 2 * p["step"], 0.3):
+    if not H.wait(lambda: H.bt_lock(dep, bt_id)["state"] != "none", p["lock_by"], 0.3):
         return {**rec, "status": "no_counter_lock"}
     err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["safe"], deadline - p["margin"]) or H.bond_binds(dep, legs["counter"])
     if not err and not H.wait_final(dep, "bittensor", bt_id, p["customer_window"]):
@@ -180,7 +173,7 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
 
     # 1. Bond on the coin's chain on the filler's lock to come; 2. the filler's bond on Bittensor on ours.
     _bond(rec, payout, dep, legs["counter"], a["bonds"]["customer"], p["customer_window"],
-          H.base_now(chain) + 3 * p["step"], "seller")
+          H.base_now(chain) + p["lock_by"], "seller")
     ok = H.wait(lambda: H.check_bond(dep, legs["customer"], a["bonds"]["counter"] * 9 // 10, p["counter_window"],
                                      H.bt_now() + 2) is None, p["step"], 0.3)
     if not ok:
@@ -205,7 +198,7 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
     # 4. The filler's coin lock, checked by the seller itself, in a final block; then claim it.
     base_id = legs["counter"]["id"]
     rec["base_lock"] = hx(base_id)
-    if not H.wait(lambda: H.base_lock(dep, base_id, chain)["exists"], 2 * p["step"], 0.3):
+    if not H.wait(lambda: H.base_lock(dep, base_id, chain)["exists"], p["lock_by"], 0.3):
         return {**rec, "status": "no_counter_lock"}
     err = H.check_base_lock(dep, base_id, payout.address, token, a["amount"], h, p["safe"], chain=chain)
     if not err and H.base_lock(dep, base_id, chain)["deadline"] > deadline - p["margin"]:
@@ -280,6 +273,7 @@ class MatchServer:
                                 p["counter_life"] + p["margin"], chain=chain)
         if not err and not H.wait_final(dep, chain, base_id, p["step"]):
             err = "the buyer's lock is not final"
+        err = err or H.too_late_to_lock(dep, o)
         if err:
             rec.update(status="not_locked", error=err)
             return
@@ -299,7 +293,9 @@ class MatchServer:
             if s:
                 break
             if H.bt_now() > deadline:
-                _tx(rec, "bittensor", "refund (seller)", BT.tx(self.acct, hp, "refund(bytes32)", (bt_id,)))
+                if H.bt_lock(dep, bt_id)["state"] == "locked":  # or a keeper already refunded it
+                    _tx(rec, "bittensor", "refund (seller)", BT.tx(self.acct, hp, "refund(bytes32)", (bt_id,)))
+                H.reclaim_alpha(self.acct, dep, netuid, shk)  # refunded alpha comes back on the pool hotkey
                 rec["status"] = "refunded"
                 return
             time.sleep(0.5)

@@ -27,7 +27,9 @@ Ends: settled | unfilled | expired (customer never locked) | no_counter_lock | b
 Before any lock, each side bonds on the other's lock (hashlock.py: plan, legs); the award says
 how much. Orders above the size cap are refused. A party that walks away from trades
 (`STRIKES` within an hour: a filler that does not lock, a customer that does not lock) is left out
-for an hour: its quotes are ignored, or its orders refused. Its bonds already cost it money.
+for an hour: its quotes are ignored, or its orders refused. Its bonds already cost it money. A
+filler must be a miner of the service's subnet, registered from the EVM key it quotes with
+(identity.py), so a strike can't be shed with a fresh key.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ import threading
 import time
 
 import hashlock as H
+import identity
 from common import CONFIG, ROOT, JsonServer, b32, hx, log
 from eth_utils import to_checksum_address
 
@@ -48,7 +51,6 @@ STATE_FILE = ROOT / "runs" / "hl-gateway-orders.json"
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
 STEP_S = H.TIMING["step_s"]
 LOCK_WINDOW_S = 3 * STEP_S  # for the customer to lock after the award (both bonds come first)
-COUNTER_WINDOW_S = 2 * STEP_S  # for the other side to lock after that
 STRIKES, STRIKE_TTL_S = 3, 3600
 strikes: dict[str, list[float]] = {}  # address -> times it walked away
 MATCH_TOLERANCE_BPS = 50  # burned Gamma may come in this much below the quote at delivery
@@ -155,7 +157,12 @@ def quote(m, b: dict):
         addr = b.get("locker") or b.get("payer")
         if addr and struck_out(addr):
             return 403, {"error": "this filler walked away from recent trades; quotes ignored for now"}
-        q = {"filler": b["filler"], "t": time.time()}
+        # A filler is a miner of the service's subnet, registered from the EVM key it locks with,
+        # so walking away costs a registration, not just a fresh key.
+        err = identity.check(addr, b.get("uid")) if identity.REQUIRED and addr else None
+        if err:
+            return 403, {"error": err}
+        q = {"filler": b["filler"], "uid": b.get("uid"), "t": time.time()}
         if o["kind"] == "pay_in":
             q.update(out=int(b["out"]), payee=to_checksum_address(b["payee"]),
                      locker=to_checksum_address(b["locker"]), via=b.get("via", ""),
@@ -228,7 +235,8 @@ def award_pay_in(o: dict) -> None:
              "lock_kind": "alpha_to_gamma" if o["want"] == "gamma" else "alpha", "stake_hotkey": m["stake_hotkey"],
              "alpha": m["alpha"], "match": m}
     elif best_filler:
-        w = {"by": best_filler["filler"], "payee": best_filler["payee"], "locker": best_filler["locker"],
+        w = {"by": best_filler["filler"], "uid": best_filler.get("uid"), "payee": best_filler["payee"],
+             "locker": best_filler["locker"],
              "out": best_filler["out"], "via": best_filler["via"], "lock_amount": best_filler["lock_amount"],
              "lock_kind": {"gamma": "tao_to_gamma", "alpha": "alpha", "tao": "tao"}[o["want"]]}
         if best_filler["via"] == "alpha_to_gamma" and o["want"] == "gamma":  # Gamma from alpha the filler holds
@@ -258,7 +266,8 @@ def award_cash_out(o: dict) -> None:
         set_status(o, "resting" if o["asset"] == "alpha" else "unfilled",
                    best_filler_amount=best["amount_out"] if best else None)
         return
-    o["award"] = {"by": best["filler"], "payer": best["payer"], "payee": o["payout"], "amount": best["amount_out"],
+    o["award"] = {"by": best["filler"], "uid": best.get("uid"), "payer": best["payer"], "payee": o["payout"],
+                  "amount": best["amount_out"],
                   "deliver_to": best["deliver_to"], "locker": o["seller"], "lock_kind": o["asset"],
                   "awarded_at": time.time(), "after": BT.block_number(),
                   "bonds": H.bond_sizes(o, best["amount_out"])}
@@ -333,7 +342,7 @@ def follow(o: dict) -> bool:
         else:
             exists = H.base_lock(dep, base_id, chain)["exists"]
         if not exists:
-            if now > o["history"][-1]["t"] + COUNTER_WINDOW_S:
+            if now > o["history"][-1]["t"] + p["lock_by"]:
                 set_status(o, "no_counter_lock", reason="the other side did not lock in time; the customer's lock "
                                                         "goes back to it after its deadline")
                 release_match(o, "no_counter_lock")

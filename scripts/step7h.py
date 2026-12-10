@@ -8,7 +8,8 @@ who walks; the keeper finishes trades for parties that went offline; nothing is 
   R4 a filler crashes after it locks for a cash-out: the keeper takes the seller's TAO for it
   R5 a filler locks under other terms (one rao less Gamma): the buyer refuses and is paid the bond
   R6 a filler wins and never bonds: the buyer never locks; its own bond comes back
-  R7 three strikes within an hour: the gateway leaves the filler's quotes out
+  R7 three strikes within an hour: the gateway leaves the filler's quotes out; and a filler that
+     is no miner of the service's subnet is not heard at all
   R8 a blacklisted address, or a paused coin: the buyer refuses before anything is locked
   R9 an order over the size limit: the gateway refuses it
 
@@ -97,8 +98,7 @@ def record(flow: str, rec: dict, o: dict | None = None, **extra) -> None:
 
 def setup() -> dict:
     S5H.RUN = RUN
-    k = S5H.setup()  # chains, contracts, gateway, keeper, filler-a and filler-b
-    T.fund_bt(k["filler-x"], 30)
+    k = S5H.setup()  # chains, contracts, gateway, keeper, filler-a and filler-b; filler-x a miner too
     OUTSIDE["base"].tx(k["base_deployer"], dep["chains"]["base"]["tokens"]["USDC"], "mint(address,uint256)",
                        (k["filler-x"].address, 2_000 * USDC))
     return k
@@ -230,15 +230,23 @@ def r6_never_bonds(k: dict, cold: bytes, hk: bytes) -> None:
 
 
 def r7_struck_out(k: dict, cold: bytes, hk: bytes) -> None:
-    section("R7 three strikes within an hour: the gateway leaves the filler's quotes out")
+    section("R7 three strikes within an hour: the gateway leaves the filler's quotes out; and a filler that "
+            "is no miner of the service's subnet is not heard at all")
     filler_x()
+    T.start("filler-y", PY, "services/hl_filler.py", "--name", "filler-y", "--spread-bps", "-200")
+    time.sleep(2)
     buyer, x = k["buyer4"], 20 * USDC
     rec = C.buy(buyer, NETUID, x, cold, hk)
     o = S5H.wait_status(rec["order"], DONE, 120)
-    chk(rec["status"] == "delivered" and o["status"] == "settled" and o["award"]["by"] != "filler-x"
-        and all(q["filler"] != "filler-x" for q in o["quotes"]),
-        f"filler-x quoted the best price, but {o['award']['by']} won: filler-x's quotes are left out")
+    quoted = {q["filler"] for q in o["quotes"]}
+    chk(rec["status"] == "delivered" and o["status"] == "settled" and o["award"]["by"] not in ("filler-x", "filler-y")
+        and not quoted & {"filler-x", "filler-y"},
+        f"filler-x (struck out) and filler-y (no miner) quoted better prices, but {o['award']['by']} won "
+        f"(UID {o['award'].get('uid')}): neither was heard")
+    log = (RUN / "filler-y.log").read_text()
+    chk("(403)" in log and "miner UID None" in log, "the gateway refused filler-y's quotes: no miner UID")
     T.stop("filler-x")
+    T.stop("filler-y")
     record("R7_struck_out", rec, o, usdc=x / USDC)
 
 
