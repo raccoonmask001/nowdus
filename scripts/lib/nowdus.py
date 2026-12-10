@@ -20,6 +20,7 @@ if str(ROOT / "services") not in sys.path:
 
 from chain import *  # noqa: E402,F403  (the step scripts import chain access from here)
 from chain import (ADDRESS_MAPPING, ALPHA, ARTIFACTS, BT, CHAIN_CONFIG, GAMMA, NEURON, OUTSIDE, RAO, STAKING,  # noqa: E402,F401
+                   gamma_deposit, gamma_deposit_count,
                    SUBNET, WALLETS, WEI_PER_RAO, h160_to_ss58, hotkey_owner, mapped_account, pool_at, pub, ss58_of,
                    stake_of, subnet_gamma_on, WS)
 
@@ -94,6 +95,41 @@ def ensure_hotkey(wallet: str, hotkey: str) -> str:
     if not (WALLETS / wallet / "hotkeys" / (hotkey + "pub.txt")).exists():
         btcli("wallet", "new-hotkey", "-w", wallet, "-H", hotkey)
     return ss58_of(wallet, hotkey)
+
+
+def fresh_gamma_hotkey(wallet: str, prefix: str) -> str:
+    """The name of a new hotkey of `wallet`, for a Gamma deposit of its coldkey. Each test run opens
+    one, and the chain lets others open deposits for a coldkey only while it holds fewer than 32
+    (MAX_THIRD_PARTY_GAMMA_DEPOSITS): past 24, the old ones are merged and closed first."""
+    if (WALLETS / wallet / "coldkeypub.txt").exists() and gamma_deposit_count(pub(ss58_of(wallet))) >= 24:
+        tidy_gamma_deposits(wallet)
+    name = f"{prefix}{secrets.token_hex(3)}"
+    ensure_hotkey(wallet, name)
+    return name
+
+
+def tidy_gamma_deposits(wallet: str) -> int:
+    """Moves a test wallet's Gamma, on each subnet, into its fullest deposit there, and closes the
+    others. Returns how many it closed."""
+    deposits = btcli("gamma", "list", "-w", wallet, json_out=True)
+    keep = {}
+    for d in deposits:
+        k = keep.get(d["netuid"])
+        if k is None or float(d["balance_gamma"]) > float(k["balance_gamma"]):
+            keep[d["netuid"]] = d
+    closed = 0
+    for d in deposits:
+        n, sink = str(d["netuid"]), keep[d["netuid"]]["hotkey"]
+        if d["hotkey"] == sink:
+            continue
+        if float(d["balance_gamma"]) > 0:
+            btcli("gamma", "move", "--netuid", n, "--origin-hotkey", d["hotkey"], "--destination-hotkey", sink,
+                  "--all", "-w", wallet, "-y")
+        if gamma_deposit(d["netuid"], pub(d["hotkey"]))["exists"]:  # moving it all closes it too
+            btcli("gamma", "close", "--netuid", n, "--hotkey", d["hotkey"], "-w", wallet, "-y")
+        closed += 1
+    say(f"  {wallet}: merged and closed {closed} old Gamma deposits (the chain allows 32 opened by others)")
+    return closed
 
 
 def feed_price() -> None:

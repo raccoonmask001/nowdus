@@ -30,7 +30,6 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import secrets
 import sys
 import threading
 import time
@@ -47,7 +46,7 @@ import score_hl  # noqa: E402
 import harness as T  # noqa: E402
 import step3h as S3H  # noqa: E402
 from common import USDC, gateway_url, http, hx  # noqa: E402
-from nowdus import (ALPHA, BASE, BT, RAO, ROOT, TAO_USD_PRICE, WEI_PER_RAO, CheckFailed, btcli,  # noqa: E402
+from nowdus import (fresh_gamma_hotkey, ALPHA, BASE, BT, RAO, ROOT, TAO_USD_PRICE, WEI_PER_RAO, CheckFailed, btcli,  # noqa: E402
                     ensure_hotkey, ensure_stake_evm, ensure_wallet, eth_call, evm_key, feed_price, gamma_deposit,
                     mapped_account, pub, say, section, ss58_of, WS)
 
@@ -164,7 +163,7 @@ def setup() -> dict:
     w2_alpha = ensure_stake_evm(k["filler-w2"], k["seller_hk"], NETUID, 3 * T.alpha_for_usd(75), 3 * RAO)
     ensure_stake_evm(k["filler-w2"], k["plain_hk"], k["plain"], 1, RAO)
     wash = ensure_wallet("wash", 1)  # a little TAO for the fee of its Gamma spend
-    hk = f"w{secrets.token_hex(3)}"
+    hk = fresh_gamma_hotkey("wash", "w")
     k.update(wash_cold=pub(wash), wash_hk=pub(ensure_hotkey("wash", hk)), wash_hk_name=hk)
     say(f"  filler-w {k['filler-w'].address}; filler-w2 {k['filler-w2'].address} "
         f"({w2_alpha / RAO:.6f} alpha on subnet {NETUID}); Gamma deposit wash/{hk}")
@@ -340,7 +339,7 @@ def main() -> int:
         threading.Thread(target=feeder, daemon=True).start()
         fillers = score_hl.registry(["filler-a", "filler-b", "filler-w"])
         buyer_cold = pub(ss58_of("buyer"))
-        hk_name = f"s{secrets.token_hex(3)}"
+        hk_name = fresh_gamma_hotkey("buyer", "s")
         buyer_hk = pub(ensure_hotkey("buyer", hk_name))
         rho = honest(k, buyer_cold, buyer_hk, hk_name, fillers)
         attack(k, rho, fillers, buyer_cold, buyer_hk, hk_name)

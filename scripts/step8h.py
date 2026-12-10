@@ -18,7 +18,6 @@ Run after step0.sh (which runs subnet_setup.py). Usage: step8h.py [netuid]
 from __future__ import annotations
 
 import json
-import secrets
 import subprocess
 import sys
 import threading
@@ -35,7 +34,7 @@ import hl_client as C  # noqa: E402
 import identity  # noqa: E402
 import step3h as S3H  # noqa: E402
 from common import STATE_DIR, USDC, gateway_url, http, hx  # noqa: E402
-from nowdus import (BT, CHAIN_CONFIG, OUTSIDE, RAO, ROOT, WS, CheckFailed, btcli, ensure_hotkey, ensure_wallet,  # noqa: E402
+from nowdus import (fresh_gamma_hotkey, BT, CHAIN_CONFIG, OUTSIDE, RAO, ROOT, WS, CheckFailed, btcli, ensure_hotkey, ensure_wallet,  # noqa: E402
                     evm_key, feed_price, gamma_deposit, mapped_account, pub, say, section, ss58_of)
 
 NETUID = T.NETUID  # the service subnet the customers buy Gamma on
@@ -118,7 +117,7 @@ def v1_v2(k: dict) -> dict:
     cold = pub(ss58_of("buyer"))
     hks = {}
     for n in ("1", "2"):
-        name = f"v{n}{secrets.token_hex(3)}"
+        name = fresh_gamma_hotkey("buyer", f"v{n}")
         hks[n] = (name, pub(ensure_hotkey("buyer", name)))
 
     section("V2 a Gamma pay-in that filler-a wins (filler-c is not running yet)")

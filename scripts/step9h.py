@@ -19,7 +19,6 @@ Run after step0.sh. Usage: step9h.py [netuid]
 from __future__ import annotations
 
 import json
-import secrets
 import stat
 import subprocess
 import sys
@@ -34,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 import harness as T  # noqa: E402
 import step3h as S3H  # noqa: E402
 from common import USDC, gateway_url, http, hx  # noqa: E402
-from nowdus import (EVM_KEYS, RAO, ROOT, CheckFailed, ensure_hotkey, feed_price, gamma_deposit,  # noqa: E402
+from nowdus import (fresh_gamma_hotkey, EVM_KEYS, RAO, ROOT, CheckFailed, ensure_hotkey, feed_price, gamma_deposit,  # noqa: E402
                     pub, say, section, ss58_of)
 
 NETUID = T.NETUID
@@ -97,7 +96,7 @@ def a1(k: dict) -> None:
 
 def a2_a3(k: dict) -> None:
     cold = ss58_of("buyer")
-    hk_name = f"a{secrets.token_hex(3)}"
+    hk_name = fresh_gamma_hotkey("buyer", "a")
     hk = ensure_hotkey("buyer", hk_name)
     section("A2 buy: a Gamma pay-in through the CLI")
     g0 = gamma_deposit(NETUID, pub(hk))["balance"]
@@ -211,7 +210,7 @@ def a8(k: dict) -> None:
         bad = tool("buy", {"netuid": NETUID, "amount": "5"})
         chk(bad["isError"] and "coldkey" in bad["content"][0]["text"], f"a buy without a coldkey is refused: "
             f"{bad['content'][0]['text']}")
-        hk = ensure_hotkey("buyer", f"m{secrets.token_hex(3)}")
+        hk = ensure_hotkey("buyer", fresh_gamma_hotkey("buyer", "m"))
         g0 = gamma_deposit(NETUID, pub(hk))["balance"]
         b = tool("buy", {"netuid": NETUID, "amount": "25", "coldkey": ss58_of("buyer"), "hotkey": hk})
         g1 = gamma_deposit(NETUID, pub(hk))["balance"]

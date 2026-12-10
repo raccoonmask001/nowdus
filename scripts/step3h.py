@@ -43,7 +43,7 @@ import hashlock as H  # noqa: E402
 import harness as T  # noqa: E402
 
 from common import CONFIG, USDC, hx  # noqa: E402
-from nowdus import (ALPHA, BASE, BT, CHAIN_CONFIG, OUTSIDE, RAO, ROOT, STAKING, WEI_PER_RAO, CheckFailed, artifact,  # noqa: E402
+from nowdus import (fresh_gamma_hotkey, ALPHA, BASE, BT, CHAIN_CONFIG, OUTSIDE, RAO, ROOT, STAKING, WEI_PER_RAO, CheckFailed, artifact,  # noqa: E402
                     ensure_hotkey, ensure_plain_subnet, ensure_seller, ensure_stake_evm, eth_call, evm_key,
                     feed_price, gamma_deposit, gamma_str, logs_of, mapped_account, no_emission_in, no_trade_in,
                     pool_deltas, price_age, pub, say, section, sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha,
@@ -670,7 +670,7 @@ def main() -> int:
         k["outsider_bt"] = k["payer"]  # a third party on Bittensor, not part of any trade
         threading.Thread(target=feeder, daemon=True).start()
         buyer_cold = pub(ss58_of("buyer"))
-        hk_name = f"h{secrets.token_hex(3)}"
+        hk_name = fresh_gamma_hotkey("buyer", "h")
         buyer_hk = pub(ensure_hotkey("buyer", hk_name))
         say(f"\n  buyer: Base {k['buyer3'].address}; Gamma to {ss58_of('buyer')} at buyer/{hk_name}")
         scenario_no_access()

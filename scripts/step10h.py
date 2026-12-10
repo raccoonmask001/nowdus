@@ -26,7 +26,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
 import subprocess
 import sys
 import threading
@@ -43,7 +42,7 @@ import hl_client as C  # noqa: E402
 import step3h as S3H  # noqa: E402
 from common import CONFIG, gateway_url, http, hx  # noqa: E402
 from eth_account.messages import encode_defunct  # noqa: E402
-from nowdus import (BT, OUTSIDE, RAO, ROOT, CheckFailed, ensure_hotkey, ensure_stake_evm, feed_price,  # noqa: E402
+from nowdus import (fresh_gamma_hotkey, BT, OUTSIDE, RAO, ROOT, CheckFailed, ensure_hotkey, ensure_stake_evm, feed_price,  # noqa: E402
                     gamma_deposit, mapped_account, pub, say, section, selector, ss58_of, stake_of)
 
 NETUID = T.NETUID
@@ -194,7 +193,7 @@ def w1() -> None:
 
 def w2_w4(k: dict) -> None:
     cold = ss58_of("buyer")
-    hk_name = f"w{secrets.token_hex(3)}"
+    hk_name = fresh_gamma_hotkey("buyer", "w")
     hk = ensure_hotkey("buyer", hk_name)
     params = json.dumps({"netuid": NETUID, "chain": "base", "token": "USDC", "amount": "25", "want": "gamma",
                          "coldkey": cold, "hotkey": hk})
