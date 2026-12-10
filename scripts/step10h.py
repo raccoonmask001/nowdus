@@ -1,7 +1,8 @@
 """Step 10h: the website (services/web.py and web/): the page's own buy and sell code, run against
 the local chains with a test wallet, and the routes for agents.
 
-  W1  the page: served with a strict content policy; its config lists every chain and coin
+  W1  the website: every page served in the site's layout with a strict content policy, its styles
+      and scripts, a 404 page, the docs as pages, and a config that lists every chain and coin
   W2  a buy in the page's code (web/app.js, in Node): the wallet signs the order and every
       transaction, Gamma arrives in the buyer's deposit, the order settles; the secret was only in
       the browser's storage until the reveal
@@ -142,13 +143,32 @@ def setup() -> dict:
 
 def w1() -> None:
     section("W1 the page")
+    import re
+    import urllib.error
     import urllib.request
-    with urllib.request.urlopen(WEB + "/") as r:
-        html, csp = r.read().decode(), r.headers.get("Content-Security-Policy", "")
-    with urllib.request.urlopen(WEB + "/app.js") as r:
-        js_type = r.headers.get("Content-Type", "")
-    chk("<title>nowdus</title>" in html and "script-src" not in csp and "default-src 'self'" in csp
-        and "javascript" in js_type, f"the page and its scripts are served; no inline scripts run ({csp})")
+
+    def get(path: str) -> tuple[int, str, str, str]:
+        try:
+            with urllib.request.urlopen(WEB + path) as r:
+                return r.status, r.read().decode(), r.headers.get("Content-Security-Policy", ""), r.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode(), e.headers.get("Content-Security-Policy", ""), e.headers.get("Content-Type", "")
+    pages = ["/", "/trade", "/activity", "/miners", "/developers", "/docs", "/docs/agents", "/docs/miners", "/docs/validators"]
+    got = {p: get(p) for p in pages}
+    csp = got["/"][2]
+    inline = [p for p, (_, html, _, _) in got.items() if re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html)]
+    chk(all(st == 200 and "<title>" in html and 'href="/assets/site.css"' in html for st, html, _, _ in got.values())
+        and not inline and "script-src" not in csp and "default-src 'self'" in csp,
+        f"{len(pages)} pages are served, each with the site's layout; no inline scripts run ({csp})")
+    assets = ["/assets/site.css", "/assets/site.js", "/assets/icons.js", "/assets/trade.js", "/app.js"]
+    types = {a: get(a)[3] for a in assets}
+    missing = get("/no-such-page")
+    chk(all(("css" if a.endswith(".css") else "javascript") in t for a, t in types.items())
+        and missing[0] == 404 and "text/html" in missing[3],
+        "the styles and scripts are served with their types; an unknown page answers 404")
+    docs = got["/docs/agents"][1]
+    chk('id="the-step-api"' in docs and "<table>" in docs and "<script" not in docs.split("<main>")[1].split("</main>")[0],
+        "the agents' guide is served as a page: headings with anchors, tables, no scripts from the Markdown")
     st, cfg = http("GET", WEB + "/api/config")
     coins = {c: sorted(v.get("tokens", {})) for c, v in cfg["chains"].items()}
     chk(st == 200 and set(cfg["chains"]) == {"bittensor", *dep["chains"]},
