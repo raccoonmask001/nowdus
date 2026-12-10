@@ -215,9 +215,10 @@ def opcodes(code: bytes) -> set[int]:
 
 def scenario_no_access() -> None:
     section("E  no access: what the contracts can do with locked money")
-    want = {"HashEscrow": {"treasury", "feeBps", "locks", "fees", "lock", "claim", "refund", "sendFees"},
+    bonds = {"bonds", "bond", "settleBond"}  # HashBond: a bond goes only to its depositor or the lock's maker
+    want = {"HashEscrow": {"treasury", "feeBps", "locks", "fees", "lock", "claim", "refund", "sendFees", *bonds},
             "HashPayIn": {"fallbackDelay", "locks", "alphaShares", "lockTao", "lockAlpha", "reveal", "deliver",
-                          "deliverPlain", "refund", "poolHotkey", "self", "poolBalance"}}
+                          "deliverPlain", "refund", "poolHotkey", "self", "poolBalance", *bonds}}
     for name, chain, addr in (("HashEscrow", BASE, dep["escrow"]), ("HashPayIn", BT, dep["hashpayin"])):
         fns = {e["name"] for e in artifact(name)["abi"] if e["type"] == "function"}
         say(f"  {name} functions: {', '.join(sorted(fns))}")

@@ -2,7 +2,8 @@
 pragma solidity 0.8.24;
 
 /// An ERC-20 for local tests; anyone can mint. With `returnsBool` false its transfers return
-/// nothing (as USDT's do); `feeBps` burns a fee on every transfer. Never deploy outside a local chain.
+/// nothing (as USDT's do); `feeBps` burns a fee on every transfer. Like USDC and USDT it can be
+/// paused and can blacklist addresses (anyone may, here). Never deploy outside a local chain.
 contract MockToken {
     string public symbol;
     uint8 public immutable decimals;
@@ -11,6 +12,8 @@ contract MockToken {
     uint256 public totalSupply;
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
+    mapping(address => bool) public isBlacklisted;
+    bool public paused;
 
     event Transfer(address indexed from, address indexed to, uint256 value);
     event Approval(address indexed owner, address indexed spender, uint256 value);
@@ -23,6 +26,14 @@ contract MockToken {
         totalSupply += value;
         balanceOf[to] += value;
         emit Transfer(address(0), to, value);
+    }
+
+    function setBlacklisted(address who, bool on) external {
+        isBlacklisted[who] = on;
+    }
+
+    function setPaused(bool on) external {
+        paused = on;
     }
 
     function approve(address spender, uint256 value) external returns (bool) {
@@ -45,6 +56,7 @@ contract MockToken {
     }
 
     function _transfer(address from, address to, uint256 value) private returns (bool) {
+        require(!paused && !isBlacklisted[from] && !isBlacklisted[to], "paused or blacklisted");
         require(balanceOf[from] >= value, "balance");
         uint256 fee = value * feeBps / 10_000;
         balanceOf[from] -= value;
