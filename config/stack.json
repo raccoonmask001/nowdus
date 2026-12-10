@@ -11,7 +11,8 @@
   },
   "web": {
     "host": "127.0.0.1",
-    "port": 28100
+    "port": 28100,
+    "faucet": "http://127.0.0.1:28101/faucet"
   },
   "escrow": {
     "fee_bps": 50

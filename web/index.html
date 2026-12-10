@@ -32,20 +32,38 @@
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   .note { color: var(--mute); font-size: 12px; margin-top: 10px; }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 4px; }
+  .tabs button { margin: 0; background: transparent; color: var(--mute); border: 1px solid var(--line); font-weight: 500; }
+  .tabs button.on { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  .est { margin-top: 10px; font-size: 13px; color: var(--mute); min-height: 20px; }
+  .inline { display: flex; gap: 8px; align-items: end; }
+  .inline > :first-child { flex: 1; }
+  .inline button { margin: 0 0 1px; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 13px; }
+  .kv dt { color: var(--mute); }
+  .kv dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  [hidden] { display: none !important; }
+  a { color: var(--accent); }
 </style>
 </head>
 <body>
 <header>
   <div>
     <h1>nowdus</h1>
-    <p>Coins for TAO, alpha and Gamma. Your funds never leave your own locks.</p>
+    <p>Coins for TAO, alpha and Gamma, and back. Your funds never leave your own locks. Agents: <a href="/llms.txt">/llms.txt</a></p>
   </div>
   <button id="connect" class="ghost">Connect wallet</button>
 </header>
 <main>
   <div>
+    <section id="walletbox" hidden>
+      <h2>Your wallet</h2>
+      <dl class="kv" id="holdings"></dl>
+      <button id="faucet" class="ghost" hidden style="margin-top:10px">Get local test coins</button>
+    </section>
     <section>
-      <h2>Buy</h2>
+      <div class="tabs"><button id="tab-buy" class="on">Buy</button><button id="tab-sell">Sell</button></div>
+      <div id="buyform">
       <div class="row">
         <div><label for="netuid">Subnet</label><input id="netuid" type="number" min="0" value="2"></div>
         <div><label for="want">You get</label>
@@ -56,11 +74,33 @@
         <div><label for="token">Coin</label><select id="token"></select></div>
       </div>
       <label for="amount">Amount</label><input id="amount" inputmode="decimal" placeholder="50">
-      <label for="coldkey">Your Bittensor coldkey (ss58)</label><input id="coldkey" placeholder="5F…">
-      <label for="hotkey">Hotkey (Gamma deposit, or the hotkey to stake alpha on)</label><input id="hotkey" placeholder="5G…">
+      <label for="coldkey">Your Bittensor coldkey (ss58): your wallet's own by default</label><input id="coldkey" placeholder="5F…">
+      <label for="hotkey">Hotkey (Gamma deposit, or the hotkey to stake alpha on): the subnet owner's by default</label><input id="hotkey" placeholder="5G…">
+      <div class="est" id="buyest"></div>
       <button id="buy" disabled>Buy</button>
+      <p class="note">Your wallet signs the order, a bond, the coin lock, and the reveal. The secret stays in this browser until the reveal.</p>
+      </div>
+      <div id="sellform" hidden>
+      <div class="row">
+        <div><label for="sasset">You sell</label>
+          <select id="sasset"><option value="alpha">Alpha</option><option value="tao">TAO</option></select></div>
+        <div><label for="snetuid">Subnet</label><input id="snetuid" type="number" min="0" value="2"></div>
+      </div>
+      <div id="sfromrow"><label for="sfrom">From your stake</label><select id="sfrom"></select></div>
+      <div class="inline">
+        <div><label for="samount">Amount</label><input id="samount" inputmode="decimal" placeholder="0.01"></div>
+        <button id="smax" class="ghost">Max</button>
+      </div>
+      <div class="row">
+        <div><label for="schain">Get paid on</label><select id="schain"></select></div>
+        <div><label for="stoken">Coin</label><select id="stoken"></select></div>
+      </div>
+      <div class="est" id="sellest"></div>
+      <button id="sell" disabled>Sell</button>
+      <p class="note">Paid to this wallet's address. Your wallet signs the order, a bond on the coin's chain, the lock of your alpha or TAO, and the claim. The secret stays in this browser until the claim.</p>
+      </div>
       <div id="log"></div>
-      <p class="note">Your wallet signs the order, a bond, the coin lock, and the reveal. The secret stays in this browser until the reveal. Keep this tab open until it says delivered, or continue the trade below after a reload.</p>
+      <p class="note">Keep this tab open until it says delivered or claimed, or continue the trade below after a reload.</p>
     </section>
     <section>
       <h2>Your trades in this browser</h2>

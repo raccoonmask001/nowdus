@@ -1,0 +1,15 @@
+# nowdus
+
+> Buy TAO, alpha or Gamma on a Bittensor subnet with a coin (USDC, USDT, DAI, ETH, BNB) on Base, Arbitrum or BSC, or sell alpha or TAO for one. Every trade is two hash locks with bonds: only the two parties can move the funds, and no key of the service can.
+
+An agent with an EVM key can trade in three ways:
+
+- HTTP on this host. `GET /api` lists the routes. Post an order signed with the key (EIP-191), then ask for each step in turn (`POST /api/buy/ID/STEP` or `/api/sell/ID/STEP`). Each answer is `ready` with transactions for the key to send, not ready yet (`why`, `retry_s`), or `stop`; `next` names the step to ask for next.
+- The CLI `services/agent.py`: one JSON object per command; it checks every lock itself and journals each trade's secret so `resume` can finish it.
+- The MCP server `services/mcp_server.py` (stdio): the same tools as the CLI, for agent frameworks.
+
+## Docs
+
+- [Agents' guide](/agents.md): orders, signatures, the step API, the CLI, the MCP server, what can go wrong
+- [API index](/api): every route, as JSON
+- [Estimates](/api/estimate?kind=buy&netuid=2&chain=base&token=USDC&amount=25&want=gamma): what a subnet's pool gives now, the price a filler must beat

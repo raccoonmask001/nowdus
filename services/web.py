@@ -1,12 +1,13 @@
-"""Website for people: the live order book, recent trades, the miners' scores, and buying with a
-browser wallet (any EIP-1193 wallet, such as MetaMask).
+"""Website for people and agents: the live order book, recent trades, the miners' scores, and
+buying and selling with a browser wallet (any EIP-1193 wallet, such as MetaMask) or any program
+that can sign with an EVM key.
 
 The page makes the trade's secret in the browser and keeps it there (and in the browser's
 storage, to continue after a reload) until it reveals it on Bittensor, when it is public anyway.
 The wallet signs every order and transaction; this service has no key. It builds the
 transactions the page asks the wallet to send, and checks the filler's bond and lock for the
 page before it locks and before it reveals. The page trusts the host that serves it, as any web
-page does; agents use services/agent.py, which checks everything itself.
+page does; agents can use services/agent.py (or its MCP server), which checks everything itself.
 
   GET  /                       the page (web/index.html, web/ui.js, web/app.js)
   GET  /api/config             chains, chain ids, contracts and coins
@@ -14,9 +15,19 @@ page does; agents use services/agent.py, which checks everything itself.
   POST /api/orders             a signed order, passed on to the gateway as it is
   GET  /api/ss58/ADDRESS       an ss58 address as a 0x public key (checksum checked)
   GET  /api/miners             the miners' scores and weights in the validators' window (cached)
-  POST /api/buy/ID/STEP        {"buyer": address}; STEP: bond, lock, reveal, deliver, settle.
-                               {"ready": false, "why": ...} to wait, {"stop": true, "why": ...} to
-                               give up, or {"ready": true, "txs": [...]} for the wallet to send
+  GET  /api/subnet/N           a subnet: Gamma on or off, its owner's hotkey (a default hotkey)
+  GET  /api/estimate?...       what the pool gives now: kind=buy&netuid&chain&token&amount&want, or
+                               kind=sell&netuid&asset&amount&chain&token (amounts in whole units)
+  GET  /api/holdings/ADDRESS   an address's coins, TAO, and alpha by subnet and hotkey
+  POST /api/buy/ID/STEP        {"buyer": address}; STEP: bond, lock, reveal, deliver, settle
+  POST /api/sell/ID/STEP       {"seller": address}; STEP: bond, lock, claim, settle
+                               Each answers {"ready": false, "why", "retry_s"} to ask again,
+                               {"stop": true, "why"} to give up, or {"ready": true, "txs": [...]}
+                               for the wallet to send in order; "next" names the step after it.
+                               reveal and claim answer a "reveal" or "claim" with a data_prefix:
+                               append the 32-byte secret to it.
+  POST /api/faucet             {"address"}: local test coins, where the stack runs a faucet
+  GET  /api, /llms.txt, /agents.md   the API for programs, and the agents' guide
 
 Usage: web.py [--port 18100]
 """
@@ -31,18 +42,26 @@ import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from decimal import Decimal
+from urllib.parse import parse_qsl
+
+import estimates
 import hashlock as H
 import identity
 import subnets
 from common import CONFIG, MAX_BODY, ROOT, b32, gateway_url, http, hx, log
 
 from bittensor.evm.addresses import ss58_to_pubkey
-from nowdus import BT, calldata, selector
+from nowdus import BT, STAKING, WEI_PER_RAO, WS, calldata, selector, subnet_gamma_on
 
 NAME = "web"
 WEB = ROOT / "web"
-STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-          "/ui.js": ("ui.js", "text/javascript; charset=utf-8")}
+STATIC = {"/": (WEB / "index.html", "text/html; charset=utf-8"), "/app.js": (WEB / "app.js", "text/javascript; charset=utf-8"),
+          "/ui.js": (WEB / "ui.js", "text/javascript; charset=utf-8"),
+          "/llms.txt": (WEB / "llms.txt", "text/plain; charset=utf-8"),
+          "/agents.md": (ROOT / "docs" / "agents.md", "text/markdown; charset=utf-8")}
+BUY_STEPS = ("bond", "lock", "reveal", "deliver", "settle")
+SELL_STEPS = ("bond", "lock", "claim", "settle")
 MINERS_EVERY_S = 30
 _miners: dict = {"t": 0, "miners": [], "error": "not scored yet"}
 _chain_ids: dict[str, int] = {}
@@ -72,7 +91,8 @@ def config(_m, _b):
                                    for sym, addr in c["tokens"].items()}}
     return 200, {"chains": chains, "hashpayin": dep["hashpayin"], "escrows": {n: H.escrow(dep, n) for n in dep["chains"]},
                  "service_netuid": dep.get("netuid"), "our_netuid": identity.NETUID,
-                 "max_usd": CONFIG["limits"]["max_usd"], "fee_bps": CONFIG["escrow"]["fee_bps"]}
+                 "max_usd": CONFIG["limits"]["max_usd"], "fee_bps": CONFIG["escrow"]["fee_bps"],
+                 "faucet": bool(CONFIG.get("web", {}).get("faucet"))}
 
 
 def orders(_m, _b):
@@ -98,6 +118,55 @@ def miners(_m, _b):
     return 200, _miners
 
 
+def subnet(m, _b):
+    import bittensor as bt
+    n = int(m.group(1))
+    s = bt.Subtensor(WS)
+    if not s.query(("SubtensorModule", "NetworksAdded"), [n]):
+        return 404, {"error": f"no subnet {n}"}
+    hk = str(s.query(("SubtensorModule", "SubnetOwnerHotkey"), [n]))
+    return 200, {"netuid": n, "gamma": subnet_gamma_on(n), "owner_hotkey": hk,
+                 "owner_hotkey_hex": "0x" + ss58_to_pubkey(hk)[2:], "ours": n == identity.NETUID,
+                 "risk": subnets.alpha_risk(n)}
+
+
+def _units(text: str, decimals: int) -> int:
+    d = Decimal(str(text))
+    if d < 0 or d != d.quantize(Decimal(1).scaleb(-decimals)):
+        raise ValueError(f"not an amount with at most {decimals} decimals: {text}")
+    return int(d.scaleb(decimals))
+
+
+def estimate(_m, q: dict):
+    netuid = int(q["netuid"])
+    chain, token = q.get("chain", "base"), q.get("token", "USDC")
+    if q.get("kind", "buy") == "buy":
+        return 200, estimates.buy(netuid, chain, token, _units(q["amount"], H.decimals(chain, token)), q.get("want", "gamma"))
+    return 200, estimates.sell(netuid, q.get("asset", "alpha"), _units(q["amount"], 9), chain, token)
+
+
+def holdings(m, _b):
+    return 200, estimates.holdings(_checksum(m.group(1)))
+
+
+def _checksum(a: str) -> str:
+    from eth_utils import to_checksum_address
+    return to_checksum_address(a)
+
+
+def faucet(_m, b: dict):
+    url = CONFIG.get("web", {}).get("faucet")
+    if not url:
+        return 404, {"error": "no faucet here: this is not a local test stack"}
+    return http("POST", url, {"address": _checksum(b["address"])})
+
+
+def api_index(_m, _b):
+    routes = [line.rstrip() for line in __doc__.split("\n") if line.startswith("  ")]
+    return 200, {"about": " ".join(__doc__.split("\n\n")[0].split()), "routes": routes, "guide": "/agents.md",
+                 "buy_steps": BUY_STEPS, "sell_steps": SELL_STEPS}
+
+
 def score_loop() -> None:
     import scoring
     window = CONFIG.get("validator", {}).get("window_blocks", 7200)
@@ -121,17 +190,42 @@ def score_loop() -> None:
 
 # ---------- the buy steps ----------
 
-def _awarded(oid: str, buyer: str) -> dict:
+def _awarded(oid: str, who: str, kind: str = "pay_in") -> dict:
     st, o = http("GET", gateway_url(f"/orders/{oid}"))
     if st != 200:
         raise LookupError("no such order")
-    if o["kind"] != "pay_in" or o["buyer"].lower() != buyer.lower():
-        raise PermissionError("not this buyer's pay-in")
+    party = "buyer" if kind == "pay_in" else "seller"
+    if o["kind"] != kind or o[party].lower() != who.lower():
+        raise PermissionError(f"not this {party}'s {'pay-in' if kind == 'pay_in' else 'sale'}")
     if not o.get("award"):
-        raise LookupError(f"not awarded ({o['status']})")
+        if o["status"] in ("open", "resting"):
+            raise LookupError(f"not awarded yet ({o['status']})")
+        raise ValueError(o["status"])
     return o
 
 
+def _hinted(steps: tuple):
+    """Adds "step", and "next" (the step to ask for next; None when done or stopped) to a step's
+    answer, and "retry_s" when it is not ready yet."""
+    def wrap(fn):
+        def run(m, b):
+            st, j = fn(m, b)
+            if st == 200:
+                s = m.group(2)
+                j["step"] = s
+                if j.get("stop"):
+                    j["next"] = None
+                elif j.get("ready"):
+                    i = steps.index(s)
+                    j["next"] = steps[i + 1] if i + 1 < len(steps) else None
+                else:
+                    j.update(next=s, retry_s=1)
+            return st, j
+        return run
+    return wrap
+
+
+@_hinted(BUY_STEPS)
 def buy_step(m, b: dict):
     oid, step = m.group(1), m.group(2)
     buyer = b["buyer"]
@@ -141,11 +235,15 @@ def buy_step(m, b: dict):
         return 200, {"ready": False, "why": str(e)}
     except PermissionError as e:
         return 403, {"error": str(e)}
+    except ValueError as e:
+        return 200, {"stop": True, "why": f"the order is {e}"}
     dep, a, chain = H.deployment(), o["award"], o["chain"]
     p, legs = H.plan(o), H.legs(dep, o)
     h = b32(o["hashlock"])
     bt_id = legs["counter"]["id"]
     if step == "bond":
+        if H.get_bond(dep, "bittensor", H.bond_id(buyer, bt_id))["exists"]:
+            return 200, {"ready": True, "txs": [], "why": "already bonded"}
         if o["status"] != "awarded":
             return 200, {"stop": True, "why": f"the order is {o['status']}"}
         err = H.bonds_fair(o, "customer") or subnets.order_risk(o)
@@ -203,6 +301,86 @@ def buy_step(m, b: dict):
     return 404, {"error": "no such step"}
 
 
+# ---------- the sell steps: the same checks as hl_client.sell, for a wallet that is also the payout ----------
+
+@_hinted(SELL_STEPS)
+def sell_step(m, b: dict):
+    oid, step = m.group(1), m.group(2)
+    seller = b["seller"]
+    try:
+        o = _awarded(oid, seller, "cash_out")
+    except LookupError as e:
+        return 200, {"ready": False, "why": str(e)}
+    except PermissionError as e:
+        return 403, {"error": str(e)}
+    except ValueError as e:
+        return 200, {"stop": True, "why": f"the order is {e}"}
+    if o["payout"].lower() != seller.lower():
+        return 200, {"stop": True, "why": "these steps are for a seller paid at its own address"}
+    dep, a, chain = H.deployment(), o["award"], o["chain"]
+    p, legs = H.plan(o), H.legs(dep, o)
+    h = b32(o["hashlock"])
+    bt_id, coin_id = legs["customer"]["id"], legs["counter"]["id"]
+    c = H.contract(dep, chain)
+    if step == "bond":
+        if H.get_bond(dep, chain, H.bond_id(seller, coin_id))["exists"]:
+            return 200, {"ready": True, "txs": [], "why": "already bonded"}
+        if o["status"] != "awarded":
+            return 200, {"stop": True, "why": f"the order is {o['status']}"}
+        err = H.bonds_fair(o, "customer", a["amount"]) or subnets.order_risk(o) \
+            or H.token_blocked(dep, chain, o["token"], [seller])
+        if err:
+            return 200, {"stop": True, "why": err}
+        args = H.bond_args(legs["counter"], H.base_now(chain) + p["lock_by"], p["customer_window"])
+        return 200, {"ready": True, "txs": [tx(chain, c, H.BOND_SIG, args, a["bonds"]["customer"])]}
+    if step == "lock":
+        if H.bt_lock(dep, bt_id)["state"] != "none":
+            return 200, {"ready": True, "txs": [], "why": "already locked"}
+        err = H.check_bond(dep, legs["customer"], a["bonds"]["counter"] * 9 // 10, p["counter_window"], H.bt_now() + 2)
+        if err:
+            return 200, {"ready": False, "why": f"waiting for the filler's bond ({err})"}
+        risk = subnets.order_risk(o)
+        if risk:
+            return 200, {"stop": True, "why": risk}
+        hp, to, deadline = dep["hashpayin"], b32(a["deliver_to"]), H.bt_now() + p["customer_life"]
+        if o["asset"] == "tao":
+            txs = [tx("bittensor", hp, H.LOCK_TAO, (h, 0, to, H.ZERO32, 0, deadline), o["tao"] * WEI_PER_RAO)]
+        else:
+            txs = [tx("bittensor", STAKING, "approve(address,uint256,uint256)", (hp, o["netuid"], o["alpha"])),
+                   tx("bittensor", hp, H.LOCK_ALPHA,
+                      (h, o["netuid"], to, H.ZERO32, b32(o["stake_hotkey"]), o["alpha"], 0, deadline))]
+        return 200, {"ready": True, "txs": txs}
+    if step == "claim":
+        lk = H.base_lock(dep, coin_id, chain)
+        if lk["settled"]:
+            if H.claimed_secret(dep, coin_id, chain):
+                return 200, {"ready": True, "done": True, "why": "already claimed", "amount": a["amount"]}
+            return 200, {"stop": True, "why": "the filler's lock was refunded"}
+        if not lk["exists"]:
+            return 200, {"ready": False, "why": f"waiting for the filler's lock on {chain}"}
+        mine = H.bt_lock(dep, bt_id)
+        if mine["state"] == "none":
+            return 200, {"stop": True, "why": "nothing of yours is locked"}
+        err = H.check_base_lock(dep, coin_id, seller, o["token"], a["amount"], h, p["safe"], chain=chain)
+        if not err and lk["deadline"] > mine["deadline"] - p["margin"]:
+            err = f"the {chain} lock outlives yours"
+        err = err or H.bond_binds(dep, legs["counter"])
+        if err:
+            return 200, {"stop": True, "why": f"the filler's lock is wrong: {err}"}
+        if not H.wait_final(dep, chain, coin_id, 0.5):
+            return 200, {"ready": False, "why": "waiting for the filler's lock to be final"}
+        prefix = selector("claim(bytes32,bytes32)") + coin_id
+        return 200, {"ready": True, "amount": a["amount"],
+                     "claim": {"chain": chain, "chainId": hex(chain_id(chain)), "to": H.escrow(dep, chain),
+                               "data_prefix": "0x" + prefix.hex(), "value": "0x0", "what": "claim"}}
+    if step == "settle":
+        bid = H.bond_id(seller, coin_id)
+        if H.call_error(H.evm(chain), c, seller, "settleBond(bytes32)", (bid,)):
+            return 200, {"ready": True, "txs": [], "why": "no bond due (paid out already, or not yet)"}
+        return 200, {"ready": True, "txs": [tx(chain, c, "settleBond(bytes32)", (bid,))]}
+    return 404, {"error": "no such step"}
+
+
 ROUTES = [
     ("GET", r"/api/config", config),
     ("GET", r"/api/orders", orders),
@@ -210,7 +388,13 @@ ROUTES = [
     ("POST", r"/api/orders", post_order),
     ("GET", r"/api/ss58/(\w+)", ss58),
     ("GET", r"/api/miners", miners),
+    ("GET", r"/api/subnet/(\d+)", subnet),
+    ("GET", r"/api/estimate", estimate),
+    ("GET", r"/api/holdings/(0x[0-9a-fA-F]{40})", holdings),
+    ("POST", r"/api/faucet", faucet),
+    ("GET", r"/api", api_index),
     ("POST", r"/api/buy/(\w+)/(bond|lock|reveal|deliver|settle)", buy_step),
+    ("POST", r"/api/sell/(\w+)/(bond|lock|claim|settle)", sell_step),
 ]
 
 
@@ -225,11 +409,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _do(self, method: str) -> None:
-        path = self.path.split("?")[0]
+        path, _, query = self.path.partition("?")
         if method == "GET" and path in STATIC:
             f, ctype = STATIC[path]
-            return self._send(200, (WEB / f).read_bytes(), ctype)
-        body = {}
+            return self._send(200, f.read_bytes(), ctype)
+        body = dict(parse_qsl(query))
         if method == "POST":
             n = int(self.headers.get("Content-Length") or 0)
             if not 0 <= n <= MAX_BODY:

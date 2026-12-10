@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ["NOWDUS_CONFIG"] = str(ROOT / "config" / "stack.json")
+sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 sys.path.insert(0, str(ROOT / "services"))
 
@@ -100,7 +101,7 @@ def anvils() -> None:
         wait_for(f"anvil-{name}", lambda ev=OUTSIDE[name], c=c: int(ev.rpc_result("eth_chainId", []), 16) == c["chain_id"])
 
 
-def deploy(k: dict) -> dict:
+def deploy(k: dict, trade: tuple[int, bytes]) -> dict:
     section("contracts")
     f = H.DEPLOY_FILE
     dep = json.loads(f.read_text()) if f.exists() else {"chains": {}}
@@ -145,14 +146,23 @@ def deploy(k: dict) -> dict:
         say(f"  bittensor: HashPayIn {dep['hashpayin']} (kept)")
     base = dep["chains"]["base"]
     dep.update(usdc=base["tokens"]["USDC"], tokens=base["tokens"], escrow=base["escrow"],
-               treasury=k["stack-treasury"].address, netuid=identity.NETUID, fee_bps=CONFIG["escrow"]["fee_bps"],
+               treasury=k["stack-treasury"].address, netuid=trade[0], seller_hotkey=hx(trade[1]), fee_bps=CONFIG["escrow"]["fee_bps"],
                fallback_delay_s=FALLBACK_DELAY_S)
     dep["pool_hotkey"] = hx(H.pool_hotkey(dep))
     f.write_text(json.dumps(dep, indent=1, default=hx))
     return dep
 
 
-def fund_bt(k: dict) -> None:
+def trade_subnet() -> tuple[int, bytes]:
+    """The subnet the page trades on by default: the first with Gamma on (step 0's service subnet;
+    our own subnet has Gamma off), and its owner's hotkey."""
+    import bittensor as bt
+    from nowdus import WS, subnet_gamma_on
+    n = next(n for n in range(1, 64) if subnet_gamma_on(n))
+    return n, pub(str(bt.Subtensor(WS).query(("SubtensorModule", "SubnetOwnerHotkey"), [n])))
+
+
+def fund_bt(k: dict, trade: tuple[int, bytes]) -> None:
     section("TAO for the fillers, the keeper and the demo keys")
     for name, tao in ((n, FILLER_TAO) for n in FILLERS):
         if tao_of(k[name].address) < tao * RAO // 2:
@@ -160,10 +170,10 @@ def fund_bt(k: dict) -> None:
     for name, tao in (("stack-deployer", 20), ("stack-keeper", 20), ("stack-buyer", 20), ("stack-seller", 100)):
         if tao_of(k[name].address) < tao * RAO // 2:
             btcli("tx", "transfer", "--dest", h160_to_ss58(k[name].address), "--amount-tao", str(tao), "-w", "alice", "-y")
-    # stack-seller holds alpha on the validator's hotkey, to hand to wallets (scripts/fund.py).
-    sub = json.loads((ROOT / "runs" / "subnet.json").read_text())
-    held = ensure_stake_evm(k["stack-seller"], pub(sub["validator_hotkey"]), identity.NETUID, RAO // 10, 50 * RAO)
-    say(f"  stack-seller holds {held / RAO:.6f} alpha on subnet {identity.NETUID}")
+    # stack-seller holds alpha on the trade subnet's owner hotkey, to hand to wallets (scripts/fund.py).
+    netuid, hk = trade
+    held = ensure_stake_evm(k["stack-seller"], hk, netuid, RAO // 10, 50 * RAO)
+    say(f"  stack-seller holds {held / RAO:.6f} alpha on subnet {netuid}")
 
 
 def feeder(k: dict, dep: dict, stop: threading.Event) -> None:
@@ -205,7 +215,7 @@ def services() -> None:
         say(f"  {n}: miner UID {identity.uid_of(evm_key(n).address)} on subnet {identity.NETUID}")
 
 
-def demo(k: dict) -> None:
+def demo(k: dict, trade: tuple[int, bytes]) -> None:
     """One buy and one sell from the demo keys on a first start, so the tables are not empty."""
     marker = STATE_DIR / "demo-done"
     if marker.exists():
@@ -220,19 +230,60 @@ def demo(k: dict) -> None:
         tok = H.deployment()["chains"]["base"]["tokens"][n]
         OUTSIDE["base"].tx(k["stack-deployer"], tok, "mint(address,uint256)", (k["stack-buyer"].address, 1_000 * 10**6))
     tao = 30 * 10**6 * RAO * RAO // (10**6 * prices.tao_usd())  # about 30 USD of TAO, in rao
-    alpha = tao * RAO // (eth_call(ALPHA, "getAlphaPrice(uint16)", (identity.NETUID,), ("uint256",)) // RAO)
-    sub = json.loads((ROOT / "runs" / "subnet.json").read_text())
+    netuid = trade[0]
+    alpha = tao * RAO // (eth_call(ALPHA, "getAlphaPrice(uint16)", (netuid,), ("uint256",)) // RAO)
     log = (STATE_DIR / "demo.log").open("a")
     for what, cmd in (
-        ("buy", buyer + ["buy", "--netuid", str(identity.NETUID), "--amount", "25", "--coldkey", cold,
+        ("buy", buyer + ["buy", "--netuid", str(netuid), "--amount", "25", "--coldkey", cold,
                          "--hotkey", hk, "--want", "gamma", "--token", "USDC", "--chain", "base"]),
-        ("sell", seller + ["sell", "--netuid", str(identity.NETUID), "--alpha", f"{alpha / RAO:.9f}",
-                           "--stake-hotkey", sub["validator_hotkey"], "--chain", "base", "--token", "USDC"])):
+        ("sell", seller + ["sell", "--netuid", str(netuid), "--alpha", f"{alpha / RAO:.9f}",
+                           "--stake-hotkey", hx(trade[1]), "--chain", "base", "--token", "USDC"])):
         say(f"  demo {what}…")
-        r = subprocess.run(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=600,
+        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=600,
                            env={**os.environ, "PYTHONUNBUFFERED": "1"})
-        say(f"  demo {what}: {'done' if r.returncode == 0 else 'failed (runs/stack/demo.log)'}")
+        log.write(r.stdout + r.stderr)
+        try:
+            status = json.loads(r.stdout).get("status")
+        except ValueError:
+            status = None
+        say(f"  demo {what}: {status or 'failed'} (runs/stack/demo.log)")
     marker.write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
+
+
+def faucet_server() -> None:
+    """Local test coins for a wallet (scripts/fund.py), for the page's "Get test coins" button
+    (POST {"address"}); once a minute per address."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import fund as F
+    last: dict[str, float] = {}
+    busy = threading.Lock()
+
+    class Faucet(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            try:
+                addr = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096)))["address"]
+                if time.time() - last.get(addr.lower(), 0) < 60:
+                    st, out = 429, {"error": "once a minute per address"}
+                else:
+                    last[addr.lower()] = time.time()
+                    with busy:
+                        st, out = 200, {"gave": F.fund(addr)}
+            except Exception as e:
+                st, out = 400, {"error": f"{type(e).__name__}: {e}"}
+            data = json.dumps(out).encode()
+            self.send_response(st)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    url = CONFIG["web"]["faucet"]
+    port = int(url.split(":")[2].split("/")[0])
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Faucet)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 
 def main() -> int:
@@ -241,11 +292,13 @@ def main() -> int:
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     try:
         anvils()
-        fund_bt(k)
-        dep = deploy(k)
+        trade = trade_subnet()
+        fund_bt(k, trade)
+        dep = deploy(k, trade)
         threading.Thread(target=feeder, args=(k, dep, stop), daemon=True).start()
+        faucet_server()
         services()
-        threading.Thread(target=demo, args=(k,), daemon=True).start()
+        threading.Thread(target=demo, args=(k, trade), daemon=True).start()
         chains = {"bittensor": {"rpc": CONFIG["bittensor_rpc"], "chain_id": int(BT.rpc_result("eth_chainId", []), 16)},
                   **{n: {"rpc": c["rpc"], "chain_id": c["chain_id"]} for n, c in CHAIN_CONFIG.items()}}
         (STATE_DIR / "stack.json").write_text(json.dumps({"web": WEB, "gateway": gateway_url(""), "chains": chains,
