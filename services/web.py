@@ -33,7 +33,10 @@ page does; agents can use services/agent.py (or its MCP server), which checks ev
                                reveal and claim answer a "reveal" or "claim" with a data_prefix:
                                append the 32-byte secret to it.
   POST /api/faucet             {"address"}: local test coins, where the stack runs a faucet
-  GET  /api, /llms.txt, /agents.md   the API for programs, and the agents' guide
+  GET  /api                    every route, as JSON
+  GET  /llms.txt, /llms-full.txt   a map of the site for language models, and the same with every
+                               guide after it; links are absolute, on web.public_url or the Host
+  GET  /agents.md, /docs/NAME.md   the guides as Markdown
 
 Usage: web.py [--port 18100]
 """
@@ -65,8 +68,8 @@ from nowdus import BT, STAKING, WEI_PER_RAO, WS, calldata, selector, subnet_gamm
 NAME = "web"
 WEB = ROOT / "web"
 STATIC = {"/app.js": (WEB / "app.js", "text/javascript; charset=utf-8"),
-          "/llms.txt": (WEB / "llms.txt", "text/plain; charset=utf-8"),
           "/agents.md": (ROOT / "docs" / "agents.md", "text/markdown; charset=utf-8")}
+HOST_RX = re.compile(r"[A-Za-z0-9.-]+(:\d{1,5})?|\[[0-9A-Fa-f:.]+\](:\d{1,5})?")
 ASSET_TYPES = {"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "svg": "image/svg+xml",
                "json": "application/json", "woff2": "font/woff2", "txt": "text/plain; charset=utf-8"}
 # path: (page file, title, description, script)
@@ -233,6 +236,15 @@ def doc_page(name: str) -> bytes:
                f'<a href="/llms.txt">llms.txt</a></aside><article class="prose">{body}</article>'
                f'<aside class="docs-toc"><h4>On this page</h4>{links}</aside></div></div>')
     return layout("docs", f"{title} · nowdus docs", description, content)
+
+
+def llms(origin: str, full: bool = False) -> bytes:
+    """/llms.txt (llmstxt.org) with absolute links; with full, every guide follows it."""
+    text = (WEB / "llms.txt").read_text().replace("{{origin}}", origin)
+    text = text.replace("{{netuid}}", str(H.deployment().get("netuid", 2)))
+    if full:
+        text += "".join(f"\n\n---\n\n{(ROOT / 'docs' / f'{n}.md').read_text().strip()}\n" for n in DOCS)
+    return text.encode()
 
 
 def not_found() -> bytes:
@@ -550,6 +562,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _do(self, method: str) -> None:
         path, _, query = self.path.partition("?")
+        if method == "GET" and path in ("/llms.txt", "/llm.txt", "/llms-full.txt"):
+            return self._send(200, llms(self._origin(), full=path == "/llms-full.txt"), "text/plain; charset=utf-8")
         if method == "GET" and path in STATIC:
             f, ctype = STATIC[path]
             return self._send(200, f.read_bytes(), ctype)
@@ -582,8 +596,10 @@ class Handler(BaseHTTPRequestHandler):
         html_type = "text/html; charset=utf-8"
         if path in PAGES:
             return self._send(200, page(path), html_type)
-        m = re.fullmatch(r"/docs/(\w+)", path)
+        m = re.fullmatch(r"/docs/(\w+)(\.md)?", path)
         if m and m.group(1) in DOCS:
+            if m.group(2):
+                return self._send(200, (ROOT / "docs" / f"{m.group(1)}.md").read_bytes(), "text/markdown; charset=utf-8")
             return self._send(200, doc_page(m.group(1)), html_type)
         if path == "/assets/icons.js":
             return self._send(200, f"export const ICONS = {json.dumps(ICONS)};\n".encode(), ASSET_TYPES["js"])
@@ -591,6 +607,16 @@ class Handler(BaseHTTPRequestHandler):
         if m and (WEB / "assets" / f"{m.group(1)}.{m.group(2)}").is_file():
             return self._send(200, (WEB / "assets" / f"{m.group(1)}.{m.group(2)}").read_bytes(), ASSET_TYPES[m.group(2)])
         return self._send(404, not_found(), html_type)
+
+    def _origin(self) -> str:
+        """The site's address for absolute links: web.public_url, else the request's Host."""
+        url = CONFIG.get("web", {}).get("public_url")
+        if url:
+            return url.rstrip("/")
+        host = self.headers.get("Host") or ""
+        if not HOST_RX.fullmatch(host):
+            return ""
+        return ("https" if self.headers.get("X-Forwarded-Proto") == "https" else "http") + "://" + host
 
     def _json(self, status: int, out) -> None:
         self._send(status, json.dumps(out, default=hx).encode(), "application/json")

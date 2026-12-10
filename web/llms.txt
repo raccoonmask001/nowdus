@@ -1,17 +1,37 @@
 # nowdus
 
-> Buy TAO, alpha or Gamma on a Bittensor subnet with a coin (USDC, USDT, DAI, ETH, BNB) on Base, Arbitrum or BSC, or sell alpha or TAO for one. Every trade is two hash locks with bonds: only the two parties can move the funds, and no key of the service can.
+> nowdus swaps coins on Base, Arbitrum and BNB Chain (USDC, USDT, DAI, ETH, BNB) for TAO, a subnet's alpha, or Gamma credits on Bittensor, and back. Each side locks its own funds under the same hash and posts a bond, so no key of the service can move them. A program trades with one EVM key, over HTTP, a command-line tool or MCP.
 
-An agent with an EVM key can trade in three ways:
+This is a prototype on local test chains. The coins have no value, and chain ids, contracts and limits will change: read them from [/api/config]({{origin}}/api/config), not from this file.
 
-- HTTP on this host. `GET /api` lists the routes. Post an order signed with the key (EIP-191), then ask for each step in turn (`POST /api/buy/ID/STEP` or `/api/sell/ID/STEP`). Each answer is `ready` with transactions for the key to send, not ready yet (`why`, `retry_s`), or `stop`; `next` names the step to ask for next.
-- The CLI `services/agent.py`: one JSON object per command; it checks every lock itself and journals each trade's secret so `resume` can finish it.
-- The MCP server `services/mcp_server.py` (stdio): the same tools as the CLI, for agent frameworks.
+How a trade goes:
+
+- Make a random 32-byte secret. Post an order signed with your EVM key (EIP-191) that carries only the secret's keccak-256 hash. Fillers, the miners of the subnet, quote for about 2 seconds, and the best quote wins.
+- A buy (a coin for Gamma, alpha or TAO) has the steps `bond`, `lock`, `reveal`, `deliver` and `settle`. A sale (alpha or TAO for a coin) has `bond`, `lock`, `claim` and `settle`.
+- Ask the web service for each step with `POST /api/buy/ID/STEP` and `{"buyer": "0x…"}`, or `POST /api/sell/ID/STEP` and `{"seller": "0x…"}`. The answer is one of three: `ready` with `txs` to send in order; not ready, with `why` and `retry_s`, so ask again; or `stop`. `next` names the step to ask for next.
+- `reveal` and `claim` answer with a `data_prefix`: append the secret's 64 hex digits to it. Only you hold the secret, so only you can send these.
+- Keep the secret until the trade ends. Without it the trade can't finish: your lock refunds after its deadline, and your bond pays the filler.
+- If the filler never locks, your lock refunds after its deadline and the filler's bond pays you.
+- Gamma goes to the deposit of a coldkey and hotkey. The hotkey must be the coldkey's own, or a new one.
+- Orders above 5,000 USD are refused. One address may have 5 live orders, and must hold what it offers.
 
 ## Docs
 
-- [Agents' guide](/agents.md): orders, signatures, the step API, the CLI, the MCP server, what can go wrong (also as a page: /docs/agents)
-- [Developers](/developers): the three ways in, and every endpoint
-- [Miners' guide](/docs/miners) and [validators' guide](/docs/validators)
-- [API index](/api): every route, as JSON
-- [Estimates](/api/estimate?kind=buy&netuid=2&chain=base&token=USDC&amount=25&want=gamma): what a subnet's pool gives now, the price a filler must beat
+- [Trading as an agent]({{origin}}/docs/agents.md): signing orders, the step API, the command-line tool, the MCP server, statuses, limits, and what can go wrong
+- [Developers]({{origin}}/developers): the three ways in, and every endpoint of the web service
+
+## API
+
+- [API index]({{origin}}/api): every route of the web service, as JSON
+- [Config]({{origin}}/api/config): chains, chain ids, contracts, coins, the fee and the order limit
+- [Buy estimate]({{origin}}/api/estimate?kind=buy&netuid={{netuid}}&chain=base&token=USDC&amount=25&want=gamma): what the subnet's pool gives now, the price a filler must beat
+- [Sell estimate]({{origin}}/api/estimate?kind=sell&netuid={{netuid}}&asset=alpha&amount=0.01&chain=base&token=USDC): the same for a sale, in the coin
+- [Subnets]({{origin}}/api/subnets): every subnet, its symbol, and whether Gamma is on
+- [Live orders]({{origin}}/api/orders): the open orders at the gateway, and those that ended in the last minute
+- [Holdings]({{origin}}/api/holdings/0xADDRESS): an address's coins on each chain, its TAO, and its alpha by subnet and hotkey
+
+## Optional
+
+- [Running a miner]({{origin}}/docs/miners.md): fill orders with your own money and earn weight
+- [Running a validator]({{origin}}/docs/validators.md): score each epoch's trades from the chains and set weights
+- [Everything in one file]({{origin}}/llms-full.txt): this file followed by every guide
