@@ -19,6 +19,8 @@ who walks; the keeper finishes trades for parties that went offline; nothing is 
      a resting seller that is offline is not matched, and is once it says it is online
   R12 malformed and oversized requests, bad fields, orders without funds and too many live orders are
      refused; the gateway restarts without losing orders or strikes
+  R13 coin prices come from a feed on the coin's chain: a price move changes what an order is worth;
+     a stale price stops orders in that coin, and only in that coin
 
 Base (anvil) is moved forward in time for the long deadlines; Bittensor runs in real time. Base then
 runs ahead of Bittensor, which a cash-out's deadline check would see (it compares the two chains'
@@ -478,6 +480,45 @@ def r12_bad_requests(k: dict, cold: bytes, hk: bytes) -> None:
     flow.update(codes=codes, bad={w: r for w, (st, r) in got.items()}, no_funds=r, too_many=extra, strikes=before)
 
 
+def r13_prices(k: dict, cold: bytes, hk: bytes) -> None:
+    section("R13 coin prices come from a feed on each chain: a price move changes an order's size; a stale "
+            "price stops orders in that coin only")
+    base, owner, buyer = OUTSIDE["base"], k["base_deployer"], k["buyer4"]
+    feed = dep["chains"]["base"]["feeds"]["ETH"]
+    eth = 16 * 10**17  # 1.6 ETH: 4,800 USD at 3,000, over the 5,000 USD limit at 3,300
+
+    def order(token: str, amount: int) -> tuple[int, dict]:
+        """Places a pay-in and cancels it at once if it was taken (so it is never awarded)."""
+        _, h = H.new_secret()
+        st, r = post_signed(buyer, "/orders", {"kind": "pay_in", "netuid": NETUID, "chain": "base", "token": token,
+                                               "amount": amount, "buyer": buyer.address, "coldkey": hx(cold),
+                                               "hotkey": hx(hk), "hashlock": hx(h)})
+        if st == 200:
+            C.cancel(buyer, r["id"])
+        return st, r
+
+    def set_eth(usd: int, age_s: int = 0) -> None:
+        base.tx(owner, feed, "setAnswer(int256)", (usd * 10**8,))
+        if age_s:
+            now = int(base.rpc_result("eth_getBlockByNumber", ["latest", False])["timestamp"], 16)
+            base.tx(owner, feed, "setUpdatedAt(uint256)", (now - age_s,))
+        time.sleep(3.5)  # the parties keep a price for 3 s
+
+    set_eth(3_000)
+    st1, r1 = order("ETH", eth)
+    set_eth(3_300)
+    st2, r2 = order("ETH", eth)
+    chk(st1 == 200 and st2 == 400 and "limit" in r2.get("error", ""),
+        f"1.6 ETH at 3,000 USD: taken; at 3,300 USD the same order is over the limit ({r2.get('error')})")
+    set_eth(3_000, age_s=2 * 3600)
+    st3, r3 = order("ETH", eth)
+    st4, _ = order("USDC", 20 * USDC)
+    set_eth(3_000)
+    chk(st3 == 400 and "old" in r3.get("error", "") and st4 == 200,
+        f"an ETH price 2 hours old stops ETH orders ({r3.get('error')}); USDC orders go on")
+    results["flows"]["R13_prices"] = {"eth_3000": st1, "eth_3300": r2, "eth_stale": r3, "usdc_while_stale": st4}
+
+
 def main() -> int:
     RUN.mkdir(parents=True, exist_ok=True)
     T.RUN = RUN
@@ -507,6 +548,7 @@ def main() -> int:
         r10_unsafe_subnet(k, cold, hk)
         r11_not_yours(k, cold, hk)
         r12_bad_requests(k, cold, hk)
+        r13_prices(k, cold, hk)
         ok = all(c["ok"] for c in results["checks"])
         section("STEP 7h PASS" if ok else "STEP 7h FAIL")
     except CheckFailed as e:
