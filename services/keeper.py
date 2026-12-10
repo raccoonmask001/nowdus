@@ -117,7 +117,12 @@ class Keeper:
         with self.send_locks.get(chain) or nullcontext():
             if H.call_error(ev, c, self.key.address, sig, args):
                 return False
-            rc = ev.tx(self.key, c, sig, args)
+            try:
+                rc = ev.tx(self.key, c, sig, args)
+            except RuntimeError as e:
+                if H.done_by_another(e):
+                    return False
+                raise
         log(self.name, f"{what} on {chain}: {rc['transactionHash']} {'ok' if rc['status_ok'] else 'FAILED'}")
         return rc["status_ok"]
 

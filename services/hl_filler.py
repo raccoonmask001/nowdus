@@ -119,7 +119,12 @@ def try_tx(chain: str, to: str, sig: str, args: tuple) -> dict | None:
     with send_lock["bt" if chain == "bittensor" else chain]:
         if H.call_error(ev, to, key.address, sig, args):
             return None
-        return ev.tx(key, to, sig, args)
+        try:
+            return ev.tx(key, to, sig, args)
+        except RuntimeError as e:
+            if H.done_by_another(e):
+                return None
+            raise
 
 
 def settle_bonds(legs: dict) -> None:

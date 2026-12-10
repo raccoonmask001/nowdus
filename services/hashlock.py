@@ -34,6 +34,15 @@ ERRORS = {"0x" + selector(f"{e}()").hex(): e for e in (
     "BadLock", "IdTaken", "WrongState", "DeadlinePassed", "DeadlineNotPassed", "WrongSecret", "TooEarly", "NoFallback",
     "NothingMinted", "TransferFailed", "FeeTooHigh", "NoTreasury", "PoolHotkeyNotOwned", "BadBond", "BondTaken",
     "BondOpen")}
+# A call anyone may send (claim, deliver, refund, settleBond) refused with these was made by someone
+# else first. Gas is estimated on the pending block, so that call may not be mined yet.
+_DONE = [k[2:] for k, n in ERRORS.items() if n in ("WrongState", "BadBond")]
+
+
+def done_by_another(e: Exception) -> bool:
+    return any(x in str(e) for x in _DONE)
+
+
 REVEALED = "0x" + keccak(text="Revealed(bytes32,bytes32)").hex()
 CLAIMED = "0x" + keccak(text="Claimed(bytes32,address,uint128,uint128,bytes32)").hex()
 LOCKED_BASE = "0x" + keccak(text="Locked(bytes32,address,address,address,uint128,uint64,bytes32)").hex()
@@ -661,9 +670,7 @@ def settle_bond_if_due(acct, dep: dict, chain: str, bid: bytes) -> dict | None:
         return None
     try:
         return evm(chain).tx(acct, c, "settleBond(bytes32)", (b32(bid),))
-    except RuntimeError as e:  # refused when sent: a keeper or the other side paid it out just now, or
-        # its payout is pending (gas is estimated on the pending block; the check above read the last one)
-        if (any(s[2:] in str(e) for s, n in ERRORS.items() if n in ("BadBond", "BondOpen"))
-                or call_error(evm(chain), c, acct.address, "settleBond(bytes32)", (b32(bid),))):
+    except RuntimeError as e:  # paid out by someone else just now, or about to be
+        if done_by_another(e):
             return None
         raise
