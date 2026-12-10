@@ -51,6 +51,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 
 import hashlock as H  # noqa: E402
+import prices  # noqa: E402
 import identity  # noqa: E402
 from common import CONFIG, USDC, b32, hx  # noqa: E402
 from eth_abi import decode  # noqa: E402
@@ -71,7 +72,7 @@ def native():
 
 def tao_usd(block: int) -> int:
     """The chain's accepted TAO/USD price at a block, in USD x 1e9 per TAO."""
-    return int(native().query(("SubtensorModule", "TaoUsdPrice"), None, block=block)["accepted"])
+    return prices.tao_usd(block)
 
 
 def usdc_to_rao(usdc: int, price: int) -> int:
@@ -128,10 +129,15 @@ def coin_locks(dep: dict, base_to: int | None) -> dict:
             token, amount, deadline, h = decode(["address", "uint128", "uint64", "bytes32"],
                                                 bytes.fromhex(lg["data"][2:]))
             sym = H.symbol_of(dep, token, chain)  # None: a coin validators do not price
+            block = int(lg["blockNumber"], 16)
+            try:  # the coin's price at the lock's block; a stale one leaves the trade unscored
+                usd = H.usd6(sym, amount, chain, block) if sym else 0
+            except prices.StalePrice:
+                usd = 0
             locks[lg["topics"][1].lower()] = {
                 "id": lg["topics"][1].lower(), "chain": chain, "payer": "0x" + lg["topics"][2][-40:],
                 "payee": "0x" + lg["topics"][3][-40:], "token": sym, "amount": amount,
-                "usd6": H.usd6(sym, amount, chain) if sym else 0, "hashlock": hx(h),
+                "usd6": usd, "hashlock": hx(h),
                 "block": int(lg["blockNumber"], 16), "claimed": None}
         for lg in H.logs(dep, chain, [H.CLAIMED], to_block=to_block):
             lk = locks.get(lg["topics"][1].lower())
@@ -237,7 +243,8 @@ def score(fillers: dict[str, str], base_to: int | None = None, bt_to: int | None
             sold_tao = t["kind"] == "tao"
             ref_rao = t["amount"] if sold_tao else eth_call(ALPHA, "simSwapAlphaForTao(uint16,uint64)",
                                                             (netuid, t["amount"]), ("uint256",), block=ref_block)
-            got, ref = H.usd6(b["token"], b["claimed"]["to_payee"], b["chain"]), rao_to_usdc(ref_rao, price)
+            got = H.usd6(b["token"], b["claimed"]["to_payee"], b["chain"], b["block"]) if b["usd6"] else 0
+            ref = rao_to_usdc(ref_rao, price)
             row.update(seller_usd=got / USDC, pool_usd=ref / USDC, credit_basis="cash-out lot",
                        **({"tao": t["amount"] / RAO, "alpha_received": 0} if sold_tao else
                           {"alpha": t["amount"] / RAO, "alpha_received": d["amount"] / RAO,
@@ -272,7 +279,7 @@ def score(fillers: dict[str, str], base_to: int | None = None, bt_to: int | None
         improvement = got / ref - 1 if ref else 0.0
         speed = 1 + sc["speed_bonus"] * max(0.0, 1 - secs / sc["speed_window_s"])
         row.update(improvement_pct=round(improvement * 100, 4), seconds=secs, speed=round(speed, 4),
-                   fee_paid=fee_paid, fee_usd=H.usd6(b["token"], b["claimed"]["fee"], b["chain"]) / USDC, credit=credit,
+                   fee_paid=fee_paid, fee_usd=(H.usd6(b["token"], b["claimed"]["fee"], b["chain"], b["block"]) if b["usd6"] else 0) / USDC, credit=credit,
                    raw=b["usd6"] / USDC * max(improvement, 0.0) * speed if fee_paid else 0.0)
         fills.append(row)
     fills.sort(key=lambda f: f["bt_lock_block"])
