@@ -290,8 +290,10 @@ def quote(m, b: dict):
 
 
 def list_strikes(_m, _b):
-    with mu:
-        return 200, {"strikes": {k: len(v) for k, v in strikes.items() if v}, "limit": STRIKES}
+    with mu:  # only the last hour's: older strikes are dropped when the address next trades
+        now = time.time()
+        recent = {k: sum(1 for t in v if now - t < STRIKE_TTL_S) for k, v in strikes.items()}
+        return 200, {"strikes": {k: n for k, n in recent.items() if n}, "limit": STRIKES, "window_s": STRIKE_TTL_S}
 
 
 def cancel(m, _b):
