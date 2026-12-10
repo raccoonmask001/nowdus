@@ -324,25 +324,30 @@ def r10_unsafe_subnet(k: dict, cold: bytes, hk: bytes) -> None:
     chk(rc["status_ok"], f"the seller locked {alpha / RAO:.6f} alpha for the buyer's coldkey")
     held0 = stake_of(shk, cold, NETUID)
     transfers(NETUID, False)
-    say(f"  root turned stake transfers off on subnet {NETUID}")
-    rc_r = BT.tx(seller, hp, "reveal(bytes32,bytes32)", (lid, s))
-    err = H.call_error(BT, hp, seller.address, "deliver(bytes32)", (lid,))
-    time.sleep(10)  # the keeper sees the reveal and tries to deliver
-    chk(rc_r["status_ok"] and err and H.bt_lock(dep, lid)["state"] == "revealed",
-        f"the secret is out, but deliver reverts while transfers are off ({err if len(err or '') > 2 else 'no reason'}"
-        "): the alpha waits in the contract")
+    try:
+        say(f"  root turned stake transfers off on subnet {NETUID}")
+        rc_r = BT.tx(seller, hp, "reveal(bytes32,bytes32)", (lid, s))
+        err = H.call_error(BT, hp, seller.address, "deliver(bytes32)", (lid,))
+        time.sleep(10)  # the keeper sees the reveal and tries to deliver
+        chk(rc_r["status_ok"] and err and H.bt_lock(dep, lid)["state"] == "revealed",
+            f"the secret is out, but deliver reverts while transfers are off ({err if len(err or '') > 2 else 'no reason'}"
+            "): the alpha waits in the contract")
 
-    # B. New orders on the subnet while transfers are off.
-    r_buy = C.buy(buyer, NETUID, x, cold, hk, want="alpha")
-    r_sell = C.sell(seller, NETUID, alpha, shk, seller)
-    chk(all(r["status"] == "rejected" and "transfers off" in (r.get("error") or "") for r in (r_buy, r_sell)),
-        f"the gateway refused an alpha pay-in and an alpha cash-out ({r_buy.get('error')})")
-    r_gamma = C.buy(buyer, NETUID, x, cold, hk)
-    o = S5H.wait_status(r_gamma["order"], DONE, 120) if r_gamma.get("order") else {}
-    chk(r_gamma["status"] == "delivered" and o.get("status") == "settled"
-        and o["award"]["lock_kind"] == "tao_to_gamma",
-        f"a Gamma pay-in settled, made from TAO ({(o.get('award') or {}).get('lock_kind')}): no alpha was locked")
-    S5H.show_history(o)
+        # B. New orders on the subnet while transfers are off.
+        # alpha is staked on a registered hotkey (the gateway refuses others first): the seller's
+        r_buy = C.buy(buyer, NETUID, x, cold, shk, want="alpha")
+        r_sell = C.sell(seller, NETUID, alpha, shk, seller)
+        chk(all(r["status"] == "rejected" and "transfers off" in (r.get("error") or "") for r in (r_buy, r_sell)),
+            f"the gateway refused an alpha pay-in and an alpha cash-out ({r_buy.get('error')})")
+        r_gamma = C.buy(buyer, NETUID, x, cold, hk)
+        o = S5H.wait_status(r_gamma["order"], DONE, 120) if r_gamma.get("order") else {}
+        chk(r_gamma["status"] == "delivered" and o.get("status") == "settled"
+            and o["award"]["lock_kind"] == "tao_to_gamma",
+            f"a Gamma pay-in settled, made from TAO ({(o.get('award') or {}).get('lock_kind')}): no alpha was locked")
+        S5H.show_history(o)
+    except BaseException:
+        transfers(NETUID, True)  # leave the chain as the other steps expect it
+        raise
 
     # C. Transfers on again: the waiting lock is delivered.
     transfers(NETUID, True)
@@ -366,7 +371,7 @@ def r10_unsafe_subnet(k: dict, cold: bytes, hk: bytes) -> None:
         # Which subnets are cheapest depends on the trading so far: test one of the two whose alpha
         # the tests trade that is in line.
         target = next((n for n in (NETUID, k["plain"]) if n in watch), None)
-        r_pruned = C.buy(buyer, target, x, cold, hk, want="alpha") if target is not None else {"status": "not run"}
+        r_pruned = C.buy(buyer, target, x, cold, shk, want="alpha") if target is not None else {"status": "not run"}
         chk(target is not None and r_pruned["status"] == "rejected" and "dissolved" in (r_pruned.get("error") or ""),
             f"subnets {watch} could be pruned next: the gateway refused an alpha pay-in on subnet {target} "
             f"({r_pruned.get('error')})")
