@@ -17,14 +17,14 @@ import secrets
 import time
 
 import prices
-from common import CONFIG, ROOT, b32, hx
+from common import CONFIG, STATE_DIR, b32, hx
 from eth_abi import decode, encode
 from eth_utils import keccak
 
 from nowdus import BT, CHAIN_CONFIG, OUTSIDE, RAO as RAO_PER_TAO, STAKING, calldata, mapped_account, \
     selector, sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, stake_of, subnet_gamma_on
 
-DEPLOY_FILE = ROOT / "runs" / "hashlock-deploy.json"
+DEPLOY_FILE = STATE_DIR / "hashlock-deploy.json"
 BASE_LOCK = ("address", "uint64", "bool", "address", "uint64", "address", "uint64", "uint128", "bytes32")
 BT_LOCK = ("uint8", "uint8", "uint16", "address", "uint64", "uint64", "uint64", "uint64", "uint64",
            "bytes32", "bytes32", "bytes32", "bytes32")

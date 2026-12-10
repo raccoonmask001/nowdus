@@ -33,7 +33,7 @@ import harness as T  # noqa: E402
 import hl_client as C  # noqa: E402
 import identity  # noqa: E402
 import step3h as S3H  # noqa: E402
-from common import USDC, gateway_url, http, hx  # noqa: E402
+from common import STATE_DIR, USDC, gateway_url, http, hx  # noqa: E402
 from nowdus import (BT, CHAIN_CONFIG, OUTSIDE, RAO, ROOT, WS, CheckFailed, btcli, ensure_hotkey, ensure_wallet,  # noqa: E402
                     evm_key, feed_price, gamma_deposit, mapped_account, pub, say, section, ss58_of)
 
@@ -159,7 +159,7 @@ def run_validator(name: str, wallet: str, hotkey: str, *extra: str) -> dict:
     (RUN / f"{name}.log").write_text(p.stdout + p.stderr)
     for line in p.stdout.splitlines():
         say(f"  {line}")
-    return json.loads((ROOT / "runs" / f"{name}-state.json").read_text())
+    return json.loads((STATE_DIR / f"{name}-state.json").read_text())
 
 
 def v3_v4(k: dict, uids: dict) -> None:

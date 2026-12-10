@@ -48,13 +48,13 @@ import time
 import hashlock as H
 import identity
 import subnets
-from common import CONFIG, ROOT, JsonServer, b32, hx, log, signer
+from common import CONFIG, STATE_DIR, JsonServer, b32, hx, log, signer
 from eth_utils import to_checksum_address
 
 from nowdus import BT, WEI_PER_RAO, mapped_account, sim_mint_gamma_with_stake, stake_of
 
 NAME = "hl-gateway"
-STATE_FILE = ROOT / "runs" / "hl-gateway-orders.json"
+STATE_FILE = STATE_DIR / "hl-gateway-orders.json"
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
 STEP_S = H.TIMING["step_s"]
 LOCK_WINDOW_S = 3 * STEP_S  # for the customer to lock after the award (both bonds come first)
@@ -64,7 +64,7 @@ MATCH_TOLERANCE_BPS = 50  # burned Gamma may come in this much below the quote a
 DONE = ("settled", "unfilled", "expired", "no_counter_bond", "no_counter_lock", "bad_lock", "bad_counter_lock",
         "refunded", "cancelled", "filled")
 
-ARCHIVE_FILE = ROOT / "runs" / "hl-gateway-archive.jsonl"
+ARCHIVE_FILE = STATE_DIR / "hl-gateway-archive.jsonl"
 MAX_OPEN = CONFIG["gateway"].get("max_open", 5)  # live orders per address
 CHECK_FUNDS = CONFIG["gateway"].get("check_funds", True)  # an order needs the coin and the bond it will lock
 LIST_DONE_S = 60  # GET /orders shows finished orders this long; GET /orders/<id> shows them until archived

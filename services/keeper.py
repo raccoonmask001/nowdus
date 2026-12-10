@@ -28,7 +28,7 @@ import time
 from contextlib import nullcontext
 
 import hashlock as H
-from common import ROOT, b32, log
+from common import STATE_DIR, b32, log
 from eth_abi import decode
 from eth_utils import keccak
 
@@ -43,7 +43,7 @@ class Keeper:
         self.only = {x.lower() for x in only} if only else None  # EVM addresses and Bittensor coldkeys (hex)
         self.send_locks = send_locks or {}
         self.chains = ["bittensor", *dep["chains"]]
-        self.state_file = ROOT / "runs" / f"{name}-state.json"
+        self.state_file = STATE_DIR / f"{name}-state.json"
         self.next_block = {c: H.start_block(dep, c) for c in self.chains}
         self.locks: dict[str, str] = {}  # "chain lock-id" -> hashlock, while open
         self.secrets: dict[str, list] = {}  # hashlock -> [secret, first seen], once public anywhere

@@ -19,6 +19,8 @@ sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
 CONFIG_FILE = Path(os.environ.get("NOWDUS_CONFIG") or ROOT / "config" / "nowdus.json")
 CONFIG = json.loads(CONFIG_FILE.read_text())
+STATE_DIR = ROOT / CONFIG.get("state_dir", "runs")  # deployment, gateway, keeper and validator state
+STATE_DIR.mkdir(parents=True, exist_ok=True)
 USDC = 10**6  # mock USDC base units per dollar
 RAO = 10**9
 

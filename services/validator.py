@@ -28,7 +28,7 @@ import traceback
 
 import identity
 import scoring
-from common import CONFIG, ROOT, log
+from common import CONFIG, STATE_DIR, log
 
 from nowdus import BT, WALLETS, WS
 
@@ -94,7 +94,7 @@ def run_round(name: str, window: int) -> dict:
         except Exception as e:  # refused (rate limit, no permit yet, ...): tried again next round
             st["set"] = {"ok": False, "message": f"{type(e).__name__}: {e}"}
     st["t"] = time.time()
-    path = ROOT / "runs" / f"{name}-state.json"
+    path = STATE_DIR / f"{name}-state.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(st, indent=1))
     w = ", ".join(f"UID {u} {x:.4f}" for u, x in sorted(st["weights"].items())) or "none"
