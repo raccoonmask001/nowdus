@@ -67,11 +67,13 @@ export function duration(s) {
 }
 
 // ---------- coins and chains ----------
+// The TAO mark: a black tau on white.
+const TAU = '<svg viewBox="0 0 16 16" width="62%" height="62%" aria-hidden="true"><path d="M3.2 4.4h9.6M8.4 4.4v6.4c0 1.1.6 1.6 1.6 1.6h.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 export const CHAINS = {
   base: { name: "Base", color: "#0052ff", glyph: "" },
   arbitrum: { name: "Arbitrum", color: "#213147", glyph: "A", ink: "#5fb8ff" },
   bsc: { name: "BNB Chain", color: "#f0b90b", glyph: "B", ink: "#1a1400" },
-  bittensor: { name: "Bittensor", color: "#0b0d12", glyph: "τ", ink: "#ffffff" },
+  bittensor: { name: "Bittensor", color: "#ffffff", glyph: TAU, ink: "#0b0d12", edge: true },
 };
 const TOKENS = {
   USDC: { color: "#2775ca", glyph: "$", name: "USD Coin" },
@@ -79,7 +81,7 @@ const TOKENS = {
   DAI: { color: "#f5ac37", glyph: "◈", name: "Dai", ink: "#2a1a00" },
   ETH: { color: "#627eea", glyph: "Ξ", name: "Ether" },
   BNB: { color: "#f0b90b", glyph: "B", name: "BNB", ink: "#1a1400" },
-  TAO: { color: "#0b0d12", glyph: "τ", name: "TAO" },
+  TAO: { color: "#ffffff", glyph: TAU, name: "TAO", ink: "#0b0d12", edge: true },
   alpha: { color: "#0d9488", glyph: "α", name: "Alpha" },
   gamma: { color: "#7c4dff", glyph: "γ", name: "Gamma" },
 };
@@ -90,13 +92,15 @@ export const tokenName = (t) => TOKENS[t]?.name || t;
 export function tok(symbol, chain = null, size = "") {
   const t = TOKENS[symbol] || TOKENS[symbol?.toUpperCase?.()] || { color: "#334", glyph: (symbol || "?")[0] };
   const c = chain && CHAINS[chain];
-  const sub = c ? `<span class="chain c" style="background:${c.color};color:${c.ink || "#fff"}">${c.glyph}</span>` : "";
-  return `<span class="tok ${size}"><span class="c" style="background:${t.color};color:${t.ink || "#fff"}">${t.glyph}</span>${sub}</span>`;
+  const sub = c ? `<span class="chain c" style="${disc(c)}">${c.glyph}</span>` : "";
+  return `<span class="tok ${size}"><span class="c" style="${disc(t)}">${t.glyph}</span>${sub}</span>`;
 }
+// A white disc (TAO, Bittensor) gets a fine ring so it shows on a white page.
+const disc = (o) => `background:${o.color};color:${o.ink || "#fff"}${o.edge ? ";box-shadow:inset 0 0 0 1px #d3d7df" : ""}`;
 
 export function chainBadge(chain, size = "tok-sm") {
   const c = CHAINS[chain] || { color: "#334", glyph: "?" };
-  return `<span class="tok ${size}"><span class="c" style="background:${c.color};color:${c.ink || "#fff"}">${c.glyph || chainSvg()}</span></span>`;
+  return `<span class="tok ${size}"><span class="c" style="${disc(c)}">${c.glyph || chainSvg()}</span></span>`;
 }
 const chainSvg = () => '<svg viewBox="0 0 16 16" width="60%" height="60%"><circle cx="8" cy="8" r="6" fill="#fff"/></svg>';
 
