@@ -201,6 +201,9 @@ def create(_m, b: dict):
                  min_out=_amount(b.get("min_out", 0), "min_out", zero_ok=True))
         if want != "tao" and not o["hotkey"]:
             return 400, {"error": "hotkey needed: the deposit (gamma) or the hotkey to stake on (alpha)"}
+        err = H.delivery_error(want, netuid, b32(o["coldkey"]), b32(o["hotkey"]) if o["hotkey"] else None)
+        if err:
+            return 400, {"error": err}
     elif kind == "cash_out":
         o.update(asset=b.get("asset", "alpha"), seller=to_checksum_address(b["seller"]),
                  payout=to_checksum_address(b["payout"]), min_amount=_amount(b.get("min_amount", 0), "min_amount", True),

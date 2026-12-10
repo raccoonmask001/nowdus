@@ -1,5 +1,5 @@
-"""Step 10h: the website (services/web.py and web/): the page's own buy code, run against the local
-chains with a test wallet.
+"""Step 10h: the website (services/web.py and web/): the page's own buy and sell code, run against
+the local chains with a test wallet, and the routes for agents.
 
   W1  the page: served with a strict content policy; its config lists every chain and coin
   W2  a buy in the page's code (web/app.js, in Node): the wallet signs the order and every
@@ -9,6 +9,11 @@ chains with a test wallet.
       and delivers
   W4  a stranger asks for the buyer's steps: refused
   W5  the miners' table: filler-a's UID, its fills and its weight
+  W6  a sale in the page's code: alpha for USDC; the wallet signs the order, a bond, the approve
+      and the lock, the claim and the bond's settlement; the secret leaves only in the claim
+  W7  a TAO sale for USDT on Arbitrum; the tab closes after locking and the reopened page claims
+  W8  for agents: /api, /llms.txt and /agents.md; estimates and holdings; each step names the
+      next; the gateway refuses a Gamma deposit at another coldkey's hotkey before anyone locks
 
 The test wallet is a signer in this script: it signs with a local test key what the page asks
 the wallet to sign, as a browser wallet would. Run after step0.sh. Usage: step10h.py [netuid]
@@ -31,11 +36,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 
 import harness as T  # noqa: E402
+import hl_client as C  # noqa: E402
 import step3h as S3H  # noqa: E402
 from common import CONFIG, gateway_url, http, hx  # noqa: E402
 from eth_account.messages import encode_defunct  # noqa: E402
-from nowdus import (BT, OUTSIDE, RAO, ROOT, CheckFailed, ensure_hotkey, feed_price, gamma_deposit, pub,  # noqa: E402
-                    say, section, ss58_of)
+from nowdus import (BT, OUTSIDE, RAO, ROOT, CheckFailed, ensure_hotkey, ensure_stake_evm, feed_price,  # noqa: E402
+                    gamma_deposit, mapped_account, pub, say, section, ss58_of, stake_of)
 
 NETUID = T.NETUID
 STAMP = time.strftime("%Y%m%d-%H%M%S")
@@ -120,6 +126,9 @@ def setup() -> dict:
     S3H.RUN = RUN
     k = S3H.setup()
     T.ensure_miner(k["filler-a"], "filler-a")
+    # The wallet also sells: TAO for its sale and bonds, and alpha staked on the seller's hotkey.
+    T.fund_bt(k["buyer3"], 5)
+    ensure_stake_evm(k["buyer3"], k["seller_hk"], NETUID, RAO // 50, RAO)
     section("services: the gateway, a keeper, filler-a and the web service")
     T.start("hl-gateway", PY, "services/hl_gateway.py")
     T.start("keeper", PY, "services/keeper.py")
@@ -197,6 +206,87 @@ def w5(k: dict) -> None:
     chk(x["weight"] > 0, f"UID {uid}: {x['fills']} fills, {x['usd']:.2f} USD, weight {x['weight']:.4f}")
 
 
+def holding(addr: str) -> dict:
+    return http("GET", WEB + f"/api/holdings/{addr}")[1]
+
+
+def w6_w7(k: dict) -> None:
+    acct = k["buyer3"]
+    section("W6 a sale in the page's code: alpha for USDC")
+    h0 = holding(acct.address)
+    stake = next((x for x in h0["alpha"] if x["netuid"] == NETUID and x["hotkey_hex"] == hx(k["seller_hk"])), None)
+    chk(stake is not None and stake["alpha"] >= 0.01, f"holdings list the wallet's alpha: "
+        f"{stake and stake['alpha']:.6f} on subnet {NETUID}, hotkey {stake and stake['hotkey'][:10]}…")
+    a0 = stake_of(k["seller_hk"], mapped_account(acct.address), NETUID)
+    n0 = len(signed_log)
+    r = page("sell", "sell", PARAMS=json.dumps({"netuid": NETUID, "asset": "alpha", "amount": "0.01",
+                                                 "stakeHotkey": stake["hotkey"], "chain": "base", "token": "USDC"}))
+    h1 = holding(acct.address)
+    a1 = stake_of(k["seller_hk"], mapped_account(acct.address), NETUID)
+    got = h1["coins"]["base"]["USDC"] - h0["coins"]["base"]["USDC"]
+    chk(r.get("status") == "settled" and got > 0 and a0 - a1 >= RAO // 100 - RAO // 1000,
+        f"sold {(a0 - a1) / RAO:.6f} alpha for {got:.6f} USDC in the page ({r.get('status') or r.get('error')})")
+    signed = signed_log[n0:]
+    kinds = [s["what"] if s["what"] != "tx" else s["data"][:10] for s in signed]
+    claim = next((s for s in signed if s["what"] == "tx" and s["data"].startswith("0x84cc9dfb")), None)  # claim(bytes32,bytes32)
+    rec = storage()[r["hashlock"]]
+    chk(signed[0]["what"] == "personal_sign" and len(signed) == 6 and all(s.get("ok", True) for s in signed),
+        f"the wallet signed the order and 5 transactions ({', '.join(kinds)})")
+    chk(claim is not None and rec["secret"][2:] in claim["data"]
+        and not any(rec["secret"][2:] in json.dumps(s) for s in signed if s is not claim),
+        "the secret was in the browser's storage, and left it only in the claim")
+    st, j = http("POST", WEB + f"/api/sell/{r['order']}/claim", {"seller": k["outsider"].address})
+    chk(st == 403, f"a stranger asks for the seller's steps: refused ({st}: {j.get('error')})")
+
+    section("W7 a TAO sale on Arbitrum; the tab closes after locking")
+    r = page("sell_then_close", "sell-close", PARAMS=json.dumps({"netuid": NETUID, "asset": "tao", "amount": "0.2",
+                                                                 "chain": "arbitrum", "token": "USDT"}))
+    chk(r.get("status") == "lock done", f"the tab closed after locking the TAO ({r.get('status') or r.get('error')})")
+    r2 = page("continue", "sell-continue", HASHLOCK=r["hashlock"])
+    h2 = holding(acct.address)
+    got = h2["coins"]["arbitrum"]["USDT"] - h1["coins"]["arbitrum"]["USDT"]
+    chk(r2.get("status") == "settled" and got > 0, f"reopened, it claimed {got:.4f} USDT for 0.2 TAO "
+        f"({r2.get('status') or r2.get('error')})")
+
+
+def w8(k: dict) -> None:
+    section("W8 for agents")
+    import urllib.request
+    st, idx = http("GET", WEB + "/api")
+    with urllib.request.urlopen(WEB + "/llms.txt") as r:
+        llms = r.read().decode()
+    with urllib.request.urlopen(WEB + "/agents.md") as r:
+        guide = r.read().decode()
+    chk(st == 200 and any("/api/sell/ID/STEP" in x for x in idx["routes"]) and idx["sell_steps"] == ["bond", "lock", "claim", "settle"]
+        and llms.startswith("# nowdus") and "/agents.md" in llms and "step" in guide.lower(),
+        f"/api lists {len(idx.get('routes', []))} lines of routes; /llms.txt and /agents.md are served")
+    q = f"kind=buy&netuid={NETUID}&chain=base&token=USDC&amount=25&want=gamma"
+    st1, e1 = http("GET", WEB + f"/api/estimate?{q}")
+    st2, e2 = http("GET", WEB + f"/api/estimate?kind=sell&netuid={NETUID}&asset=alpha&amount=0.01&chain=base&token=USDC")
+    st3, e3 = http("GET", WEB + f"/api/estimate?kind=buy&netuid={NETUID}&chain=base&token=USDC&amount=1.2345678")
+    chk(st1 == st2 == 200 and e1["pool_out"] > 0 and e2["pool_out"] > 0 and st3 == 400,
+        f"estimates: 25 USDC buys {e1.get('pool_out', 0):.4f} Gamma, 0.01 alpha sells for {e2.get('pool_out', 0):.4f} USDC "
+        f"at the pool; too many decimals refused ({st3})")
+    st, sn = http("GET", WEB + f"/api/subnet/{NETUID}")
+    st4, _ = http("GET", WEB + "/api/subnet/999")
+    chk(st == 200 and sn["gamma"] and sn["owner_hotkey"] and st4 == 404,
+        f"subnet {NETUID}: Gamma on, owner hotkey {sn.get('owner_hotkey', '')[:10]}…; no subnet 999 ({st4})")
+    # Each step names the next one: an order of the buyer's, already settled, asked again.
+    oid = results["flows"]["W2"]["order"]
+    st, j = http("POST", WEB + f"/api/buy/{oid}/bond", {"buyer": k["buyer3"].address})
+    st2, j2 = http("POST", WEB + f"/api/buy/{oid}/settle", {"buyer": k["buyer3"].address})
+    chk(st == 200 and j.get("step") == "bond" and j.get("ready") and j.get("next") == "lock" and j2.get("next") is None,
+        f"steps name the next one: bond -> {j.get('next')} ({j.get('why')}); settle -> {j2.get('next')}")
+    # A Gamma deposit at another coldkey's hotkey can't be delivered: refused before anyone locks.
+    s_, h = C.H.new_secret()
+    st, j = C.post_signed(k["buyer3"], "/orders", {
+        "kind": "pay_in", "netuid": NETUID, "chain": "base", "token": "USDC", "amount": 20 * 10**6,
+        "buyer": k["buyer3"].address, "coldkey": hx(pub(ss58_of("buyer"))), "hotkey": hx(k["seller_hk"]),
+        "want": "gamma", "min_out": 0, "hashlock": hx(h)})
+    chk(st == 400 and "another coldkey" in j.get("error", ""), f"the gateway refuses a Gamma deposit at the "
+        f"seller's hotkey ({st}: {j.get('error')})")
+
+
 def main() -> int:
     RUN.mkdir(parents=True, exist_ok=True)
     T.RUN = RUN
@@ -218,6 +308,8 @@ def main() -> int:
         w1()
         w2_w4(k)
         w5(k)
+        w6_w7(k)
+        w8(k)
         ok = all(c["ok"] for c in results["checks"])
         section("STEP 10h PASS" if ok else "STEP 10h FAIL")
     except CheckFailed as e:

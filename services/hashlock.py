@@ -21,8 +21,8 @@ from common import CONFIG, STATE_DIR, b32, hx
 from eth_abi import decode, encode
 from eth_utils import keccak
 
-from nowdus import BT, CHAIN_CONFIG, OUTSIDE, RAO as RAO_PER_TAO, STAKING, calldata, mapped_account, \
-    selector, sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, stake_of, subnet_gamma_on
+from nowdus import BT, CHAIN_CONFIG, OUTSIDE, RAO as RAO_PER_TAO, STAKING, calldata, gamma_deposit, hotkey_owner, \
+    mapped_account, selector, sim_mint_gamma, sim_mint_gamma_with_stake, sim_sell_alpha, stake_of, subnet_gamma_on
 
 DEPLOY_FILE = STATE_DIR / "hashlock-deploy.json"
 BASE_LOCK = ("address", "uint64", "bool", "address", "uint64", "address", "uint64", "uint128", "bytes32")
@@ -182,6 +182,24 @@ def reclaim_alpha(acct, dep: dict, netuid: int, hotkey: bytes) -> dict | None:
 def gamma_on(netuid: int) -> bool:
     """Whether Gamma can be minted on the subnet: on network-wide and on for the subnet."""
     return subnet_gamma_on(netuid)
+
+
+def delivery_error(want: str, netuid: int, coldkey: bytes, hotkey: bytes | None) -> str | None:
+    """Why a pay-in's delivery to (coldkey, hotkey) would fail, or None. A Gamma deposit's hotkey
+    must be the coldkey's own or nobody's, and not hold another coldkey's deposit; alpha is staked
+    on a registered hotkey. Checked before the order, so no one locks for a delivery that can't
+    happen (it would wait for the plain fallback)."""
+    if want == "tao" or hotkey is None:
+        return None
+    registered, owner = hotkey_owner(b32(hotkey))
+    if want == "alpha":
+        return None if registered else "the hotkey to stake on is not registered"
+    if registered and owner != b32(coldkey):
+        return "the hotkey belongs to another coldkey: a Gamma deposit's hotkey must be yours, or a new one"
+    d = gamma_deposit(netuid, b32(hotkey))
+    if d["exists"] and d["coldkey"] != b32(coldkey):
+        return "another coldkey's Gamma deposit is at this hotkey: use your own, or a new one"
+    return None
 
 
 def call_error(chain, to: str, sender: str, sig: str, args: tuple) -> str | None:

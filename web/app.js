@@ -173,6 +173,7 @@ export async function buy(p, ctx) {
     amount: units(p.amount, decimals), buyer, coldkey: await key32(p.coldkey), hashlock,
     min_out: units(p.minOut || "0", 9) };
   if (p.hotkey) body.hotkey = await key32(p.hotkey);
+  else if (p.want !== "tao") throw new Error(p.want === "alpha" ? "which hotkey to stake the alpha on?" : "your hotkey for the Gamma deposit?");
   if (p.want) body.want = p.want;
   const rec = { kind: "buy", hashlock, secret: toHex(secret), buyer, order: null, status: "signing", done: {}, t: Date.now(),
     what: `${p.amount} ${p.token} on ${p.chain} for ${ASSET[p.want] || "Gamma"} on subnet ${p.netuid}` };
@@ -251,7 +252,15 @@ export async function finish(rec, ctx) {
     if (withSecret && !r.done) {
       await wallet.send({ ...withSecret, data: withSecret.data_prefix + rec.secret.slice(2) }, log);
     }
-    for (const tx of r.txs || []) await wallet.send(tx, log);
+    try {
+      for (const tx of r.txs || []) await wallet.send(tx, log);
+    } catch (e) {
+      // anyone may deliver or pay a bond out: the filler or a keeper can do it a moment before us
+      if (s !== "deliver" && s !== "settle") throw e;
+      const again = await step(s);
+      if (!again.done && (again.txs || []).length) throw e;
+      log(s === "deliver" ? "  delivered already, by someone else" : "  the bond was paid out already");
+    }
     rec.done[s] = true;
     rec.status = s === "deliver" ? "delivered" : s === "claim" ? "claimed" : `${s} done`;
     store.save(rec);

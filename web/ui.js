@@ -58,6 +58,7 @@ async function init() {
   const est = debounce(estimateAll);
   for (const id of ["netuid", "want", "token", "amount", "snetuid", "stoken", "samount"]) $(id).addEventListener("input", est);
   $("netuid").addEventListener("input", debounce(checkGamma));
+  $("want").addEventListener("change", hotkeyHint);
   checkGamma();
   refresh();
   setInterval(refresh, 3000);
@@ -78,8 +79,17 @@ async function checkGamma() {
   const g = $("want").querySelector('option[value="gamma"]');
   g.disabled = !!s && !s.gamma;
   if (g.disabled && $("want").value === "gamma") $("want").value = "alpha";
-  $("hotkey").placeholder = s ? `${short(s.owner_hotkey)} (the subnet owner's)` : "5G…";
+  hotkeyHint();
   estimateAll();
+}
+
+async function hotkeyHint() {
+  const s = await subnet($("netuid").value);
+  const w = $("want").value;
+  $("hotkey").disabled = w === "tao";
+  $("hotkey").placeholder = w === "tao" ? "not needed for TAO"
+    : w === "gamma" ? "your hotkey, which will spend the Gamma (ss58)"
+      : s ? `${short(s.owner_hotkey)}: the subnet owner's, if empty` : "5G…";
 }
 
 async function connect() {
@@ -178,7 +188,7 @@ async function onBuy() {
   const s = await subnet($("netuid").value);
   await run("buy", () => buy({ netuid: $("netuid").value, chain: $("chain").value, token: $("token").value, amount: $("amount").value,
     want: $("want").value, coldkey: $("coldkey").value.trim() || held?.coldkey || "",
-    hotkey: $("hotkey").value.trim() || ($("want").value === "tao" ? "" : s?.owner_hotkey || "") },
+    hotkey: $("want").value === "tao" ? "" : $("hotkey").value.trim() || ($("want").value === "alpha" ? s?.owner_hotkey || "" : "") },
   { api, wallet, store, log, cfg }));
 }
 
@@ -217,7 +227,7 @@ async function refresh() {
         ["", "", "num", "num"]);
     }));
     const m = await api.get("/api/miners");
-    if (m.window) $("window").textContent = `blocks ${m.window[0]}–${m.window[1]}, subnet ${m.netuid}`;
+    if (m.window) $("window").textContent = `last epoch of subnet ${m.netuid}: blocks ${m.window[0]}–${m.window[1]}`;
     $("miners").replaceChildren(...(m.miners || []).map((x) =>
       row([`UID ${x.uid}`, x.fills, x.usd.toFixed(2), x.weight.toFixed(4)], ["", "num", "num", "num"])));
     $("trades").replaceChildren(...(m.trades || []).slice(0, 15).map((t) =>
