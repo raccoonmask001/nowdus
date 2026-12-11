@@ -161,7 +161,7 @@ class Keeper:
             except Exception as e:
                 log(self.name, f"lock {lid[:10]} on {chain}: {e}")
         old = time.time() - SECRET_KEEP_S
-        self.secrets = {h: v for h, v in self.secrets.items() if v[1] > old}
+        self.secrets = {h: v for h, v in self.secrets.items() if v[-1] > old}  # [filler, customer, seen]
         self._save()
 
     def run(self, every: float = 1.0) -> None:
