@@ -28,10 +28,6 @@
     "safe_s": 120,
     "margin_s": 900
   },
-  "bonds": {
-    "customer_bps": 100,
-    "counter_bps": 50
-  },
   "limits": {
     "max_usd": 100
   },
@@ -72,6 +68,7 @@
       "rpc": "https://base-sepolia-rpc.publicnode.com",
       "chain_id": 84532,
       "native": "ETH",
+      "signed_tokens": ["USDC"],
       "tokens": {
         "USDC": 6,
         "USDT": 6,
@@ -87,6 +84,7 @@
       "rpc": "https://sepolia-rollup.arbitrum.io/rpc",
       "chain_id": 421614,
       "native": "ETH",
+      "signed_tokens": ["USDC"],
       "tokens": {
         "USDC": 6,
         "USDT": 6
@@ -101,6 +99,7 @@
       "rpc": "https://bsc-testnet-rpc.publicnode.com",
       "chain_id": 97,
       "native": "BNB",
+      "signed_tokens": [],
       "tokens": {
         "USDC": 18,
         "USDT": 18

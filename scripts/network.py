@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # The config keys the client reads (services/common, chain, hashlock, prices, subnets).
-CLIENT_KEYS = ("bittensor_rpc", "chains", "timing", "bonds", "limits", "escrow", "prices_usd", "price_max_age_s",
+CLIENT_KEYS = ("bittensor_rpc", "chains", "timing", "limits", "escrow", "prices_usd", "price_max_age_s",
                "bittensor", "subnets", "logs", "fee_policy")
 # A key with one of these words in its name has no place in a file that ships to everyone.
 SECRET_HINT = re.compile(r"private|secret|mnemonic|seed|password", re.I)

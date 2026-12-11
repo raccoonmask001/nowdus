@@ -81,6 +81,11 @@ def has_code(ev, addr: str | None) -> bool:
     return bool(addr) and ev.rpc_result("eth_getCode", [addr, "latest"]) not in ("0x", "0x0")
 
 
+def current(ev, addr: str | None) -> bool:
+    """Whether a contract is there and of today's protocol (locks under two secrets)."""
+    return has_code(ev, addr) and ev.call(addr, "hashOf(bytes32,bytes32)", (bytes(32), bytes(32)), ("bytes32",)) is not None
+
+
 def tao_of(addr: str) -> int:
     return int(BT.rpc_result("eth_getBalance", [addr, "latest"]), 16) // 10**9
 
@@ -110,7 +115,7 @@ def deploy(k: dict, trade: tuple[int, bytes]) -> dict:
         for acct in k.values():
             ev.rpc_result("anvil_setBalance", [acct.address, hex(100 * 10**18)])
         have = dep["chains"].get(name)
-        if have and has_code(ev, have["escrow"]):
+        if have and current(ev, have["escrow"]):
             say(f"  {name}: HashEscrow {have['escrow']} (kept)")
             continue
         tokens = {c["native"]: H.NATIVE}
@@ -134,7 +139,7 @@ def deploy(k: dict, trade: tuple[int, bytes]) -> dict:
                 if held < FILLER_COINS * 10**decimals // 2:
                     OUTSIDE[name].tx(k["stack-deployer"], tok, "mint(address,uint256)",
                                      (k[fname].address, FILLER_COINS * 10**decimals))
-    if not has_code(BT, dep.get("hashpayin")):
+    if not current(BT, dep.get("hashpayin")):
         feed_price()
         rc = BT.deploy(k["stack-deployer"], "HashPayIn", ["bytes32", "uint64"],
                        [secrets.token_bytes(32), FALLBACK_DELAY_S])

@@ -42,9 +42,9 @@ TOOLS = {
     "estimate": ("What a subnet's pool gives now for a dollar amount: the price a filler must beat.",
                  obj({"netuid": NETUID, "usd": AMOUNT, "want": {"enum": ["gamma", "alpha", "tao"]}}, ("netuid", "usd")),
                  "estimate", ()),
-    "buy": ("Buy Gamma, alpha or TAO on a subnet with a coin. Waits until it is delivered (about a minute) and "
-            "answers the trade's record; status 'delivered' or 'settled' is done. The secret is journaled first, "
-            "so 'resume' can finish it.",
+    "buy": ("Buy Gamma, alpha or TAO on a subnet with a coin: USDC needs one signature and no gas; other coins "
+            "need gas for the approve and lock. Waits until it is delivered (a few minutes) and answers the trade's "
+            "record; status 'delivered' or 'settled' is done. The secret is journaled first, so 'resume' can finish it.",
             obj({"netuid": NETUID, "amount": {**AMOUNT, "description": "of the coin, in whole units"},
                  "coldkey": {**KEY, "description": "who receives: an ss58 address or a 0x public key"},
                  "hotkey": {**KEY, "description": "the Gamma deposit's hotkey, or the hotkey to stake alpha on"},
@@ -52,13 +52,14 @@ TOOLS = {
                  "min_out": {**AMOUNT, "description": "the least Gamma, alpha or TAO to accept"}},
                 ("netuid", "amount", "coldkey")), "buy", ()),
     "sell": ("Sell alpha (this key's stake on a hotkey) or TAO for a coin, paid to this key's address. Waits "
-             "until the coin is claimed (about a minute); status 'claimed' is done.",
+             "until the coin is paid (a few minutes); status 'claimed' is done.",
              obj({"netuid": NETUID, "alpha": AMOUNT, "stake_hotkey": {**KEY, "description": "the hotkey the alpha is staked on"},
                   "tao": AMOUNT, "token": TOKEN, "chain": CHAIN,
                   "min_amount": {**AMOUNT, "description": "the least of the coin to accept"},
                   "rest": {"type": "boolean", "description": "rest for matching if no quote meets min_amount"}},
                  ("netuid",)), "sell", ()),
-    "resume": ("Finish a journaled trade after a crash or a stop: reveal and deliver a buy, or claim a sale. "
+    "resume": ("Finish a journaled trade after a crash or a stop: check the filler's lock, hand over the secret, "
+               "and see it paid. "
                "Safe to run more than once.", obj({"id": {"type": "string", "description": "the order id"}}, ("id",)),
                "resume", ("id",)),
     "cancel": ("Withdraw an open or resting order of this key's.", obj({"id": {"type": "string"}}, ("id",)), "cancel", ("id",)),

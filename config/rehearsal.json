@@ -24,10 +24,6 @@
     "safe_s": 30,
     "margin_s": 180
   },
-  "bonds": {
-    "customer_bps": 100,
-    "counter_bps": 50
-  },
   "limits": {
     "max_usd": 100
   },
@@ -68,6 +64,7 @@
       "rpc": "http://127.0.0.1:28545",
       "chain_id": 28545,
       "native": "ETH",
+      "signed_tokens": ["USDC"],
       "tokens": {
         "USDC": 6,
         "USDT": 6,
@@ -79,6 +76,7 @@
       "rpc": "http://127.0.0.1:28546",
       "chain_id": 28546,
       "native": "ETH",
+      "signed_tokens": ["USDC"],
       "tokens": {
         "USDC": 6,
         "USDT": 6
@@ -89,6 +87,7 @@
       "rpc": "http://127.0.0.1:28547",
       "chain_id": 28547,
       "native": "BNB",
+      "signed_tokens": [],
       "tokens": {
         "USDC": 18,
         "USDT": 18

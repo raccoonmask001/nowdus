@@ -7,8 +7,10 @@ import {
 } from "/assets/site.js";
 
 const PREFS = "nowdus.trade";
-const ENDED = ["settled", "filled", "unfilled", "expired", "refunded", "cancelled", "no_counter_bond", "no_counter_lock",
-  "bad_lock", "bad_counter_lock"];
+const ENDED = ["settled", "filled", "unfilled", "expired", "refunded", "cancelled", "no_counter_lock", "bad_lock",
+  "bad_counter_lock", "bad_award"];
+const keyOf = (r) => r.hash || r.hashlock; // records from before two secrets have only a hashlock
+const signed = (chain, token) => !!cfg.chains[chain]?.tokens?.[token]?.signed;
 const S = {
   mode: "buy", coin: { chain: "base", token: "USDC" }, want: "gamma", netuid: null, sellAsset: "alpha", stake: null,
   slip: 3, hotkey: "", est: null, estErr: null, estLoading: false, running: false,
@@ -66,7 +68,7 @@ function maxAmount() {
     const native = cfg.chains[S.coin.chain].native === S.coin.token;
     return Math.max(0, native ? b - 0.01 : b); // keep some of the native coin for gas
   }
-  if (S.sellAsset === "tao") return Math.max(0, b - 1); // keep 1 TAO for the bond and gas
+  if (S.sellAsset === "tao") return Math.max(0, b - 0.01); // keep a little TAO for gas
   return b;
 }
 
@@ -153,8 +155,9 @@ function renderEstimate() {
   const coinAmount = S.mode === "buy" ? x : got;
   $("#d-fee").textContent = `${(cfg.fee_bps / 100).toFixed(1)}% · ${num(coinAmount * feeRate(), 4)} ${S.coin.token}`;
   $("#d-bond").textContent = S.mode === "buy"
-    ? `≈ ${num(e.tao * 0.01, 6)} TAO, returned`
-    : `1% in ${cfg.chains[S.coin.chain].native} on ${chainName(S.coin.chain)}, returned`;
+    ? (signed(S.coin.chain, S.coin.token) ? "None: one signature, the filler pays the gas"
+      : `A little ${cfg.chains[S.coin.chain].native} for gas on ${chainName(S.coin.chain)}`)
+    : "A little TAO for gas on Bittensor";
   $("#details").hidden = false;
 }
 
@@ -179,12 +182,12 @@ function renderCta() {
   if (S.est && cfg.max_usd && S.est.usd > cfg.max_usd) return set(`Above the ${usd(cfg.max_usd)} limit per trade`);
   const h = session.held;
   if (h && S.est) {
-    if (S.mode === "buy" && h.tao < S.est.tao * 0.01 + 0.01) {
-      notice("warn", `You need a little TAO on Bittensor for the bond and gas (about ${num(S.est.tao * 0.01 + 0.01, 4)} TAO).${cfg.faucet ? " Use <b>Get test coins</b> in the wallet panel." : ""}`);
-    }
     const native = cfg.chains[S.coin.chain].native;
-    if (S.mode === "sell" && (h.coins?.[S.coin.chain]?.[native] ?? 0) < 0.001) {
-      notice("warn", `You need some ${native} on ${chainName(S.coin.chain)} for the bond and gas.`);
+    if (S.mode === "buy" && !signed(S.coin.chain, S.coin.token) && (h.coins?.[S.coin.chain]?.[native] ?? 0) < 0.0001) {
+      notice("warn", `You need a little ${native} on ${chainName(S.coin.chain)} for gas to lock ${S.coin.token}.`);
+    }
+    if (S.mode === "sell" && h.tao < 0.005) {
+      notice("warn", `You need a little TAO on Bittensor for gas.${cfg.faucet ? " Use <b>Get test coins</b> in the wallet panel." : ""}`);
     }
   }
   if (S.mode === "buy" && S.want === "gamma" && !$("#hotkey").value.trim()) {
@@ -348,11 +351,13 @@ function review() {
     <div class="rv-row"><div><div class="mute small">You receive about</div><div class="rv-amt">${num(got, gd)} ${esc(get.name)}</div><div class="mute small">${esc(get.sub)} · at least ${num(got * (1 - S.slip / 100), gd)}</div></div>${tok(get.sym, get.chain, "tok-lg")}</div>
     <div class="rv-details">
       <div class="drow"><span>Network fee</span><span>${$("#d-fee").textContent}</span></div>
-      <div class="drow"><span>Your bond</span><span>${$("#d-bond").textContent}</span></div>
+      <div class="drow"><span>You also need</span><span>${$("#d-bond").textContent}</span></div>
       ${delivery}
     </div>
-    <div class="notice">${icon("info")}<div>Your wallet asks you to sign the order, then to send a few short transactions. Keep this tab open until it settles, usually under a minute.</div></div>
-    <button class="btn btn-primary btn-lg btn-block" id="rv-go" type="button" style="margin-top:14px">Confirm and sign</button>
+    <div class="notice">${icon("info")}<div>${S.mode === "buy" && signed(S.coin.chain, S.coin.token)
+      ? `Your wallet asks for one signature, which lets the matched miner lock exactly this ${esc(pay.name)} for this trade. Nothing else to send.`
+      : "Your wallet asks you to send the lock (and, for a token, an approval first)."} Keep this tab open until it settles, usually a few minutes.</div></div>
+    <button class="btn btn-primary btn-lg btn-block" id="rv-go" type="button" style="margin-top:14px">Confirm</button>
   </div>`);
   const m = modal("Review swap", body);
   $("#rv-go", body).onclick = () => { m.close(); start(); };
@@ -360,21 +365,18 @@ function review() {
 
 const STEP_TEXT = {
   buy: (r) => [
-    ["sign", "Sign the order", "Your wallet signs it. The secret stays in this browser."],
     ["match", "Find a filler", `Miners quote for about ${quoteSeconds()} seconds; the best price wins.`],
-    ["bond", "Post your bond", "A small TAO bond on Bittensor, returned at the end."],
-    ["lock", `Lock your ${r.token || "coin"}`, `On ${chainName(r.chain)}, payable to the filler under your hash.`],
-    ["reveal", "Check and reveal", "The filler's lock is checked, then you reveal the secret."],
-    ["deliver", `Receive ${r.asset || "it"}`, "Delivered to your coldkey on Bittensor."],
-    ["settle", "Get your bond back", "Returned now that the trade is done."],
+    signed(r.chain, r.token)
+      ? ["lock", `Sign to lock your ${r.token}`, `One signature, no gas: the filler sends it. It can only lock this ${r.token} for this trade, and it comes back to you if the trade does not finish.`]
+      : ["lock", `Lock your ${r.token || "coin"}`, `On ${chainName(r.chain)}, for the filler only with your secret. It comes back to you if the trade does not finish.`],
+    ["release", "Check the filler's lock", "Once its lock on Bittensor is right and final, your secret goes to the filler."],
+    ["receive", `Receive ${r.asset || "it"}`, "The filler completes its lock to your coldkey (a keeper does, if it does not)."],
   ],
   sell: (r) => [
-    ["sign", "Sign the order", "Your wallet signs it. The secret stays in this browser."],
     ["match", "Find a filler", `Miners quote for about ${quoteSeconds()} seconds; the best price wins.`],
-    ["bond", "Post your bond", `A small bond in ${cfg.chains[r.chain]?.native || "the native coin"} on ${chainName(r.chain)}, returned at the end.`],
-    ["lock", `Lock your ${r.asset || "alpha"}`, "On Bittensor, for the filler under your hash."],
-    ["claim", `Check and claim ${r.token || "the coin"}`, "The filler's lock is checked, then you claim it."],
-    ["settle", "Get your bond back", "Returned now that the trade is done."],
+    ["lock", `Lock your ${r.asset || "alpha"}`, "On Bittensor, for the filler only with your secret. It comes back to you if the trade does not finish."],
+    ["release", "Check the filler's lock", `Once its ${r.token || "coin"} lock on ${chainName(r.chain)} is right and final, your secret goes to the filler.`],
+    ["receive", `Receive ${r.token || "the coin"}`, `Paid to your address on ${chainName(r.chain)}.`],
   ],
 };
 
@@ -418,12 +420,11 @@ function progressView(rec, resumed) {
       : state === "error" ? icon("x") : state === "later" ? icon("clock") : "";
     if (state !== "active") $(".w", x).textContent = "";
   };
-  if (resumed) { mark("sign", "done"); mark("match", "done"); }
+  if (resumed) mark("match", "done");
   if (rec.order) $("#p-sub").textContent = `${sub} · order ${rec.order}`;
   const log = (msg) => { const lb = $("#p-log"); lb.textContent += msg + "\n"; lb.scrollTop = lb.scrollHeight; };
   const progress = (ev) => {
-    if (ev.phase === "sign") mark("sign", "active");
-    if (ev.phase === "posted") { mark("sign", "done"); mark("match", "active"); $("#p-sub").textContent = `${sub} · order ${ev.rec.order}`; }
+    if (ev.phase === "posted") { mark("match", "active"); $("#p-sub").textContent = `${sub} · order ${ev.rec.order}`; }
     if (ev.phase === "awarded") {
       mark("match", "done");
       const a = ev.order.award;
@@ -434,9 +435,13 @@ function progressView(rec, resumed) {
     }
     if (ev.phase === "step") {
       mark(ev.step, ev.state);
-      if (ev.why && (ev.state === "error" || ev.state === "later")) $(".w", li(ev.step)).textContent = ev.state === "later" ? "Comes back later: nothing is lost." : ev.why;
+      if (ev.why && ev.state === "error") $(".w", li(ev.step)).textContent = ev.why;
     }
     if (ev.phase === "wait") { const w = $(".w", li(ev.step)); if (w) w.textContent = prettyWhy(ev.why); }
+    if (ev.phase === "tx" && !ev.hash) {
+      $(".txs", li(ev.step)).insertAdjacentHTML("beforeend",
+        `<div class="tx"><span class="tag">${esc(ev.what)}</span><span>${esc(chainName(ev.chain))}</span></div>`);
+    }
     if (ev.phase === "tx" && ev.hash) {
       $(".txs", li(ev.step)).insertAdjacentHTML("beforeend",
         `<div class="tx"><span class="tag">${esc(ev.what)}</span><span>${esc(chainName(ev.chain))}</span><span class="mono" title="${esc(ev.hash)}">${esc(short(ev.hash, 6))}</span></div>`);
@@ -453,19 +458,19 @@ function prettyWhy(why) {
 
 function endView(rec, err, view) {
   const res = $("#p-result"), act = $("#p-actions");
-  const ok = ["settled", "filled", "delivered", "claimed", "settle done"].includes(rec.status) || (rec.done?.deliver || rec.done?.claim);
+  const ok = ["settled", "filled", "delivered", "claimed"].includes(rec.status) || rec.done?.receive;
   if (!err && ok) {
     const { r, kind } = view;
     const amt = kind === "buy" && rec.out ? `${num(Number(rec.out) / 1e9, 6)} ${r.asset}`
       : kind === "sell" && rec.out ? `${num(Number(rec.out) / 10 ** (rec.decimals ?? 6), 4)} ${r.token}` : "";
     res.innerHTML = `<div class="result"><div class="okmark">${icon("check")}</div><div class="big">${amt ? esc(amt) : "Done"}</div>
-      <p class="mute">${kind === "buy" ? "is yours on Bittensor" : `is yours on ${esc(chainName(r.chain))}`}. ${rec.status === "settled" ? "The trade is settled." : "The filler settles its side next."}</p></div>`;
+      <p class="mute">${kind === "buy" ? "is yours on Bittensor" : `is yours on ${esc(chainName(r.chain))}`}. ${rec.status === "settled" ? "The trade is settled." : "The trade settles in a moment."}</p></div>`;
   } else {
     const open = rec.order && !ENDED.includes(rec.status);
     res.innerHTML = `<div class="notice err">${icon("alert")}<div><b>${open ? "The trade paused" : "The trade did not complete"}.</b> ${esc(err ? String(err.message || err) : rec.status)}
-      ${open ? "<br>Your secret is saved in this browser. Continue before the deadline." : rec.done?.lock ? "<br>Your lock refunds to you after its deadline." : ""}</div></div>`;
+      ${open ? "<br>Your secret is saved in this browser. Continue before the deadline." : rec.done?.lock ? "<br>Your lock comes back to you after its deadline: nothing is lost." : ""}</div></div>`;
   }
-  const open = rec.order && !ENDED.includes(rec.status) && !(rec.done?.settle);
+  const open = rec.order && rec.hash && !ENDED.includes(rec.status) && !rec.done?.receive;
   act.innerHTML = `${err && open ? '<button class="btn btn-primary" id="p-again" type="button">Continue</button>' : ""}
     <button class="btn btn-secondary" id="p-new" type="button">New trade</button><a class="btn btn-ghost" href="/activity">Activity ${icon("right")}</a>`;
   $("#p-new").onclick = () => { $("#progress").hidden = true; $("#form").hidden = false; S.running = false; render(); };
@@ -479,7 +484,7 @@ async function run(rec, fn, resumed) {
   const ctx = { api, wallet: session.wallet, store, cfg, log: view.log, progress: view.progress };
   let out = rec, err = null;
   try { out = (await fn(ctx)) || rec; } catch (e) { err = e; view.log(String(e.message || e)); }
-  const latest = store.all()[out.hashlock || rec.hashlock] || out;
+  const latest = store.all()[keyOf(out) || keyOf(rec)] || out;
   endView(latest, err, view);
   S.running = false;
   renderMine();
@@ -489,7 +494,6 @@ async function run(rec, fn, resumed) {
 async function start() {
   const x = amountText(), got = expected();
   if (!session.held) await refreshHoldings();
-  const ctxRec = { hashlock: null };
   if (S.mode === "buy") {
     const s = await subnet(S.netuid);
     const hk = S.want === "tao" ? "" : $("#hotkey").value.trim() || (S.want === "alpha" ? s?.owner_hotkey || "" : "");
@@ -505,7 +509,6 @@ async function start() {
     const rec = { what: `${x} ${ASSET_NAME[S.sellAsset]} on subnet ${sellNetuid()} for ${S.coin.token} on ${S.coin.chain}`, kind: "sell" };
     await run(rec, (ctx) => sell(p, ctx), false);
   }
-  void ctxRec;
 }
 
 async function resume(rec) {
@@ -546,21 +549,21 @@ function renderWallet() {
 }
 
 function renderMine() {
-  const all = Object.values(store.all()).filter((r) => r.order || r.status !== "signing").sort((a, b) => b.t - a.t).slice(0, 8);
+  const all = Object.values(store.all()).filter((r) => r.order || !["signing", "posting"].includes(r.status)).sort((a, b) => b.t - a.t).slice(0, 8);
   const body = $("#mine-body");
   if (!all.length) {
     body.innerHTML = `<div class="empty">${icon("inbox")}<div>No trades yet. They appear here, and you can continue one after a reload.</div></div>`;
     return;
   }
   body.innerHTML = all.map((r) => {
-    const open = r.order && !ENDED.includes(r.status) && !r.done?.settle && !String(r.status).startsWith("stopped");
+    const open = r.order && r.hash && !ENDED.includes(r.status) && !r.done?.receive && !String(r.status).startsWith("stopped");
     const mine = session.account && (r.buyer || r.seller || "").toLowerCase() === session.account.toLowerCase();
     const w = parseWhat(r);
     const line = w.asset ? (r.kind === "sell" ? `${w.amount} ${w.asset} → ${w.token}` : `${w.amount} ${w.token} → ${w.asset}`) : r.what;
     const where = w.asset ? `${chainName(w.chain)} · subnet ${w.netuid}` : "";
     return `<div class="trade-item"><div class="ti-main"><div class="what"><span class="kind ${r.kind === "sell" ? "sell" : "buy"}">${r.kind === "sell" ? "Sell" : "Buy"}</span> ${esc(line)}</div>
       <div class="when">${ago(r.t)}${where ? ` · ${esc(where)}` : ""}${r.order ? ` · <span class="mono">${esc(r.order.slice(0, 8))}</span>` : ""}</div></div>
-      <div class="ti-side">${statusPill(r.status)}${open && mine && !S.running ? `<button class="btn btn-secondary btn-sm" data-resume="${esc(r.hashlock)}" type="button">Continue</button>` : ""}</div></div>`;
+      <div class="ti-side">${statusPill(r.status)}${open && mine && !S.running ? `<button class="btn btn-secondary btn-sm" data-resume="${esc(keyOf(r))}" type="button">Continue</button>` : ""}</div></div>`;
   }).join("");
   if (!S.running) syncEnded(all);
 }
@@ -569,7 +572,8 @@ function renderMine() {
 // refunded it): show that, and drop its Continue button.
 const syncing = new Set();
 async function syncEnded(list) {
-  const open = list.filter((r) => r.order && !ENDED.includes(r.status) && !r.done?.settle && !syncing.has(r.order));
+  const open = list.filter((r) => r.order && !ENDED.includes(r.status) && !r.done?.receive && !r.done?.settle
+    && !syncing.has(r.order));
   if (!open.length) return;
   let changed = false;
   await Promise.all(open.map(async (r) => {
@@ -577,7 +581,7 @@ async function syncEnded(list) {
     try {
       const o = await api.get(`/api/orders/${r.order}`);
       if (S.running || !ENDED.includes(o?.status)) return;
-      const rec = store.all()[r.hashlock];
+      const rec = store.all()[keyOf(r)];
       if (!rec || ENDED.includes(rec.status)) return;
       store.save({ ...rec, status: o.status });
       changed = true;

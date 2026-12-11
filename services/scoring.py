@@ -162,7 +162,7 @@ def coin_locks(dep: dict, base_to: int | None) -> dict:
         for lg in H.logs(dep, chain, [H.CLAIMED], to_block=to_block):
             lk = locks.get(lg["topics"][1].lower())
             if lk:
-                to_payee, fee, _ = decode(["uint128", "uint128", "bytes32"], bytes.fromhex(lg["data"][2:]))
+                to_payee, fee = decode(["uint128", "uint128", "bytes32", "bytes32"], bytes.fromhex(lg["data"][2:]))[:2]
                 lk["claimed"] = {"to_payee": to_payee, "fee": fee, "tx": lg["transactionHash"]}
         for lid, lk in locks.items():
             lk["ts"] = _ts(chain, lk["block"])

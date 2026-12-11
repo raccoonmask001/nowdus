@@ -207,6 +207,11 @@ def has_code(ev, addr: str | None) -> bool:
     return bool(addr) and ev.rpc_result("eth_getCode", [addr, "latest"]) not in ("0x", "0x0")
 
 
+def current(ev, addr: str | None) -> bool:
+    """Whether a contract is there and of today's protocol (locks under two secrets)."""
+    return has_code(ev, addr) and ev.call(addr, "hashOf(bytes32,bytes32)", (bytes(32), bytes(32)), ("bytes32",)) is not None
+
+
 def deploy() -> int:
     f, treasury = key("funder"), key("treasury").address
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -214,7 +219,7 @@ def deploy() -> int:
     section("contracts on the outside chains")
     for name, c in CHAIN_CONFIG.items():
         ev, have = OUTSIDE[name], dep["chains"].get(name)
-        if have and has_code(ev, have["escrow"]):
+        if have and current(ev, have["escrow"]):
             say(f"  {name}: HashEscrow {have['escrow']} (kept)")
             continue
         tokens = {c["native"]: H.NATIVE}
@@ -231,7 +236,7 @@ def deploy() -> int:
         H.DEPLOY_FILE.write_text(json.dumps(dep, indent=1, default=hx))
         say(f"  {name}: deployed test coins {sorted(t for t in tokens if t != c['native'])} and HashEscrow {rc['contractAddress']}")
     section("HashPayIn on Bittensor")
-    if has_code(BT, dep.get("hashpayin")):
+    if current(BT, dep.get("hashpayin")):
         say(f"  HashPayIn {dep['hashpayin']} (kept)")
     else:
         rc = BT.deploy(f, "HashPayIn", ["bytes32", "uint64"], [secrets.token_bytes(32), FALLBACK_DELAY_S])

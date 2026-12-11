@@ -110,8 +110,9 @@ export function statusPill(status) {
     settled: ["good", "Settled"], filled: ["good", "Filled"], delivered: ["good", "Delivered"], claimed: ["good", "Claimed"],
     open: ["info", "Open"], resting: ["info", "Resting"], awarded: ["info", "Matched"], signing: ["info", "Signing"],
     unfilled: ["", "Unfilled"], expired: ["", "Expired"], cancelled: ["", "Cancelled"], refunded: ["warn", "Refunded"],
-    no_counter_bond: ["warn", "No filler bond"], no_counter_lock: ["warn", "Filler walked"], bad_lock: ["bad", "Bad lock"],
-    bad_counter_lock: ["bad", "Bad filler lock"],
+    posting: ["info", "Posting"], counter_locked: ["info", "Filler locked"], released: ["info", "Completing"],
+    no_counter_lock: ["warn", "Filler walked"], bad_lock: ["bad", "Bad lock"], bad_counter_lock: ["bad", "Bad filler lock"],
+    bad_award: ["bad", "Bad award"],
   };
   const [cls, label] = map[s] || (s.startsWith("stopped") ? ["bad", "Stopped"] : s.endsWith(" done") ? ["info", "In progress"]
     : ["info", s.replace(/_/g, " ")]);

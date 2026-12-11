@@ -1,14 +1,17 @@
 // nowdus in the browser: buy TAO, alpha or Gamma with a coin, or sell alpha or TAO for one, from
 // your own wallet.
 //
-// The secret is made here and stays here (and in this browser's storage, so a trade can be continued
-// after a reload) until it is revealed: on Bittensor for a buy, on the coin's chain for a sale. The
-// wallet signs the order and every transaction. The web service only builds transactions and
-// checks the filler's bond and lock.
+// The customer's secret is made here and stays here (and in this browser's storage, so a trade can
+// be continued after a reload); only its hash goes with the order. The wallet locks the coin: with
+// one signature where the coin takes signed locks (USDC: the filler sends it, no gas), else with
+// its own transactions. Once the filler's lock on the other chain is right and final, the page
+// hands the secret to the gateway, and the filler completes the trade. The customer needs only the
+// coin it pays with. The web service only builds what the wallet signs or sends, and checks the
+// filler's lock.
 // Works in browsers and in Node (web/test_app.mjs), with any EIP-1193 provider.
 //
 // ctx: {api, wallet, store, log, cfg, progress?, stopAfter?}. progress, if given, is called with
-// {phase: "sign" | "posted" | "awarded" | "step" | "wait" | "tx" | "end", ...} as the trade moves,
+// {phase: "posted" | "awarded" | "step" | "wait" | "tx" | "end", ...} as the trade moves,
 // for a page to draw it; log gets the same story as text.
 
 // ---------- keccak-256 ----------
@@ -59,7 +62,16 @@ export function keccak256(bytes) {
 
 // ---------- bytes, amounts, JSON ----------
 export const toHex = (bytes) => "0x" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+export const fromHex = (h) => Uint8Array.from((h.slice(2).match(/../g) || []).map((x) => parseInt(x, 16)));
 export const utf8 = (s) => new TextEncoder().encode(s);
+
+// the hash both locks are made under: keccak256(filler's hash ‖ customer's hash)
+export function lockHash(fillerHash, customerHash) {
+  const b = new Uint8Array(64);
+  b.set(fromHex(fillerHash), 0);
+  b.set(fromHex(customerHash), 32);
+  return toHex(keccak256(b));
+}
 
 export function units(text, decimals) {
   // "12.5" with 6 decimals -> 12500000n; refuses more decimals than the coin has
@@ -117,7 +129,14 @@ export function makeWallet(provider, cfg) {
           nativeCurrency: { name: c.native, symbol: c.native, decimals: 18 } }] });
       }
     },
-    sign: (text) => provider.request({ method: "personal_sign", params: [toHex(utf8(text)), account] }),
+    async signTyped(chainId, typed) {
+      // EIP-712 (eth_signTypedData_v4): the wallet shows what it allows, on the chain it names
+      await w.switchTo(chainId);
+      const sig = await provider.request({ method: "eth_signTypedData_v4", params: [account, JSON.stringify(typed)] });
+      let v = parseInt(sig.slice(130, 132), 16);
+      if (v < 27) v += 27;
+      return { v, r: "0x" + sig.slice(2, 66), s: "0x" + sig.slice(66, 130) };
+    },
     async send(tx, log) {
       await w.switchTo(tx.chainId);
       const hash = await provider.request({ method: "eth_sendTransaction", params: [{
@@ -144,8 +163,8 @@ export function makeStore(storage) {
   const all = () => JSON.parse(storage.getItem(KEY) || "{}");
   return {
     all,
-    save(rec) { const a = all(); a[rec.hashlock] = rec; storage.setItem(KEY, JSON.stringify(a)); },
-    forget(hashlock) { const a = all(); delete a[hashlock]; storage.setItem(KEY, JSON.stringify(a)); },
+    save(rec) { const a = all(); a[rec.hash || rec.hashlock] = rec; storage.setItem(KEY, JSON.stringify(a)); },
+    forget(hash) { const a = all(); delete a[hash]; storage.setItem(KEY, JSON.stringify(a)); },
   };
 }
 
@@ -174,14 +193,14 @@ export async function buy(p, ctx) {
   const key32 = (k) => toKey32(api, k);
   const decimals = cfg.chains[p.chain].tokens[p.token].decimals;
   const secret = crypto.getRandomValues(new Uint8Array(32));
-  const hashlock = toHex(keccak256(secret));
+  const hash = toHex(keccak256(secret));
   const body = { kind: "pay_in", netuid: Number(p.netuid), chain: p.chain, token: p.token,
-    amount: units(p.amount, decimals), buyer, coldkey: await key32(p.coldkey), hashlock,
+    amount: units(p.amount, decimals), buyer, coldkey: await key32(p.coldkey), customer_hash: hash,
     min_out: units(p.minOut || "0", 9) };
   if (p.hotkey) body.hotkey = await key32(p.hotkey);
   else if (p.want !== "tao") throw new Error(p.want === "alpha" ? "which hotkey to stake the alpha on?" : "your hotkey for the Gamma deposit?");
   if (p.want) body.want = p.want;
-  const rec = { kind: "buy", hashlock, secret: toHex(secret), buyer, order: null, status: "signing", done: {}, t: Date.now(),
+  const rec = { kind: "buy", hash, secret: toHex(secret), buyer, order: null, status: "posting", done: {}, t: Date.now(),
     what: `${p.amount} ${p.token} on ${p.chain} for ${ASSET[p.want] || "Gamma"} on subnet ${p.netuid}` };
   store.save(rec); // the secret is saved before the order exists
   log(`order: ${rec.what}`);
@@ -193,11 +212,9 @@ export async function buy(p, ctx) {
 }
 
 async function postAndAward(rec, body, ctx) {
-  const { api, wallet, store, log } = ctx;
+  const { api, store, log } = ctx;
   const emit = ctx.progress || noop;
-  emit({ phase: "sign", rec });
-  const sig = await wallet.sign("/orders\n" + canonicalJson(body));
-  const res = await api.post("/api/orders", { ...body, sig });
+  const res = await api.post("/api/orders", body);
   rec.order = res.id; rec.status = "open"; store.save(rec);
   emit({ phase: "posted", rec });
   log(`order ${res.id} posted; fillers are quoting`);
@@ -206,6 +223,11 @@ async function postAndAward(rec, body, ctx) {
     rec.status = o.status; store.save(rec);
     emit({ phase: "step", step: "match", state: "error", why: `no fill: ${o.status}`, rec });
     throw new Error(`no fill: ${o.status}`);
+  }
+  if (lockHash(o.award.filler_hash, rec.hash) !== o.hashlock) { // the locks must need our secret
+    rec.status = "bad_award"; store.save(rec);
+    emit({ phase: "step", step: "match", state: "error", why: "the award is not under your secret", rec });
+    throw new Error("the award is not under your secret");
   }
   emit({ phase: "awarded", rec, order: o });
   return o;
@@ -224,15 +246,15 @@ export async function sell(p, ctx) {
   if (!seller) throw new Error("connect a wallet first");
   const decimals = cfg.chains[p.chain].tokens[p.token].decimals;
   const secret = crypto.getRandomValues(new Uint8Array(32));
-  const hashlock = toHex(keccak256(secret));
+  const hash = toHex(keccak256(secret));
   const asset = p.asset === "tao" ? "tao" : "alpha";
   const body = { kind: "cash_out", netuid: Number(p.netuid), seller, payout: seller, chain: p.chain, token: p.token,
-    min_amount: units(p.minAmount || "0", decimals), rest: false, hashlock, asset, [asset]: units(p.amount, 9) };
+    min_amount: units(p.minAmount || "0", decimals), rest: false, customer_hash: hash, asset, [asset]: units(p.amount, 9) };
   if (asset === "alpha") {
     if (!p.stakeHotkey) throw new Error("which hotkey is the alpha staked on?");
     body.stake_hotkey = await toKey32(api, p.stakeHotkey);
   }
-  const rec = { kind: "sell", hashlock, secret: toHex(secret), seller, order: null, status: "signing", done: {},
+  const rec = { kind: "sell", hash, secret: toHex(secret), seller, order: null, status: "posting", done: {},
     t: Date.now(), what: `${p.amount} ${ASSET[asset]} on subnet ${p.netuid} for ${p.token} on ${p.chain}` };
   store.save(rec); // the secret is saved before the order exists
   log(`order: sell ${rec.what}`);
@@ -243,11 +265,13 @@ export async function sell(p, ctx) {
 }
 
 // ---------- the steps after the award (both kinds); safe to call again after a reload ----------
+// lock: sign the lock (or send it); release: once the filler's lock is right and final, hand over
+// the secret; receive: the filler completes its lock for you (a keeper does, if it does not).
 const STEPS = {
-  buy: { path: "buy", who: "buyer", steps: ["bond", "lock", "reveal", "deliver", "settle"],
-    waits: { bond: 20, lock: 90, reveal: 240, deliver: 30, settle: 10 } },
-  sell: { path: "sell", who: "seller", steps: ["bond", "lock", "claim", "settle"],
-    waits: { bond: 20, lock: 90, claim: 240, settle: 10 } },
+  buy: { path: "buy", who: "buyer", steps: ["lock", "release", "receive"],
+    waits: { lock: 180, release: 900, receive: 1200 } },
+  sell: { path: "sell", who: "seller", steps: ["lock", "release", "receive"],
+    waits: { lock: 180, release: 900, receive: 1200 } },
 };
 
 export async function finish(rec, ctx) {
@@ -255,7 +279,6 @@ export async function finish(rec, ctx) {
   const emit = ctx.progress || noop;
   const k = STEPS[rec.kind || "buy"];
   const step = (s) => api.post(`/api/${k.path}/${rec.order}/${s}`, { [k.who]: rec[k.who] });
-  const waits = k.waits;
   const send = async (s, tx) => {
     const rc = await wallet.send(tx, log);
     emit({ phase: "tx", step: s, what: tx.what, chain: tx.chain, hash: rc?.transactionHash, rec });
@@ -265,41 +288,35 @@ export async function finish(rec, ctx) {
     log(`${s}…`);
     emit({ phase: "step", step: s, state: "active", rec });
     const asked = () => step(s).then((x) => { if (!x.ready && !x.stop) emit({ phase: "wait", step: s, why: x.why, rec }); return x; });
-    const r = await poll(asked, (x) => x.ready || x.stop, waits[s], 1000);
+    const r = await poll(asked, (x) => x.ready || x.stop, k.waits[s], 1000);
     if (r.stop || !r.ready) {
-      if (s === "settle") { // a bond not yet due comes back later; nothing is lost
-        emit({ phase: "step", step: s, state: "later", why: r.why, rec });
-        break;
-      }
       rec.status = `stopped at ${s}`; store.save(rec);
-      emit({ phase: "step", step: s, state: "error", why: r.why, rec });
-      throw new Error(`${s}: ${r.why}`);
+      emit({ phase: "step", step: s, state: "error", why: r.why || "timed out", rec });
+      throw new Error(`${s}: ${r.why || "timed out"}`);
     }
     if (r.why) log(`  ${r.why}`);
-    const withSecret = s === "reveal" ? r.reveal : s === "claim" ? r.claim : null;
     try {
-      if (withSecret && !r.done) await send(s, { ...withSecret, data: withSecret.data_prefix + rec.secret.slice(2) });
+      if (r.sign) { // one signature: the filler sends it and pays the gas; it can make only this lock
+        const sig = await wallet.signTyped(r.sign.chainId, r.sign.typed);
+        await api.post(r.sign.post, { ...sig, deadline: r.sign.deadline, valid_before: r.sign.valid_before });
+        log("  signed: the filler sends your lock");
+        emit({ phase: "tx", step: s, what: "signed the lock", chain: r.sign.chain, rec });
+      }
+      for (const tx of r.txs || []) await send(s, tx);
+      if (r.release && !r.done) {
+        await api.post(r.release.post, { secret: rec.secret });
+        log("  the filler's lock is right and final: your secret is handed over");
+      }
     } catch (e) {
       emit({ phase: "step", step: s, state: "error", why: String(e.message || e), rec });
       throw e;
     }
-    try {
-      for (const tx of r.txs || []) await send(s, tx);
-    } catch (e) {
-      // anyone may deliver or pay a bond out: the filler or a keeper can do it a moment before us
-      const fail = () => { emit({ phase: "step", step: s, state: "error", why: String(e.message || e), rec }); return e; };
-      if (s !== "deliver" && s !== "settle") throw fail();
-      const again = await step(s);
-      if (!again.done && (again.txs || []).length) throw fail();
-      log(s === "deliver" ? "  delivered already, by someone else" : "  the bond was paid out already");
-    }
     rec.done[s] = true;
-    rec.status = s === "deliver" ? "delivered" : s === "claim" ? "claimed" : `${s} done`;
+    rec.status = s === "receive" ? (k.path === "buy" ? "delivered" : "claimed") : `${s} done`;
     if (r.delivered != null) rec.out = String(r.delivered);
     store.save(rec);
     emit({ phase: "step", step: s, state: "done", rec });
-    if (s === "deliver") log("delivered: the filler takes your coin with the now public secret");
-    if (s === "claim") log("claimed: the coin is yours; the filler takes your alpha or TAO with the now public secret");
+    if (s === "receive") log(k.path === "buy" ? "delivered to your coldkey" : "paid to your address");
     if (ctx.stopAfter === s) return rec; // tests: the tab closes here
   }
   const o = await poll(() => api.get(`/api/orders/${rec.order}`), (x) => ENDS.includes(x.status), 60, 1000);

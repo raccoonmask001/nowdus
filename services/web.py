@@ -2,19 +2,23 @@
 buying and selling with a browser wallet (any EIP-1193 wallet, such as MetaMask) or any program
 that can sign with an EVM key.
 
-The page makes the trade's secret in the browser and keeps it there (and in the browser's
-storage, to continue after a reload) until it reveals it on Bittensor, when it is public anyway.
-The wallet signs every order and transaction; this service has no key. It builds the
-transactions the page asks the wallet to send, and checks the filler's bond and lock for the
-page before it locks and before it reveals. The page trusts the host that serves it, as any web
-page does; agents can use services/agent.py (or its MCP server), which checks everything itself.
+The page makes the customer's secret in the browser and keeps it there (and in the browser's
+storage, to continue after a reload) until the filler's lock is right and final; then it hands it
+to the gateway, for the filler to complete the trade with. The wallet signs the lock (one
+signature, where the coin takes signed locks) or sends it; this service has no key. It builds what
+the page asks the wallet to sign or send, and checks the filler's lock for the page before the
+page hands over the secret. The page trusts the host that serves it, as any web page does; agents
+can use services/agent.py (or its MCP server), which checks everything itself.
 
   GET  /, /trade, /activity, /miners, /developers, /docs[/NAME]   the website's pages
                                (web/layout.html around web/pages/*.html; docs/*.md as pages)
   GET  /assets/FILE, /app.js   the pages' styles and scripts
   GET  /api/config             chains, chain ids, contracts and coins
   GET  /api/orders[/ID]        from the gateway
-  POST /api/orders             a signed order, passed on to the gateway as it is
+  POST /api/orders             an order, passed on to the gateway as it is
+  POST /api/orders/ID/authorize   a buyer's signed lock {v, r, s, deadline, valid_before}, to the gateway
+  POST /api/orders/ID/release     the customer's secret {secret}, to the gateway (taken only once the
+                               filler's lock is right and final)
   GET  /api/ss58/ADDRESS       an ss58 address as a 0x public key (checksum checked)
   GET  /api/miners             the miners' scores and weights in this epoch so far (validators set
                                them when it ends) and in the last epoch, and recent trades (cached)
@@ -25,13 +29,15 @@ page does; agents can use services/agent.py (or its MCP server), which checks ev
   GET  /api/estimate?...       what the pool gives now: kind=buy&netuid&chain&token&amount&want, or
                                kind=sell&netuid&asset&amount&chain&token (amounts in whole units)
   GET  /api/holdings/ADDRESS   an address's coins, TAO, and alpha by subnet and hotkey
-  POST /api/buy/ID/STEP        {"buyer": address}; STEP: bond, lock, reveal, deliver, settle
-  POST /api/sell/ID/STEP       {"seller": address}; STEP: bond, lock, claim, settle
+  POST /api/buy/ID/STEP        {"buyer": address}; STEP: lock, release, receive
+  POST /api/sell/ID/STEP       {"seller": address}; STEP: lock, release, receive
                                Each answers {"ready": false, "why", "retry_s"} to ask again,
                                {"stop": true, "why"} to give up, or {"ready": true, "txs": [...]}
                                for the wallet to send in order; "next" names the step after it.
-                               reveal and claim answer a "reveal" or "claim" with a data_prefix:
-                               append the 32-byte secret to it.
+                               A buy's lock may answer "sign" instead: EIP-712 typed data for
+                               eth_signTypedData_v4, posted with its deadline and valid_before to
+                               the "post" path. release answers "release": post {"secret"} to
+                               its "post" path. receive is done once the trade has paid out.
   POST /api/faucet             {"address"}: local test coins, where the stack runs a faucet
   GET  /api                    every route, as JSON
   GET  /llms.txt, /llms-full.txt   a map of the site for language models, and the same with every
@@ -63,7 +69,7 @@ import subnets
 from common import CONFIG, MAX_BODY, ROOT, b32, gateway_url, http, hx, log
 
 from bittensor.evm.addresses import ss58_to_pubkey
-from chain import BT, GAMMA, STAKING, SUBNET, WEI_PER_RAO, _compact, calldata, netuids, selector, ss58_encode, \
+from chain import BT, GAMMA, STAKING, SUBNET, WEI_PER_RAO, _compact, calldata, netuids, ss58_encode, \
     storage, storage_many, subnet_gamma_on
 
 NAME = "web"
@@ -90,8 +96,8 @@ DOCS = {"agents": ("Trading as an agent", "Orders, signatures, the step API, the
         "miners": ("Running a miner", "Fill orders with your own money and earn weight.", "server"),
         "validators": ("Running a validator", "Score each epoch's trades from the chains and set weights.", "scale")}
 ICONS = json.loads((WEB / "assets" / "icons.json").read_text())
-BUY_STEPS = ("bond", "lock", "reveal", "deliver", "settle")
-SELL_STEPS = ("bond", "lock", "claim", "settle")
+BUY_STEPS = ("lock", "release", "receive")
+SELL_STEPS = ("lock", "release", "receive")
 MINERS_EVERY_S = 30
 _miners: dict = {"t": 0, "miners": [], "error": "not scored yet"}
 _chain_ids: dict[str, int] = {}
@@ -117,7 +123,8 @@ def config(_m, _b):
     for name, c in dep["chains"].items():
         cc = H._chain_config(name)
         chains[name] = {"chain_id": chain_id(name), "rpc": cc["rpc"], "native": cc["native"],
-                        "tokens": {sym: {"address": addr, "decimals": H.decimals(name, sym)}
+                        "tokens": {sym: {"address": addr, "decimals": H.decimals(name, sym),
+                                         "signed": H.signs_for(name, sym)}
                                    for sym, addr in c["tokens"].items()}}
     return 200, {"chains": chains, "hashpayin": dep["hashpayin"], "escrows": {n: H.escrow(dep, n) for n in dep["chains"]},
                  "service_netuid": dep.get("netuid"), "our_netuid": identity.NETUID,
@@ -136,6 +143,14 @@ def order(m, _b):
 
 def post_order(_m, b: dict):
     return http("POST", gateway_url("/orders"), b)
+
+
+def authorize(m, b: dict):
+    return http("POST", gateway_url(f"/orders/{m.group(1)}/authorize"), b)
+
+
+def release(m, b: dict):
+    return http("POST", gateway_url(f"/orders/{m.group(1)}/release"), {"secret": b.get("secret")})
 
 
 def ss58(m, _b):
@@ -288,8 +303,8 @@ def stats(_m, _b):
     return 200, {**_miners.get("stats", {}), "live_orders": live, "t": _miners.get("t")}
 
 
-END_STATUSES = ("settled", "unfilled", "expired", "no_counter_bond", "no_counter_lock", "bad_lock", "bad_counter_lock",
-                "refunded", "cancelled", "filled")
+END_STATUSES = ("settled", "unfilled", "expired", "no_counter_lock", "bad_lock", "bad_counter_lock", "refunded",
+                "cancelled", "filled")
 _heads: list[tuple[float, int]] = []
 
 
@@ -375,6 +390,26 @@ def _hinted(steps: tuple):
     return wrap
 
 
+def _ended(o: dict) -> str | None:
+    """Why the order ended, if it has."""
+    if o["status"] in END_STATUSES:
+        why = next((h.get("reason") for h in reversed(o["history"]) if h.get("reason")), None)
+        return f"the order is {o['status']}" + (f": {why}" if why else "")
+    return None
+
+
+def _release_ready(o: dict) -> dict:
+    """The release step once the page itself checked the filler's lock: the gateway takes the
+    secret only when it too has seen that lock right and final."""
+    if o.get("customer_secret"):
+        return {"ready": True, "done": True, "why": "already handed over"}
+    if o["status"] in ("awarded", "locked"):
+        return {"ready": False, "why": "waiting for the gateway to see the filler's lock final"}
+    if o["status"] != "counter_locked":
+        return {"stop": True, "why": _ended(o) or f"the order is {o['status']}"}
+    return {"ready": True, "release": {"post": f"/api/orders/{o['id']}/release"}}
+
+
 @_hinted(BUY_STEPS)
 def buy_step(m, b: dict):
     oid, step = m.group(1), m.group(2)
@@ -390,64 +425,59 @@ def buy_step(m, b: dict):
     dep, a, chain = H.deployment(), o["award"], o["chain"]
     p, legs = H.plan(o), H.legs(dep, o)
     h = b32(o["hashlock"])
-    bt_id = legs["counter"]["id"]
-    if step == "bond":
-        if H.get_bond(dep, "bittensor", H.bond_id(buyer, bt_id))["exists"]:
-            return 200, {"ready": True, "txs": [], "why": "already bonded"}
-        if o["status"] != "awarded":
-            return 200, {"stop": True, "why": f"the order is {o['status']}"}
-        err = H.bonds_fair(o, "customer") or subnets.order_risk(o)
-        if err:
-            return 200, {"stop": True, "why": err}
-        args = H.bond_args(legs["counter"], H.bt_now() + p["lock_by"], p["customer_window"])
-        return 200, {"ready": True, "txs": [tx("bittensor", H.contract(dep, "bittensor"), H.BOND_SIG, args,
-                                               a["bonds"]["customer"])]}
+    base_id, bt_id = legs["customer"]["id"], legs["counter"]["id"]
     if step == "lock":
-        if H.base_lock(dep, H.lock_id(buyer, h), chain)["exists"]:
+        if H.base_lock(dep, base_id, chain)["exists"]:
             return 200, {"ready": True, "txs": [], "why": "already locked"}
-        err = H.check_bond(dep, legs["customer"], a["bonds"]["counter"] * 9 // 10, p["counter_window"],
-                           H.base_now(chain) + 2)
-        if err:
-            return 200, {"ready": False, "why": f"waiting for the filler's bond ({err})"}
+        if o["status"] != "awarded":
+            return 200, {"stop": True, "why": _ended(o) or f"the order is {o['status']}"}
         risk = subnets.order_risk(o)
         if risk:
             return 200, {"stop": True, "why": risk}
+        auth = o.get("authorization")
+        if auth:
+            if time.time() < auth["valid_before"] + 2 * p["step"]:
+                return 200, {"ready": False, "why": "waiting for the filler to send your signed lock"}
+            return 200, {"stop": True, "why": "the filler did not send your signed lock; it has lapsed, nothing was taken"}
         deadline = H.base_now(chain) + p["customer_life"]
+        if H.signs_for(chain, o["token"]):
+            valid_before = H.base_now(chain) + p["sign_s"]
+            typed = H.authorization(dep, chain, o["token"], buyer, h, a["payee"], o["amount"], deadline, valid_before)
+            m_ = typed["message"]  # big numbers as text: a page's JSON would round them
+            typed["message"] = {**m_, **{k: str(m_[k]) for k in ("value", "validAfter", "validBefore")}}
+            return 200, {"ready": True, "sign": {"chain": chain, "chainId": hex(chain_id(chain)), "typed": typed,
+                                                 "deadline": deadline, "valid_before": valid_before,
+                                                 "post": f"/api/orders/{oid}/authorize", "what": "sign the lock"}}
         calls = H.base_lock_calls(dep, o["token"], h, a["payee"], o["amount"], deadline, chain)
         return 200, {"ready": True, "txs": [tx(chain, to, sig, args, value) for to, sig, args, value in calls]}
-    if step == "reveal":
-        lk = H.bt_lock(dep, bt_id)
-        if lk["state"] in ("revealed", "delivered"):
-            return 200, {"ready": True, "done": True, "why": f"already {lk['state']}"}
-        if lk["state"] == "none":
-            return 200, {"ready": False, "why": "waiting for the filler's lock on Bittensor"}
-        base = H.base_lock(dep, H.lock_id(buyer, h), chain)
-        err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["safe"], base["deadline"] - p["margin"]) \
-            or H.bond_binds(dep, legs["counter"])
+    if step == "release":
+        if o.get("customer_secret"):
+            return 200, {"ready": True, "done": True, "why": "already handed over"}
+        base = H.base_lock(dep, base_id, chain)
+        if not base["exists"]:
+            if o.get("authorization") and not _ended(o):
+                return 200, {"ready": False, "why": "waiting for the filler to send your signed lock"}
+            return 200, {"stop": True, "why": _ended(o) or "your coin is not locked"}
+        if H.bt_lock(dep, bt_id)["state"] == "none":
+            return 200, ({"stop": True, "why": _ended(o)} if _ended(o) else
+                         {"ready": False, "why": "waiting for the filler's lock on Bittensor"})
+        err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["safe"], base["deadline"] + p["margin"])
         if err:
-            return 200, {"stop": True, "why": f"the filler's lock is wrong: {err}"}
+            return 200, {"stop": True, "why": f"the filler's lock is wrong, so your secret stays with you: {err}"}
         if not H.wait_final(dep, "bittensor", bt_id, 0.5):
             return 200, {"ready": False, "why": "waiting for the filler's lock to be final"}
-        if H.bt_now() > lk["deadline"] - p["safe"]:
-            return 200, {"stop": True, "why": "too close to the filler's deadline to reveal safely"}
-        prefix = selector("reveal(bytes32,bytes32)") + bt_id
-        return 200, {"ready": True, "reveal": {"chain": "bittensor", "chainId": hex(chain_id("bittensor")),
-                                               "to": dep["hashpayin"], "data_prefix": "0x" + prefix.hex(),
-                                               "value": "0x0", "what": "reveal"}}
-    if step == "deliver":
-        st = H.bt_lock(dep, bt_id)["state"]
-        if st == "delivered":
-            d = H.delivery(dep, bt_id)
-            return 200, {"ready": True, "done": True, "delivered": d["out"] if d else None}
-        if st != "revealed":
-            return 200, {"ready": False, "why": f"the lock is {st}"}
-        return 200, {"ready": True, "txs": [tx("bittensor", dep["hashpayin"], "deliver(bytes32)", (bt_id,))]}
-    if step == "settle":
-        bid = H.bond_id(buyer, bt_id)
-        c = H.contract(dep, "bittensor")
-        if H.call_error(BT, c, buyer, "settleBond(bytes32)", (bid,)):
-            return 200, {"ready": True, "txs": [], "why": "no bond due (paid out already, or not yet)"}
-        return 200, {"ready": True, "txs": [tx("bittensor", c, "settleBond(bytes32)", (bid,))]}
+        return 200, _release_ready(o)
+    if step == "receive":
+        d = H.delivery(dep, bt_id)
+        if d:
+            return 200, {"ready": True, "done": True, "delivered": d["out"]}
+        base = H.base_lock(dep, base_id, chain)
+        if base["settled"] and not base["claimed_at"]:
+            return 200, {"stop": True, "why": "the filler did not take your coin; it went back to you"}
+        if not base["claimed_at"] and H.base_now(chain) > base["deadline"]:
+            return 200, {"stop": True, "why": "the filler did not take your coin; it goes back to you (anyone may "
+                                              "send the refund)"}
+        return 200, {"ready": False, "why": "the filler is completing its lock for you"}
     return 404, {"error": "no such step"}
 
 
@@ -471,27 +501,14 @@ def sell_step(m, b: dict):
     p, legs = H.plan(o), H.legs(dep, o)
     h = b32(o["hashlock"])
     bt_id, coin_id = legs["customer"]["id"], legs["counter"]["id"]
-    c = H.contract(dep, chain)
-    if step == "bond":
-        if H.get_bond(dep, chain, H.bond_id(seller, coin_id))["exists"]:
-            return 200, {"ready": True, "txs": [], "why": "already bonded"}
-        if o["status"] != "awarded":
-            return 200, {"stop": True, "why": f"the order is {o['status']}"}
-        err = H.bonds_fair(o, "customer", a["amount"]) or subnets.order_risk(o) \
-            or H.token_blocked(dep, chain, o["token"], [seller])
-        if err:
-            return 200, {"stop": True, "why": err}
-        args = H.bond_args(legs["counter"], H.base_now(chain) + p["lock_by"], p["customer_window"])
-        return 200, {"ready": True, "txs": [tx(chain, c, H.BOND_SIG, args, a["bonds"]["customer"])]}
     if step == "lock":
         if H.bt_lock(dep, bt_id)["state"] != "none":
             return 200, {"ready": True, "txs": [], "why": "already locked"}
-        err = H.check_bond(dep, legs["customer"], a["bonds"]["counter"] * 9 // 10, p["counter_window"], H.bt_now() + 2)
+        if o["status"] != "awarded":
+            return 200, {"stop": True, "why": _ended(o) or f"the order is {o['status']}"}
+        err = subnets.order_risk(o) or H.token_blocked(dep, chain, o["token"], [seller])
         if err:
-            return 200, {"ready": False, "why": f"waiting for the filler's bond ({err})"}
-        risk = subnets.order_risk(o)
-        if risk:
-            return 200, {"stop": True, "why": risk}
+            return 200, {"stop": True, "why": err}
         hp, to, deadline = dep["hashpayin"], b32(a["deliver_to"]), H.bt_now() + p["customer_life"]
         if o["asset"] == "tao":
             txs = [tx("bittensor", hp, H.LOCK_TAO, (h, 0, to, H.ZERO32, 0, deadline), o["tao"] * WEI_PER_RAO)]
@@ -500,34 +517,30 @@ def sell_step(m, b: dict):
                    tx("bittensor", hp, H.LOCK_ALPHA,
                       (h, o["netuid"], to, H.ZERO32, b32(o["stake_hotkey"]), o["alpha"], 0, deadline))]
         return 200, {"ready": True, "txs": txs}
-    if step == "claim":
-        lk = H.base_lock(dep, coin_id, chain)
-        if lk["settled"]:
-            if H.claimed_secret(dep, coin_id, chain):
-                return 200, {"ready": True, "done": True, "why": "already claimed", "amount": a["amount"]}
-            return 200, {"stop": True, "why": "the filler's lock was refunded"}
-        if not lk["exists"]:
-            return 200, {"ready": False, "why": f"waiting for the filler's lock on {chain}"}
+    if step == "release":
+        if o.get("customer_secret"):
+            return 200, {"ready": True, "done": True, "why": "already handed over"}
         mine = H.bt_lock(dep, bt_id)
         if mine["state"] == "none":
-            return 200, {"stop": True, "why": "nothing of yours is locked"}
-        err = H.check_base_lock(dep, coin_id, seller, o["token"], a["amount"], h, p["safe"], chain=chain)
-        if not err and lk["deadline"] > mine["deadline"] - p["margin"]:
-            err = f"the {chain} lock outlives yours"
-        err = err or H.bond_binds(dep, legs["counter"])
+            return 200, {"stop": True, "why": _ended(o) or "nothing of yours is locked"}
+        if not H.base_lock(dep, coin_id, chain)["exists"]:
+            return 200, ({"stop": True, "why": _ended(o)} if _ended(o) else
+                         {"ready": False, "why": f"waiting for the filler's lock on {chain}"})
+        err = H.check_base_lock(dep, coin_id, seller, o["token"], a["amount"], h, p["safe"], chain=chain,
+                                min_deadline=mine["deadline"] + p["margin"])
         if err:
-            return 200, {"stop": True, "why": f"the filler's lock is wrong: {err}"}
+            return 200, {"stop": True, "why": f"the filler's lock is wrong, so your secret stays with you: {err}"}
         if not H.wait_final(dep, chain, coin_id, 0.5):
             return 200, {"ready": False, "why": "waiting for the filler's lock to be final"}
-        prefix = selector("claim(bytes32,bytes32)") + coin_id
-        return 200, {"ready": True, "amount": a["amount"],
-                     "claim": {"chain": chain, "chainId": hex(chain_id(chain)), "to": H.escrow(dep, chain),
-                               "data_prefix": "0x" + prefix.hex(), "value": "0x0", "what": "claim"}}
-    if step == "settle":
-        bid = H.bond_id(seller, coin_id)
-        if H.call_error(H.evm(chain), c, seller, "settleBond(bytes32)", (bid,)):
-            return 200, {"ready": True, "txs": [], "why": "no bond due (paid out already, or not yet)"}
-        return 200, {"ready": True, "txs": [tx(chain, c, "settleBond(bytes32)", (bid,))]}
+        return 200, _release_ready(o)
+    if step == "receive":
+        lk = H.base_lock(dep, coin_id, chain)
+        if lk["claimed_at"]:
+            return 200, {"ready": True, "done": True, "amount": a["amount"]}
+        mine = H.bt_lock(dep, bt_id)
+        if mine["state"] == "refunded" or (mine["state"] == "locked" and H.bt_now() > mine["deadline"]):
+            return 200, {"stop": True, "why": "the filler did not take yours; it goes back to you"}
+        return 200, {"ready": False, "why": "the filler is paying you"}
     return 404, {"error": "no such step"}
 
 
@@ -536,6 +549,8 @@ ROUTES = [
     ("GET", r"/api/orders", orders),
     ("GET", r"/api/orders/(\w+)", order),
     ("POST", r"/api/orders", post_order),
+    ("POST", r"/api/orders/(\w+)/authorize", authorize),
+    ("POST", r"/api/orders/(\w+)/release", release),
     ("GET", r"/api/ss58/(\w+)", ss58),
     ("GET", r"/api/miners", miners),
     ("GET", r"/api/subnet/(\d+)", subnet),
@@ -545,8 +560,8 @@ ROUTES = [
     ("GET", r"/api/holdings/(0x[0-9a-fA-F]{40})", holdings),
     ("POST", r"/api/faucet", faucet),
     ("GET", r"/api", api_index),
-    ("POST", r"/api/buy/(\w+)/(bond|lock|reveal|deliver|settle)", buy_step),
-    ("POST", r"/api/sell/(\w+)/(bond|lock|claim|settle)", sell_step),
+    ("POST", r"/api/buy/(\w+)/(lock|release|receive)", buy_step),
+    ("POST", r"/api/sell/(\w+)/(lock|release|receive)", sell_step),
 ]
 
 

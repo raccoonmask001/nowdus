@@ -1,20 +1,19 @@
 """Keeper for hash-lock settlement. Anyone can run one: it needs gas on each chain and nothing else,
 and it holds no one's funds. It calls only functions anyone may call, and each of them pays only
-the parties the lock or bond names, so a keeper can be slow or wrong but never steal.
+the parties the lock names, so a keeper can be slow or wrong but never steal.
 
-  - A secret made public on one chain completes the locks under the same hash on the others: a
-    reveal on Bittensor claims the matching outside-chain lock for its payee, and a claim on an
-    outside chain reveals the matching Bittensor lock for its recipient. So a filler or seller that
-    crashed or went offline after the other side completed is still paid.
+  - The two secrets of a trade, made public on one chain, complete the locks under the same hash
+    on the others: a reveal on Bittensor claims the matching outside-chain lock for its payee, and
+    a claim on an outside chain reveals the matching Bittensor lock for its recipient. So once a
+    filler has taken the customer's lock, the customer is paid even if the filler goes offline.
   - Delivers revealed Bittensor locks (the plain TAO or alpha after the fallback delay if Gamma
     cannot be minted).
   - Refunds locks past their deadline, to whoever made them.
-  - Pays out bonds once their outcome is known.
 
 A party can run one for its own trades only (`only`): every filler does, inside its own process, so
 its trades finish without anyone else's keeper. The keeper reads the contracts' logs in short block
 ranges (public RPCs refuse long ones) from their deployment, and saves how far it has read, with the
-locks and bonds still open, so a restart picks up where it stopped.
+locks still open, so a restart picks up where it stopped.
 
 Usage: keeper.py [--name keeper] [--every 1.0] [--only ADDRESS_OR_COLDKEY ...]
 """
@@ -30,9 +29,8 @@ from contextlib import nullcontext
 import hashlock as H
 from common import STATE_DIR, b32, log
 from eth_abi import decode
-from eth_utils import keccak
 
-BONDED = "0x" + keccak(text="Bonded(bytes32,bytes32,address,uint128)").hex()
+STATE_VERSION = 2  # secrets are pairs (filler's, customer's) by the hash they open
 SECRET_KEEP_S = 86_400  # a public secret is kept this long for locks under its hash still to be read
 
 
@@ -46,8 +44,7 @@ class Keeper:
         self.state_file = STATE_DIR / f"{name}-state.json"
         self.next_block = {c: H.start_block(dep, c) for c in self.chains}
         self.locks: dict[str, str] = {}  # "chain lock-id" -> hashlock, while open
-        self.secrets: dict[str, list] = {}  # hashlock -> [secret, first seen], once public anywhere
-        self.bonds: set[str] = set()  # "chain bond-id", while unpaid
+        self.secrets: dict[str, list] = {}  # hashlock -> [filler's, customer's, first seen], once public
         self._load()
 
     # ---------- saved progress ----------
@@ -60,16 +57,17 @@ class Keeper:
             s = json.loads(self.state_file.read_text())
         except (OSError, ValueError):
             return
-        if s.get("contracts") != self._contracts() or s.get("only") != sorted(self.only or []):
+        if s.get("version") != STATE_VERSION or s.get("contracts") != self._contracts() \
+                or s.get("only") != sorted(self.only or []):
             return  # another deployment, or another party's view
         self.next_block.update(s["next_block"])
-        self.locks, self.secrets, self.bonds = s["locks"], s["secrets"], set(s["bonds"])
+        self.locks, self.secrets = s["locks"], s["secrets"]
 
     def _save(self) -> None:
         tmp = self.state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"contracts": self._contracts(), "only": sorted(self.only or []),
-                                   "next_block": self.next_block, "locks": self.locks, "secrets": self.secrets,
-                                   "bonds": sorted(self.bonds)}))
+        tmp.write_text(json.dumps({"version": STATE_VERSION, "contracts": self._contracts(),
+                                   "only": sorted(self.only or []), "next_block": self.next_block,
+                                   "locks": self.locks, "secrets": self.secrets}))
         tmp.replace(self.state_file)
 
     # ---------- reading the chains ----------
@@ -104,10 +102,9 @@ class Keeper:
             if self._mine_lock(chain, lg):
                 self.locks[f"{chain} {lid}"] = "0x" + decode(["address", "uint128", "uint64", "bytes32"], data)[3].hex()
         elif t0 == H.REVEALED or t0 == H.CLAIMED:
-            s = data[:32] if t0 == H.REVEALED else decode(["uint128", "uint128", "bytes32"], data)[2]
-            self.secrets.setdefault("0x" + keccak(s).hex(), ["0x" + s.hex(), time.time()])
-        elif t0 == BONDED:
-            self.bonds.add(f"{chain} {lid}")
+            sf, sc = decode(["bytes32", "bytes32"] if t0 == H.REVEALED else ["uint128", "uint128", "bytes32", "bytes32"],
+                            data)[-2:]
+            self.secrets.setdefault("0x" + H.secrets_open(sf, sc).hex(), ["0x" + sf.hex(), "0x" + sc.hex(), time.time()])
 
     # ---------- acting ----------
 
@@ -130,12 +127,12 @@ class Keeper:
         """Moves one lock on if it can; True once the lock is finished (paid out either way)."""
         i = bytes.fromhex(lid[2:])
         now, sec = H.chain_now(chain), self.secrets.get(h)
-        s = bytes.fromhex(sec[0][2:]) if sec else None
+        s = (b32(sec[0]), b32(sec[1])) if sec else None
         if chain == "bittensor":
             lk = H.bt_lock(self.dep, i)
             if lk["state"] == "locked":
                 if s and now <= lk["deadline"]:
-                    self.send(chain, "reveal(bytes32,bytes32)", (i, s), f"reveal {lid[:10]} with the public secret")
+                    self.send(chain, H.REVEAL, (i, *s), f"reveal {lid[:10]} with the public secrets")
                 elif now > lk["deadline"]:
                     self.send(chain, "refund(bytes32)", (i,), f"refund {lid[:10]}")
                 return False
@@ -148,20 +145,10 @@ class Keeper:
         if lk["settled"]:
             return True
         if s and now <= lk["deadline"]:
-            self.send(chain, "claim(bytes32,bytes32)", (i, s), f"claim {lid[:10]} for its payee with the public secret")
+            self.send(chain, H.CLAIM, (i, *s), f"claim {lid[:10]} for its payee with the public secrets")
         elif now > lk["deadline"]:
             self.send(chain, "refund(bytes32)", (i,), f"refund {lid[:10]}")
         return False
-
-    def _mine_bond(self, chain: str, b: dict) -> bool:
-        """Whether a bond concerns this keeper's parties: as depositor, or as maker of the lock it
-        is on (who is paid the bond if the other side does not complete)."""
-        if self.only is None or b["depositor"] in self.only:
-            return True
-        if chain == "bittensor":
-            return H.bt_lock(self.dep, b["lock_id"])["locker"] in self.only
-        lk = H.base_lock(self.dep, b["lock_id"], chain)
-        return lk["exists"] and lk["payer"].lower() in self.only
 
     def tend(self) -> None:
         for chain in self.chains:
@@ -173,22 +160,6 @@ class Keeper:
                     del self.locks[k]
             except Exception as e:
                 log(self.name, f"lock {lid[:10]} on {chain}: {e}")
-        for k in sorted(self.bonds):
-            chain, bid = k.split()
-            i = bytes.fromhex(bid[2:])
-            try:
-                b = H.get_bond(self.dep, chain, i)
-                if b["amount"] == 0:  # paid out
-                    self.bonds.discard(k)
-                    continue
-                if not self._mine_bond(chain, b):
-                    if H.chain_now(chain) > b["lock_by"]:  # its lock was never made, or is someone else's
-                        self.bonds.discard(k)
-                    continue
-                if self.send(chain, "settleBond(bytes32)", (i,), f"settleBond {bid[:10]}"):
-                    self.bonds.discard(k)
-            except Exception as e:
-                log(self.name, f"bond {bid[:10]} on {chain}: {e}")
         old = time.time() - SECRET_KEEP_S
         self.secrets = {h: v for h, v in self.secrets.items() if v[1] > old}
         self._save()
@@ -196,7 +167,7 @@ class Keeper:
     def run(self, every: float = 1.0) -> None:
         what = "its parties' trades" if self.only else "every trade"
         log(self.name, f"keeper {self.key.address} on {', '.join(self.chains)}, for {what}: completes locks with "
-                       f"public secrets, delivers, refunds after deadlines, pays out bonds; holds no funds")
+                       f"public secrets, delivers, refunds after deadlines; holds no funds")
         while True:
             try:
                 self.tend()

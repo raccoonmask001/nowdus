@@ -5,7 +5,8 @@ It holds no funds, signs nothing and has no key: it reads both chains to follow 
 The money moves only through the parties' own hash locks (HashEscrow on Base, HashPayIn on
 Bittensor); see hashlock.py.
 
-Orders (the customer makes the secret and sends only its hash)
+Orders (the customer makes its secret and sends only its hash, `customer_hash`; each filler quotes
+with the hash of a secret of its own, `filler_hash`; the award's `hashlock` is made of the two)
   pay_in   a buyer pays `amount` of a coin on Base (`token`: USDC, USDT, DAI, ETH, ...; default
            USDC) for, on subnet `netuid`:
              gamma  Gamma in its deposit (coldkey, hotkey)    subnets with Gamma on
@@ -15,27 +16,32 @@ Orders (the customer makes the secret and sends only its hash)
   cash_out a seller sells alpha (`asset` alpha, the default) or TAO (`asset` tao), locked from its
            EVM key, for a coin (`token`) to `payout` on Base. Only alpha sales can rest for matching.
 
-Pay-in:   open -> awarded -> locked (buyer's coin on Base) -> counter_locked (winner's TAO or
-          alpha on Bittensor) -> revealed (buyer took it) -> delivered -> settled (winner claimed).
-Cash-out: open -> awarded -> locked (seller's alpha on Bittensor) -> counter_locked (filler's
-          coin on Base) -> claimed (seller took it; secret public) -> settled (filler took the alpha).
+Pay-in:   open -> awarded -> locked (buyer's coin on its chain: from the buyer's signed authorization,
+          which the winner sends, or the buyer's own transaction) -> counter_locked (winner's TAO or
+          alpha on Bittensor, for longer, final) -> released (the buyer's secret) -> claimed (the
+          winner took the coin with both secrets, now public) -> settled (delivered on Bittensor).
+Cash-out: open -> awarded -> locked (seller's alpha or TAO on Bittensor) -> counter_locked (filler's
+          coin, for longer, final) -> released -> claimed (the filler took the alpha or TAO) ->
+          settled (the coin paid to the seller).
           A cash-out whose best quote is below the seller's limit rests ("resting") until pay-ins on
           its subnet match it: the seller locks alpha under each buyer's hash.
-Ends: settled | unfilled | expired (customer never locked) | no_counter_lock | bad_lock |
+Ends: settled | unfilled | expired (the customer never locked) | no_counter_lock | bad_lock |
       bad_counter_lock | refunded | cancelled | filled (resting order used up).
 
-Before any lock, each side bonds on the other's lock (hashlock.py: plan, legs); the award says
-how much. Orders above the size cap are refused. A party that walks away from trades
-(`STRIKES` within an hour: a filler that does not lock, a customer that does not lock) is left out
-for an hour: its quotes are ignored, or its orders refused. Its bonds already cost it money. A
-filler must be a miner of our subnet, registered from the EVM key it quotes with
-(identity.py), so a strike can't be shed with a fresh key.
+No bonds: a customer can only ever get its coin back or what it bought. Orders above the size cap
+are refused. A party that walks away from trades (`STRIKES` within an hour: a filler that does
+not lock, locks other terms, or does not take the customer's lock once it has the secret; a
+customer that does not hand over its secret once the filler's lock is right) is left out for an
+hour: its quotes are ignored, or its orders refused. A filler must be a miner of our subnet,
+registered from the EVM key it quotes with (identity.py), so a strike can't be shed with a fresh key.
 
-Every request that changes something is signed by the key it speaks for (common.signed): an order
-by its buyer or seller, a quote by the filler's key, a cancel by the order's owner. So no one can
-quote at another filler's price or earn another party strikes. A resting seller is matched only
-while it says, signed, that it is online (`online_s`). The gateway takes no alpha order on a subnet
-where alpha could get stuck (subnets.py).
+An order needs no signature: until the customer locks (or signs its authorization) it costs no
+one anything. A quote is signed by the filler's key, a cancel by the order's owner, an
+authorization by the buyer (EIP-712), so no one can quote at another filler's price. The gateway
+accepts the customer's secret only once it has seen the filler's lock right and final, and then
+shows it in the order, for the filler. A resting seller is matched only while it says, signed,
+that it is online (`online_s`), with a fresh hash for its next match. The gateway takes no alpha
+order on a subnet where alpha could get stuck (subnets.py).
 """
 
 from __future__ import annotations
@@ -57,16 +63,16 @@ NAME = "hl-gateway"
 STATE_FILE = STATE_DIR / "hl-gateway-orders.json"
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
 STEP_S = H.TIMING["step_s"]
-LOCK_WINDOW_S = 3 * STEP_S  # for the customer to lock after the award (both bonds come first)
+LOCK_WINDOW_S = 3 * STEP_S  # for the customer to lock (or sign, and the filler to send it) after the award
 STRIKES, STRIKE_TTL_S = 3, 3600
 strikes: dict[str, list[float]] = {}  # address -> times it walked away
 MATCH_TOLERANCE_BPS = 50  # burned Gamma may come in this much below the quote at delivery
-DONE = ("settled", "unfilled", "expired", "no_counter_bond", "no_counter_lock", "bad_lock", "bad_counter_lock",
+DONE = ("settled", "unfilled", "expired", "no_counter_lock", "bad_lock", "bad_counter_lock",
         "refunded", "cancelled", "filled")
 
 ARCHIVE_FILE = STATE_DIR / "hl-gateway-archive.jsonl"
 MAX_OPEN = CONFIG["gateway"].get("max_open", 5)  # live orders per address
-CHECK_FUNDS = CONFIG["gateway"].get("check_funds", True)  # an order needs the coin and the bond it will lock
+CHECK_FUNDS = CONFIG["gateway"].get("check_funds", True)  # an order needs the coin it will lock
 LIST_DONE_S = 60  # GET /orders shows finished orders this long; GET /orders/<id> shows them until archived
 ARCHIVE_S = 3600  # finished orders older than this leave memory for the archive file
 
@@ -119,28 +125,28 @@ def _amount(v, what: str, zero_ok: bool = False) -> int:
 
 
 def short_of_funds(o: dict) -> str | None:
-    """Why the customer could not lock this order and its bond now, or None: an order costs
-    nothing to place, so only orders that could be carried out are taken."""
-    p = H.plan(o)
-    bond = H.native_wei(p["b"], H.order_usd(o) * H.BONDS["customer_bps"] // 10_000)
+    """Why the customer could not lock this order now, or None: an order costs nothing to place,
+    so only orders that could be carried out are taken."""
     if o["kind"] == "pay_in":
         if H.balance(dep, o["token"], o["buyer"], o["chain"]) < o["amount"]:
             return f"the buyer holds less {o['token']} on {o['chain']} than the order"
-        if BT.balance_wei(o["buyer"]) < bond:
-            return "the buyer holds too little TAO on Bittensor for its bond"
         return None
     if o["asset"] == "alpha":
         if stake_of(b32(o["stake_hotkey"]), mapped_account(o["seller"]), o["netuid"]) < o["alpha"]:
             return "the seller holds less alpha on that hotkey than the order"
     elif BT.balance_wei(o["seller"]) < o["tao"] * WEI_PER_RAO:
         return "the seller holds less TAO than the order"
-    if H.evm(p["b"]).balance_wei(o["seller"]) < bond:
-        return f"the seller holds too little of {p['b']}'s native coin for its bond"
     return None
 
 
 AUTH = CONFIG["gateway"].get("auth", True)  # every request that changes something is signed
 ONLINE_S = CONFIG["gateway"].get("online_s", 10)  # a resting seller is matched only if seen this recently
+
+
+def hash_used(h: str) -> bool:
+    """Whether a secret's hash is already part of a trade: each trade needs new secrets on both
+    sides, or the other side of a later trade could know one already."""
+    return any(o["customer_hash"] == h or (o.get("award") or {}).get("filler_hash") == h for o in orders.values())
 
 
 def signed_by(path: str, b: dict, addr: str | None) -> bool:
@@ -178,17 +184,18 @@ def create(_m, b: dict):
     kind, netuid = b.get("kind"), _amount(b["netuid"], "netuid", zero_ok=True)
     if netuid > 65_535:
         raise ValueError("netuid must be at most 65535")
-    h = hx(_key32(b["hashlock"], "hashlock"))
+    h = hx(_key32(b["customer_hash"], "customer_hash"))
     with mu:
-        if any(o["hashlock"] == h for o in orders.values()):
-            return 409, {"error": "hashlock already used: make a new secret for every order"}
+        if any(o["customer_hash"] == h for o in orders.values()):
+            return 409, {"error": "customer_hash already used: make a new secret for every order"}
     chain, token = b.get("chain", "base"), b.get("token", "USDC")
     if chain not in dep["chains"]:
         return 400, {"error": f"chain must be one of {sorted(dep['chains'])}"}
     if token not in dep["chains"][chain]["tokens"]:
         return 400, {"error": f"token on {chain} must be one of {sorted(dep['chains'][chain]['tokens'])}"}
     o = {"id": secrets.token_hex(8), "kind": kind, "netuid": netuid, "created": time.time(), "status": "open",
-         "quotes": [], "award": None, "history": [], "hashlock": h, "chain": chain, "token": token}
+         "quotes": [], "award": None, "history": [], "customer_hash": h, "hashlock": None, "chain": chain,
+         "token": token}
     if kind == "pay_in":
         want = b.get("want") or ("gamma" if H.gamma_on(netuid) else "alpha")
         if want not in ("gamma", "alpha", "tao"):
@@ -218,8 +225,6 @@ def create(_m, b: dict):
     else:
         return 400, {"error": "kind must be pay_in or cash_out"}
     who = o.get("buyer") or o.get("seller")
-    if not signed_by("/orders", b, who):  # no one can place an order, and earn it strikes, in another's name
-        return 401, {"error": "the order must be signed by its buyer's or seller's key"}
     if struck_out(who):
         return 403, {"error": "this address walked away from recent trades; try again later"}
     usd = H.order_usd(o)
@@ -264,10 +269,10 @@ def get_order(m, _b):
 
 
 def quote(m, b: dict):
-    """A filler's quote. pay_in: `out` (Gamma, alpha or rao of TAO, as the order wants), its Base
-    `payee`, its Bittensor `locker`, and `via` alpha_to_gamma with `stake_hotkey` when it delivers
-    Gamma from alpha it holds; cash_out: `amount_out` of the order's coin, its Base `payer` and `deliver_to`
-    (the coldkey that gets the alpha)."""
+    """A filler's quote, with `filler_hash`, the hash of a new secret of its own. pay_in: `out`
+    (Gamma, alpha or rao of TAO, as the order wants), its Base `payee`, its Bittensor `locker`, and
+    `via` alpha_to_gamma with `stake_hotkey` when it delivers Gamma from alpha it holds; cash_out:
+    `amount_out` of the order's coin, its Base `payer` and `deliver_to` (the coldkey that gets the alpha)."""
     with mu:
         o = orders.get(m.group(1))
         if not o or o["status"] != "open":
@@ -282,7 +287,10 @@ def quote(m, b: dict):
         err = identity.check(addr, b.get("uid")) if identity.REQUIRED and addr else None
         if err:
             return 403, {"error": err}
-        q = {"filler": b["filler"], "uid": b.get("uid"), "t": time.time()}
+        q = {"filler": b["filler"], "uid": b.get("uid"), "t": time.time(),
+             "filler_hash": hx(_key32(b["filler_hash"], "filler_hash"))}
+        if hash_used(q["filler_hash"]):
+            return 409, {"error": "filler_hash already used: make a new secret for every quote"}
         if o["kind"] == "pay_in":
             q.update(out=_amount(b["out"], "out"), payee=to_checksum_address(b["payee"]),
                      locker=to_checksum_address(b["locker"]), via=b.get("via", ""),
@@ -318,8 +326,8 @@ def cancel(m, _b):
 
 def online(m, b: dict):
     """A resting seller says it is online to lock for matches: signed by the seller, with a fresh
-    time `t`. Sellers not seen for ONLINE_S are not matched (a buyer's trade would wait for a lock
-    that never comes)."""
+    time `t` and `next_hash`, the hash of a new secret of its own for the next match. Sellers not
+    seen for ONLINE_S are not matched (a buyer's trade would wait for a lock that never comes)."""
     with mu:
         o = orders.get(m.group(1))
         if not o or o["kind"] != "cash_out" or o["status"] not in ("resting", "filled"):
@@ -329,7 +337,60 @@ def online(m, b: dict):
         t = float(b.get("t") or 0)
         if abs(t - time.time()) > 30 or t <= o.get("online_t", 0):
             return 400, {"error": "t must be the current time, later than the last"}
-        o.update(online_t=t, online_at=time.time())
+        nh = hx(_key32(b["next_hash"], "next_hash"))
+        if hash_used(nh):
+            return 409, {"error": "next_hash already used: make a new secret for every match"}
+        o.update(online_t=t, online_at=time.time(), next_hash=nh)
+    return 200, {"ok": True}
+
+
+def authorize(m, b: dict):
+    """A buyer's signed authorization (EIP-3009) for its lock: {v, r, s, valid_before, deadline}. The
+    gateway checks the buyer signed exactly the lock the award calls for, and shows it in the
+    order: anyone (the winner) can send it, and it can make no other lock."""
+    with mu:
+        o = orders.get(m.group(1))
+        if not o or o["kind"] != "pay_in" or o["status"] != "awarded":
+            return 409, {"error": "not an awarded pay-in"}
+        if not H.signs_for(o["chain"], o["token"]):
+            return 400, {"error": f"{o['token']} on {o['chain']} takes no signed lock: lock it with a transaction"}
+        a = o["award"]
+        sig = {"v": int(b["v"]), "r": hx(_key32(b["r"], "r")), "s": hx(_key32(b["s"], "s"))}
+        deadline, valid_before = _amount(b["deadline"], "deadline"), _amount(b["valid_before"], "valid_before")
+        now = time.time()
+        if valid_before <= now or deadline <= now + H.plan(o)["lock_by"]:
+            return 400, {"error": "the authorization is out of date"}
+        typed = H.authorization(dep, o["chain"], o["token"], o["buyer"], b32(o["hashlock"]), a["payee"], o["amount"],
+                                deadline, valid_before)
+        try:
+            who = H.authorization_signer(typed, sig)
+        except Exception:
+            return 400, {"error": "not a valid signature"}
+        if who != o["buyer"].lower():
+            return 401, {"error": "the authorization must be signed by the order's buyer, for its lock"}
+        o["authorization"] = {**sig, "deadline": deadline, "valid_before": valid_before, "t": now}
+        save()
+    return 200, {"ok": True}
+
+
+def release(m, b: dict):
+    """The customer's secret, once the gateway has seen the filler's lock right and final: shown in
+    the order from then on, for the filler (and anyone) to complete the trade with."""
+    with mu:
+        o = orders.get(m.group(1))
+        if not o or not o.get("award"):
+            return 409, {"error": "no such awarded order"}
+        s = _key32(b["secret"], "secret")
+        if hx(H.hash_of(s)) != o["customer_hash"]:
+            return 400, {"error": "not the secret of this order's customer_hash"}
+        if o.get("customer_secret"):
+            return 200, {"ok": True}
+        if o["status"] != "counter_locked":
+            return 409, {"error": f"the order is {o['status']}: the secret is taken only once the filler's lock "
+                                  "is right and final"}
+        o["customer_secret"] = hx(s)
+        set_status(o, "released")
+        save()
     return 200, {"ok": True}
 
 
@@ -346,7 +407,7 @@ def match_candidate(o: dict) -> dict | None:
     for co in orders.values():
         if (co["kind"] != "cash_out" or co["status"] != "resting" or co["netuid"] != o["netuid"]
                 or co["chain"] != o["chain"] or co["token"] != o["token"] or not co["min_amount"]
-                or time.time() - co.get("online_at", 0) > ONLINE_S):
+                or time.time() - co.get("online_at", 0) > ONLINE_S or not co.get("next_hash")):
             continue
         if o["want"] == "alpha" and co["stake_hotkey"] != o["hotkey"]:
             continue
@@ -362,7 +423,7 @@ def match_candidate(o: dict) -> dict | None:
             out = alpha
         if not best or out > best["out"]:
             best = {"cash_out": co["id"], "alpha": alpha, "out": out, "payee": co["payout"], "locker": co["seller"],
-                    "stake_hotkey": co["stake_hotkey"]}
+                    "stake_hotkey": co["stake_hotkey"], "filler_hash": co["next_hash"]}
     return best
 
 
@@ -378,10 +439,10 @@ def award_pay_in(o: dict) -> None:
     if use_match:
         w = {"by": f"match:{m['cash_out']}", "payee": m["payee"], "locker": m["locker"], "out": m["out"],
              "lock_kind": "alpha_to_gamma" if o["want"] == "gamma" else "alpha", "stake_hotkey": m["stake_hotkey"],
-             "alpha": m["alpha"], "match": m}
+             "alpha": m["alpha"], "match": m, "filler_hash": m["filler_hash"]}
     elif best_filler:
         w = {"by": best_filler["filler"], "uid": best_filler.get("uid"), "payee": best_filler["payee"],
-             "locker": best_filler["locker"],
+             "locker": best_filler["locker"], "filler_hash": best_filler["filler_hash"],
              "out": best_filler["out"], "via": best_filler["via"], "lock_amount": best_filler["lock_amount"],
              "lock_kind": {"gamma": "tao_to_gamma", "alpha": "alpha", "tao": "tao"}[o["want"]]}
         if best_filler["via"] == "alpha_to_gamma" and o["want"] == "gamma":  # Gamma from alpha the filler holds
@@ -393,11 +454,12 @@ def award_pay_in(o: dict) -> None:
         set_status(o, "unfilled", reason="no quote reached min_out")
         return
     w.update(payer=o["buyer"], amount=o["amount"], awarded_at=time.time(), after=BT.block_number(),
-             best_filler_out=best_filler["out"] if best_filler else None, match_out=m["out"] if m else None,
-             bonds=H.bond_sizes(o))
+             best_filler_out=best_filler["out"] if best_filler else None, match_out=m["out"] if m else None)
     o["award"] = w
+    o["hashlock"] = hx(H.lock_hash(b32(w["filler_hash"]), b32(o["customer_hash"])))
     if use_match:
         co = orders[m["cash_out"]]
+        co["next_hash"] = None  # each match is under a new secret of the seller's
         co["remaining_alpha"] -= m["alpha"]
         co["matches"].append({"pay_in": o["id"], "alpha": m["alpha"], "status": "awarded"})
     set_status(o, "awarded", by=w["by"], out=w["out"], lock_kind=w["lock_kind"],
@@ -412,10 +474,10 @@ def award_cash_out(o: dict) -> None:
                    best_filler_amount=best["amount_out"] if best else None)
         return
     o["award"] = {"by": best["filler"], "uid": best.get("uid"), "payer": best["payer"], "payee": o["payout"],
-                  "amount": best["amount_out"],
+                  "amount": best["amount_out"], "filler_hash": best["filler_hash"],
                   "deliver_to": best["deliver_to"], "locker": o["seller"], "lock_kind": o["asset"],
-                  "awarded_at": time.time(), "after": BT.block_number(),
-                  "bonds": H.bond_sizes(o, best["amount_out"])}
+                  "awarded_at": time.time(), "after": BT.block_number()}
+    o["hashlock"] = hx(H.lock_hash(b32(best["filler_hash"]), b32(o["customer_hash"])))
     set_status(o, "awarded", by=best["filler"], amount_out=best["amount_out"])
 
 
@@ -441,6 +503,20 @@ def lock_ids(o: dict) -> tuple[bytes, bytes]:
     return H.lock_id(a["payer"], h), H.lock_id(a["locker"], h)
 
 
+def _final(chain: str, lid: bytes) -> bool:
+    """Whether the lock is in a final block now (no waiting)."""
+    b = H.lock_block(dep, chain, lid)
+    return b is not None and H.final_block(chain) >= b
+
+
+def _end(o: dict, status: str, reason: str, who: str | None = None, why: str | None = None) -> bool:
+    set_status(o, status, reason=reason)
+    release_match(o, status)
+    if who:
+        strike(who, f"{why} for {o['id']}")
+    return True
+
+
 def follow(o: dict) -> bool:
     """Move the order along what the chains show. Returns whether it changed."""
     st, a, now, chain = o["status"], o["award"], time.time(), o["chain"]
@@ -448,93 +524,96 @@ def follow(o: dict) -> bool:
     p = H.plan(o)
     customer = o.get("buyer") or o.get("seller")
     counter = a["locker"] if o["kind"] == "pay_in" else a["payer"]
-    first, second = ("base", "bt") if o["kind"] == "pay_in" else ("bt", "base")
+    pay_in = o["kind"] == "pay_in"
+    a_id, b_id = (base_id, bt_id) if pay_in else (bt_id, base_id)
+    a_chain, b_chain = (chain, "bittensor") if pay_in else ("bittensor", chain)
+
+    def a_lock():
+        return H.base_lock(dep, base_id, chain) if pay_in else H.bt_lock(dep, bt_id)
+
+    def b_lock():
+        return H.bt_lock(dep, bt_id) if pay_in else H.base_lock(dep, base_id, chain)
+
+    def made(lk):
+        return lk.get("exists") if "exists" in lk else lk["state"] != "none"
+
+    def a_taken(lk):  # the customer's lock paid to the filler: both secrets are public
+        return lk["state"] in ("revealed", "delivered") if "state" in lk else bool(lk["claimed_at"])
+
+    def b_done(lk):  # the filler's lock paid to the customer
+        return lk["state"] == "delivered" if "state" in lk else bool(lk["claimed_at"])
+
+    def refunded(lk):
+        return lk["state"] == "refunded" if "state" in lk else lk["settled"] and not lk["claimed_at"]
+
     if st == "awarded":
-        exists = H.base_lock(dep, base_id, chain)["exists"] if first == "base" else H.bt_lock(dep, bt_id)["state"] != "none"
-        if not exists:
+        if not made(a_lock()):
             if now > a["awarded_at"] + LOCK_WINDOW_S:
-                # Whose fault: the customer locks only after both bonds are up.
-                legs = H.legs(dep, o)
-                bonded = {k: H.get_bond(dep, leg["chain"], H.bond_id(leg["depositor"], leg["id"]))["exists"]
-                          for k, leg in legs.items()}
                 risk = subnets.order_risk(o)  # stopping because alpha could get stuck is no fault
-                if risk:
-                    set_status(o, "expired", reason=f"stopped before locking: {risk}")
-                elif bonded["counter"] and not bonded["customer"]:
-                    set_status(o, "no_counter_bond", reason="the other side did not bond, so the customer did not lock")
-                    strike(counter, f"did not bond for {o['id']}")
-                else:
-                    set_status(o, "expired", reason="the customer did not lock in time")
-                    strike(customer, f"did not lock for {o['id']}")
-                release_match(o, o["status"])
-                return True
+                if o.get("authorization") and not risk:
+                    return _end(o, "no_counter_lock", "the filler did not send the buyer's signed lock", counter,
+                                "did not send the signed lock")
+                return _end(o, "expired", f"stopped before locking: {risk}" if risk else "the customer did not lock")
             return False
-        if first == "base":
+        if pay_in:
             err = H.check_base_lock(dep, base_id, a["payee"], o["token"], a["amount"], b32(o["hashlock"]),
-                                    p["counter_life"] + p["margin"], settled_ok=True, chain=chain)
+                                    p["release"] + p["claim"], settled_ok=True, chain=chain)
             deadline = H.base_lock(dep, base_id, chain)["deadline"]
         else:
-            err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["counter_life"] + p["margin"], progressed_ok=True)
+            err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["release"] + p["claim"], progressed_ok=True)
             deadline = H.bt_lock(dep, bt_id)["deadline"]
-        if err:
-            set_status(o, "bad_lock", reason=err)
-            release_match(o, "bad_lock")
-            strike(customer, f"bad lock for {o['id']}")
-        else:
-            a["customer_deadline"] = deadline
-            set_status(o, "locked", deadline=deadline)
+        if err:  # nobody locks against it; it goes back to the customer after its deadline
+            return _end(o, "bad_lock", err)
+        a["customer_deadline"] = deadline
+        set_status(o, "locked", deadline=deadline)
         return True
     if st == "locked":
-        if second == "bt":
-            exists = H.bt_lock(dep, bt_id)["state"] != "none"
-        else:
-            exists = H.base_lock(dep, base_id, chain)["exists"]
-        if not exists:
+        if not made(b_lock()):
             if now > o["history"][-1]["t"] + p["lock_by"]:
                 risk = subnets.order_risk(o)
-                set_status(o, "no_counter_lock", reason=(f"the other side stopped: {risk}" if risk else
-                                                         "the other side did not lock in time") +
-                           "; the customer's lock goes back to it after its deadline")
-                release_match(o, "no_counter_lock")
-                if not risk:
-                    strike(counter, f"did not lock for {o['id']}")
-                return True
+                return _end(o, "no_counter_lock", (f"the other side stopped: {risk}" if risk else
+                                                   "the other side did not lock in time") +
+                            "; the customer's lock goes back to it after its deadline",
+                            None if risk else counter, "did not lock")
             return False
-        if second == "bt":
-            err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["safe"], a["customer_deadline"] - p["margin"],
-                                  progressed_ok=True)
+        least = H.counter_deadline(o, a["customer_deadline"]) - p["safe"]
+        if pay_in:
+            err = H.check_bt_lock(dep, bt_id, H.want_bt(o), 0, least, progressed_ok=True)
         else:
-            err = H.check_base_lock(dep, base_id, o["payout"], o["token"], a["amount"], b32(o["hashlock"]), p["safe"],
-                                    settled_ok=True, chain=chain)
-            if not err and H.base_lock(dep, base_id, chain)["deadline"] > a["customer_deadline"] - p["margin"]:
-                err = f"the {chain} lock outlives the customer's lock"
+            err = H.check_base_lock(dep, base_id, o["payout"], o["token"], a["amount"], b32(o["hashlock"]), 0,
+                                    settled_ok=True, chain=chain, min_deadline=least)
         if err:
-            set_status(o, "bad_counter_lock", reason=err)
-            release_match(o, "bad_counter_lock")
-            strike(counter, f"bad counter lock for {o['id']}")
-        else:
-            set_status(o, "counter_locked")
+            return _end(o, "bad_counter_lock", err, counter, "bad counter lock")
+        if not _final(b_chain, b_id):
+            return False
+        set_status(o, "counter_locked")
         return True
-    if st in ("counter_locked", "revealed", "claimed", "delivered"):
-        bl, kl = H.base_lock(dep, base_id, chain), H.bt_lock(dep, bt_id)
-        if kl["state"] == "refunded" or (bl["settled"] and H.claimed_secret(dep, base_id, chain) is None):
-            if st == "counter_locked":  # both locks were good and the customer, who holds the secret, walked away
-                strike(customer, f"did not complete {o['id']}")
-            set_status(o, "refunded")
-            release_match(o, "refunded")
+    if st in ("counter_locked", "released", "claimed"):
+        al, bl = a_lock(), b_lock()
+        if b_done(bl):
+            set_status(o, "settled")
+            release_match(o, "settled")
             return True
-        done = bl["settled"] and kl["state"] == "delivered"
-        nxt = {"pay_in": {"locked": "counter_locked", "revealed": "revealed", "delivered": "delivered"},
-               "cash_out": {}}[o["kind"]].get(kl["state"], st)
-        if o["kind"] == "cash_out" and bl["settled"]:
-            nxt = "claimed"
-        if done:
-            nxt = "settled"
-        if nxt != st:
-            set_status(o, nxt)
-            if nxt == "settled":
-                release_match(o, "settled")
-            return True
+        if a_taken(al):
+            if st != "claimed":
+                set_status(o, "claimed")
+                return True
+            if refunded(bl):  # the secrets were public and no one completed the filler's lock in time
+                return _end(o, "refunded", "the filler's lock went back after the secrets were public", counter,
+                            "kept both sides")
+            return False
+        if refunded(al):
+            if st == "counter_locked":
+                return _end(o, "refunded", "the customer did not hand over its secret; every lock goes back",
+                            customer, "did not hand over the secret")
+            return _end(o, "refunded", "the filler did not take the customer's lock; every lock goes back",
+                        counter, "did not complete")
+        if st == "counter_locked" and now > o["history"][-1]["t"] + p["release"] + p["safe"]:
+            return _end(o, "refunded", "the customer did not hand over its secret; every lock goes back after "
+                                       "its deadline", customer, "did not hand over the secret")
+        if st == "released" and H.chain_now(a_chain) > a["customer_deadline"]:
+            return _end(o, "refunded", "the filler did not take the customer's lock; every lock goes back",
+                        counter, "did not complete")
     return False
 
 
@@ -578,5 +657,7 @@ if __name__ == "__main__":
         ("POST", r"/orders/(\w+)/quote"): quote,
         ("POST", r"/orders/(\w+)/cancel"): cancel,
         ("POST", r"/orders/(\w+)/online"): online,
+        ("POST", r"/orders/(\w+)/authorize"): authorize,
+        ("POST", r"/orders/(\w+)/release"): release,
         ("GET", "/strikes"): list_strikes,
     }).serve()

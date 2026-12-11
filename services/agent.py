@@ -4,8 +4,9 @@ Every command prints one JSON object on stdout. The key is read from a file (--k
 file named by NOWDUS_KEY_FILE: a 0x-prefixed hex private key) and is never printed. Before
 anything is locked, each trade is journaled with its secret in the state folder (--state, default
 ~/.nowdus/trades; files only the user can read), so `resume` can finish it after a crash. Keep the
-journal until the trade ends: without the secret, a customer can't finish, and its bond pays the
-filler. Run `keeper` alongside to refund this key's own locks and settle its bonds if it stops.
+journal until the trade ends: without the secret, a trade can't finish (every lock then goes back
+after its deadline). A buy with USDC needs one signature and no gas; other coins need gas for the
+approve and lock. Run `keeper` alongside to complete or refund this key's own locks if it stops.
 
   whoami                                   the key's address, its Bittensor coldkey, balances
   orders                                   live orders at the gateway
@@ -17,10 +18,11 @@ filler. Run `keeper` alongside to refund this key's own locks and settle its bon
   sell --netuid N (--alpha X --stake-hotkey H | --tao X) [--token USDC] [--chain base]
       [--min-amount X] [--payout-key-file F] [--rest]
                                            sell alpha (this key's stake on H) or TAO for the coin
-  resume ID                                finish a journaled trade: reveal and deliver, or claim
+  resume ID                                finish a journaled trade: check the filler's lock, hand
+                                           over the secret, see it paid
   cancel ID                                withdraw an open or resting order
   trades                                   the journaled trades and their last status
-  keeper [--every S]                       refund this key's locks and settle its bonds, forever
+  keeper [--every S]                       complete or refund this key's locks, forever
 
 C and H are ss58 addresses, 0x public keys, or WALLET and WALLET/HOTKEY of a local wallet. Amounts
 are in whole units (12.5 USDC; 0.3 alpha); --min-out is in Gamma, alpha or TAO.
@@ -113,7 +115,7 @@ def shown(rec: dict) -> dict:
     r = {k: v for k, v in rec.items() if k not in ("secret", "o")}
     a = r.get("award")
     if a:
-        r["award"] = {k: a.get(k) for k in ("by", "uid", "out", "amount", "lock_kind", "payee", "deliver_to", "bonds")
+        r["award"] = {k: a.get(k) for k in ("by", "uid", "out", "amount", "lock_kind", "payee", "deliver_to", "filler_hash")
                       if k in a}
     return r
 
@@ -160,7 +162,7 @@ def buy(a) -> dict:
     save(rec0, s)  # before the order exists: the secret is never only in memory
     rec = C.buy(key, a.netuid, units(a.amount, H.decimals(a.chain, a.token)), key32(a.coldkey),
                 key32(a.hotkey) if a.hotkey else None, a.want, units(a.min_out, 9), token=a.token, chain=a.chain,
-                reveal=not a.stop_after_lock, secret=s, journal=journaled(s))
+                release=not a.stop_after_lock, secret=s, journal=journaled(s))
     save(rec, s)
     return shown(rec)
 
@@ -177,7 +179,7 @@ def sell(a) -> dict:
     amount = units(a.alpha if a.alpha is not None else a.tao, 9)
     rec = C.sell(key, a.netuid, amount, key32(a.stake_hotkey) if a.alpha is not None else None, payout,
                  units(a.min_amount, H.decimals(a.chain, a.token)), rest=a.rest, token=a.token, chain=a.chain,
-                 claim=not a.stop_after_lock, secret=s, journal=journaled(s))
+                 release=not a.stop_after_lock, secret=s, journal=journaled(s))
     save(rec, s)
     return shown(rec)
 
@@ -187,7 +189,7 @@ def resume(a) -> dict:
     key = load_key(a.key_file)
     if rec.get("kind") == "cash_out":
         payout = load_key(a.payout_key_file) if a.payout_key_file else key
-        rec = C.resume_sell(payout, rec, s)
+        rec = C.resume_sell(key, payout, rec, s)
     else:
         rec = C.resume_buy(key, rec, s)
     save(rec, s)
