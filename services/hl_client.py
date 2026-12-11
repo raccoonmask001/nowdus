@@ -167,7 +167,12 @@ def _deliver(acct, dep: dict, rec: dict, bt_id: bytes) -> dict:
     gas = int(int(est["result"], 16) * 1.3) if est.get("result") else GAS_FOR_FAILING_DELIVER
     rc = _tx(rec, "bittensor", "deliver (buyer)", BT.tx(acct, dep["hashpayin"], "deliver(bytes32)", (bt_id,), gas=gas))
     _settle_own_bond(rec, acct, dep)
-    d = H.delivery(dep, bt_id)  # anyone may deliver: the filler or a keeper may have been first
+    # anyone may deliver: the filler or a keeper may have been first, in a block the node we ask
+    # has not shown yet; look for a few blocks before calling it failed
+    d, end = H.delivery(dep, bt_id), time.time() + (0 if rc["status_ok"] else 40)
+    while not d and time.time() < end:
+        time.sleep(4)
+        d = H.delivery(dep, bt_id)
     if not d:
         return {**rec, "status": "revealed", "error": "deliver failed; retry, or deliverPlain after the delay"}
     return {**rec, "status": "delivered", "delivered": d["out"], "delivery_block": d["block"],
