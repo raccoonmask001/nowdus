@@ -565,16 +565,19 @@ def s10(s: Scenario):
     sub = V.chain()
     vuid = K["validator_uid"]
     t = tempo()
-    end = V.last_epoch(sub) + t + 1  # the epoch running now holds the last trade; it ends here
+    last = V.last_epoch(sub)
+    end = last + t + 1  # about when the epoch running now, which holds the last trade, ends
     cr = str(sub.query(("SubtensorModule", "CommitRevealWeightsEnabled"), [NETUID])) == "True"
     reveal = int(str(sub.query(("SubtensorModule", "RevealPeriodEpochs"), [NETUID]))) if cr else 0
     s.note(f"validator UID {vuid}; the trades' epoch ends at block {end}, {end - block()} blocks from now; "
            + (f"weights are committed and revealed {reveal} epoch(s) later" if cr else "weights are set in the open"))
 
     def finish():
-        s.chk(wait_for(lambda: V.last_epoch(sub) >= end, (end - block() + 30) * 12 + 600, 15),
+        # the next epoch the chain runs, wherever it falls: on a public testnet epochs are not
+        # always exactly tempo + 1 blocks apart
+        s.chk(wait_for(lambda: V.last_epoch(sub) > last, (end - block() + 30) * 12 + 600, 15),
               f"the trades' epoch ended (block {V.last_epoch(sub)})")
-        ends = list(range(end, START["block"], -(t + 1)))
+        ends = list(range(V.last_epoch(sub), START["block"], -(t + 1)))
         rounds = [V.round_weights(V.epoch_window(sub, e)) for e in ends]
         fills, scored = sum(r["fills"] for r in rounds), sum(r["scored"] for r in rounds)
         s.chk(fills >= len(AWARDS), f"its rules count {fills} trades ({scored} scored) in the {len(ends)} epochs "
