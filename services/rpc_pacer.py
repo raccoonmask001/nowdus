@@ -43,7 +43,7 @@ def _is_hash(tag) -> bool:
 
 
 class Pacer:
-    def __init__(self, upstream: str, per_minute: float, burst: int = 10, max_batch: int = 100):
+    def __init__(self, upstream: str, per_minute: float, burst: int = 10, max_batch: int = 50):
         self.upstream, self.rate, self.burst, self.max_batch = upstream, per_minute / 60, burst, max_batch
         self.tokens, self.stamp = float(burst), time.monotonic()
         self.cv = threading.Condition()
@@ -256,7 +256,7 @@ def main() -> None:
     a = ap.parse_args()
     if not a.upstream:
         raise SystemExit("no upstream: set rpc_pacer.upstream in the config or pass --upstream")
-    pacer = Pacer(a.upstream, a.per_minute)
+    pacer = Pacer(a.upstream, a.per_minute, max_batch=cfg.get("max_batch", 50))  # the testnet node takes 50
     srv = serve(a.listen, pacer)
     log(NAME, f"listening on {a.listen}, {a.per_minute:g} batches a minute to {a.upstream}")
 

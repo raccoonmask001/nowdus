@@ -431,14 +431,22 @@ def netuids() -> list[int]:
 
 
 def storage_many(pallet: str, item: str, keys: list[bytes]) -> list[bytes | None]:
-    """Many values of one storage item at once (state_queryStorageAt), in the order of `keys`."""
+    """Many values of one storage item at once, in the order of `keys`: state_getStorage calls in
+    JSON-RPC batches (a public node fails state_queryStorageAt now and then, and counts a batch as
+    one request)."""
     prefix = twox128(pallet.encode()) + twox128(item.encode())
     full = ["0x" + (prefix + k).hex() for k in keys]
-    got: dict[str, str | None] = {}
-    for i in range(0, len(full), 500):
-        for blk in BT.rpc_result("state_queryStorageAt", [full[i:i + 500]]) or []:
-            got.update({k: v for k, v in blk["changes"]})
-    return [bytes.fromhex(got[k][2:]) if got.get(k) else None for k in full]
+    out: list[bytes | None] = []
+    for i in range(0, len(full), 100):
+        body = [{"jsonrpc": "2.0", "id": n, "method": "state_getStorage", "params": [k]}
+                for n, k in enumerate(full[i:i + 100])]
+        got = {x.get("id"): x for x in post_json(BT.url, body)}
+        for n in range(len(body)):
+            r = got.get(n) or {"error": "no answer"}
+            if "error" in r:
+                raise RuntimeError(f"state_getStorage: {r['error']}")
+            out.append(bytes.fromhex(r["result"][2:]) if r.get("result") else None)
+    return out
 
 
 # Others may open a Gamma deposit for a coldkey only while it holds fewer than this, on all subnets
