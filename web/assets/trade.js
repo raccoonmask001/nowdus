@@ -562,6 +562,28 @@ function renderMine() {
       <div class="when">${ago(r.t)}${where ? ` · ${esc(where)}` : ""}${r.order ? ` · <span class="mono">${esc(r.order.slice(0, 8))}</span>` : ""}</div></div>
       <div class="ti-side">${statusPill(r.status)}${open && mine && !S.running ? `<button class="btn btn-secondary btn-sm" data-resume="${esc(r.hashlock)}" type="button">Continue</button>` : ""}</div></div>`;
   }).join("");
+  if (!S.running) syncEnded(all);
+}
+
+// A trade left open in this browser may have ended at the gateway since (it expired, or a keeper
+// refunded it): show that, and drop its Continue button.
+const syncing = new Set();
+async function syncEnded(list) {
+  const open = list.filter((r) => r.order && !ENDED.includes(r.status) && !r.done?.settle && !syncing.has(r.order));
+  if (!open.length) return;
+  let changed = false;
+  await Promise.all(open.map(async (r) => {
+    syncing.add(r.order);
+    try {
+      const o = await api.get(`/api/orders/${r.order}`);
+      if (S.running || !ENDED.includes(o?.status)) return;
+      const rec = store.all()[r.hashlock];
+      if (!rec || ENDED.includes(rec.status)) return;
+      store.save({ ...rec, status: o.status });
+      changed = true;
+    } catch { /* the gateway may not know it any more: leave it */ } finally { syncing.delete(r.order); }
+  }));
+  if (changed) renderMine();
 }
 
 async function loadSubnets() {
