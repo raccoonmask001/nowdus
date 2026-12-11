@@ -11,11 +11,15 @@ interface Vm {
     function deal(address, uint256) external;
     function expectRevert(bytes4) external;
     function expectRevert() external;
+    function expectRevert(bytes calldata) external;
     function assume(bool) external;
+    function addr(uint256) external returns (address);
+    function sign(uint256, bytes32) external returns (uint8, bytes32, bytes32);
 }
 
-/// Unit tests of HashEscrow: only the payee (on the secret) or the payer (after the deadline) can
-/// ever receive locked coins, only once, for any ERC-20 or the native coin.
+/// Unit tests of HashEscrow: only the payee (on both secrets) or the payer (after the deadline) can
+/// ever receive locked coins, only once, for any ERC-20 or the native coin; a signed authorization
+/// makes exactly the lock it names.
 contract HashEscrowTest {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -26,8 +30,9 @@ contract HashEscrowTest {
     address private constant PAYEE = address(0xB0B);
     address private constant TREASURY = address(0x7EA);
     address private constant OUTSIDER = address(0xBAD);
-    bytes32 private constant SECRET = keccak256("secret");
-    bytes32 private constant HASH = keccak256(abi.encodePacked(SECRET));
+    bytes32 private constant FS = keccak256("filler secret");
+    bytes32 private constant CS = keccak256("customer secret");
+    bytes32 private constant HASH = keccak256(abi.encodePacked(keccak256(abi.encodePacked(FS)), keccak256(abi.encodePacked(CS))));
     uint128 private constant AMOUNT = 100e6;
     uint64 private deadline;
 
@@ -60,7 +65,7 @@ contract HashEscrowTest {
     function test_claimByAnyonePaysOnlyThePayeeAndKeepsTheFee() public {
         bytes32 id = _lock(address(usdc), AMOUNT);
         vm.prank(OUTSIDER);
-        escrow.claim(id, SECRET);
+        escrow.claim(id, FS, CS);
         uint256 fee = AMOUNT * 50 / 10_000;
         _eq(usdc.balanceOf(PAYEE), AMOUNT - fee, "payee gets the amount minus the fee");
         _eq(usdc.balanceOf(OUTSIDER), 0, "the sender of the claim gets nothing");
@@ -77,7 +82,7 @@ contract HashEscrowTest {
         vm.expectRevert(HashEscrow.BadLock.selector);
         escrow.lock{value: 1}(NATIVE, HASH, PAYEE, 0.5 ether, deadline);
         bytes32 id = _lock(NATIVE, 0.5 ether);
-        escrow.claim(id, SECRET);
+        escrow.claim(id, FS, CS);
         _eq(PAYEE.balance, 0.5 ether - 0.5 ether * 50 / 10_000, "payee gets the coin minus the fee");
         escrow.sendFees(NATIVE);
         _eq(TREASURY.balance, 0.5 ether * 50 / 10_000, "treasury gets the fee");
@@ -93,7 +98,7 @@ contract HashEscrowTest {
         MockToken usdt = _token("USDT", 6, false, 0);
         MockToken wbtc = _token("WBTC", 8, true, 0);
         bytes32 id = _lock(address(usdt), AMOUNT);
-        escrow.claim(id, SECRET);
+        escrow.claim(id, FS, CS);
         _eq(usdt.balanceOf(PAYEE), AMOUNT - AMOUNT * 50 / 10_000, "USDT-style token is paid out");
         vm.prank(PAYER);
         id = escrow.lock(address(wbtc), keccak256("btc"), PAYEE, 1e8, deadline);
@@ -118,14 +123,88 @@ contract HashEscrowTest {
     function test_wrongSecretReverts() public {
         bytes32 id = _lock(address(usdc), AMOUNT);
         vm.expectRevert(HashEscrow.WrongSecret.selector);
-        escrow.claim(id, keccak256("guess"));
+        escrow.claim(id, FS, keccak256("guess"));
+        vm.expectRevert(HashEscrow.WrongSecret.selector);
+        escrow.claim(id, keccak256("guess"), CS);
+        vm.expectRevert(HashEscrow.WrongSecret.selector);
+        escrow.claim(id, CS, FS); // the order matters
+        require(escrow.hashOf(FS, CS) == HASH, "hashOf is the documented hash");
+        escrow.claim(id, FS, CS);
+    }
+
+    // ---------- locks from a signed authorization (EIP-3009) ----------
+
+    uint256 private constant SIGNER_KEY = 0xC0FFEE;
+
+    function _authorize(address token, uint128 amount, bytes32 hashlock, address payee, uint64 dl, uint256 validBefore)
+        private
+        returns (uint8 v, bytes32 r, bytes32 s)
+    {
+        address from = vm.addr(SIGNER_KEY);
+        bytes32 structHash = keccak256(abi.encode(MockToken(token).RECEIVE_WITH_AUTHORIZATION_TYPEHASH(), from,
+            address(escrow), uint256(amount), uint256(0), validBefore, escrow.lockNonce(hashlock, payee, dl)));
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", MockToken(token).DOMAIN_SEPARATOR(), structHash));
+        (v, r, s) = vm.sign(SIGNER_KEY, digest);
+    }
+
+    function test_lockWithAuthorizationMakesThePayersLockForAnyoneSending() public {
+        address payer = vm.addr(SIGNER_KEY);
+        usdc.mint(payer, AMOUNT);
+        uint256 validBefore = block.timestamp + 300;
+        (uint8 v, bytes32 r, bytes32 s) = _authorize(address(usdc), AMOUNT, HASH, PAYEE, deadline, validBefore);
+        vm.prank(OUTSIDER); // the filler, say: it pays the gas, the lock is the payer's
+        bytes32 id = escrow.lockWithAuthorization(address(usdc), payer, HASH, PAYEE, AMOUNT, deadline, validBefore, v, r, s);
+        require(id == keccak256(abi.encode(payer, HASH)), "the id is the payer's");
+        (address p,,, address payee,, address token,, uint128 amount, bytes32 h) = escrow.locks(id);
+        require(p == payer && payee == PAYEE && token == address(usdc) && amount == AMOUNT && h == HASH, "as signed");
+        _eq(usdc.balanceOf(payer), 0, "the payer's coins are locked");
+        vm.warp(deadline + 1);
+        escrow.refund(id);
+        _eq(usdc.balanceOf(payer), AMOUNT, "and come back to the payer, who sent nothing");
+    }
+
+    function test_anAuthorizationMakesOnlyTheLockItNames() public {
+        address payer = vm.addr(SIGNER_KEY);
+        usdc.mint(payer, AMOUNT);
+        uint256 validBefore = block.timestamp + 300;
+        (uint8 v, bytes32 r, bytes32 s) = _authorize(address(usdc), AMOUNT, HASH, PAYEE, deadline, validBefore);
+        vm.expectRevert(HashEscrow.TransferFailed.selector); // another payee
+        escrow.lockWithAuthorization(address(usdc), payer, HASH, OUTSIDER, AMOUNT, deadline, validBefore, v, r, s);
+        vm.expectRevert(HashEscrow.TransferFailed.selector); // another hash
+        escrow.lockWithAuthorization(address(usdc), payer, keccak256("x"), PAYEE, AMOUNT, deadline, validBefore, v, r, s);
+        vm.expectRevert(HashEscrow.TransferFailed.selector); // a longer deadline
+        escrow.lockWithAuthorization(address(usdc), payer, HASH, PAYEE, AMOUNT, deadline + 1, validBefore, v, r, s);
+        vm.expectRevert(HashEscrow.TransferFailed.selector); // more coins
+        escrow.lockWithAuthorization(address(usdc), payer, HASH, PAYEE, AMOUNT + 1, deadline, validBefore, v, r, s);
+        vm.expectRevert(HashEscrow.TransferFailed.selector); // another payer's coins
+        escrow.lockWithAuthorization(address(usdc), PAYER, HASH, PAYEE, AMOUNT, deadline, validBefore, v, r, s);
+        escrow.lockWithAuthorization(address(usdc), payer, HASH, PAYEE, AMOUNT, deadline, validBefore, v, r, s);
+        vm.expectRevert(HashEscrow.IdTaken.selector); // once
+        escrow.lockWithAuthorization(address(usdc), payer, HASH, PAYEE, AMOUNT, deadline, validBefore, v, r, s);
+        // and the token will not carry it out for anyone but the escrow
+        bytes32 nonce = escrow.lockNonce(HASH, PAYEE, deadline);
+        vm.prank(OUTSIDER);
+        vm.expectRevert(bytes("caller must be the payee"));
+        usdc.receiveWithAuthorization(payer, address(escrow), AMOUNT, 0, validBefore, nonce, v, r, s);
+    }
+
+    function test_anExpiredAuthorizationLocksNothing() public {
+        address payer = vm.addr(SIGNER_KEY);
+        usdc.mint(payer, AMOUNT);
+        uint256 validBefore = block.timestamp + 300;
+        (uint8 v, bytes32 r, bytes32 s) = _authorize(address(usdc), AMOUNT, HASH, PAYEE, deadline, validBefore);
+        vm.warp(validBefore);
+        vm.expectRevert(HashEscrow.TransferFailed.selector);
+        escrow.lockWithAuthorization(address(usdc), payer, HASH, PAYEE, AMOUNT, deadline, validBefore, v, r, s);
+        vm.expectRevert(HashEscrow.BadLock.selector); // and no native-coin lock this way
+        escrow.lockWithAuthorization(NATIVE, payer, HASH, PAYEE, AMOUNT, deadline, validBefore, v, r, s);
     }
 
     function test_claimAfterDeadlineReverts() public {
         bytes32 id = _lock(address(usdc), AMOUNT);
         vm.warp(deadline + 1);
         vm.expectRevert(HashEscrow.DeadlinePassed.selector);
-        escrow.claim(id, SECRET);
+        escrow.claim(id, FS, CS);
     }
 
     function test_refundOnlyAfterDeadlineAndOnlyToThePayer() public {
@@ -141,9 +220,9 @@ contract HashEscrowTest {
 
     function test_settlesOnlyOnce() public {
         bytes32 id = _lock(address(usdc), AMOUNT);
-        escrow.claim(id, SECRET);
+        escrow.claim(id, FS, CS);
         vm.expectRevert(HashEscrow.WrongState.selector);
-        escrow.claim(id, SECRET);
+        escrow.claim(id, FS, CS);
         vm.warp(deadline + 1);
         vm.expectRevert(HashEscrow.WrongState.selector);
         escrow.refund(id);
@@ -188,7 +267,7 @@ contract HashEscrowTest {
 
     function testFuzz_feeSplitAddsUp(uint128 amount) public {
         vm.assume(amount > 0 && amount <= 1_000e6);
-        escrow.claim(_lock(address(usdc), amount), SECRET);
+        escrow.claim(_lock(address(usdc), amount), FS, CS);
         escrow.sendFees(address(usdc));
         _eq(usdc.balanceOf(PAYEE) + usdc.balanceOf(TREASURY), amount, "payee + fee = amount");
         _eq(usdc.balanceOf(address(escrow)), 0, "nothing left");

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
-import {HashBond} from "../src/HashBond.sol";
 import {HashPayIn} from "../src/HashPayIn.sol";
 import {PrecompileMock, SubtensorHub} from "./SubtensorMock.sol";
 
@@ -15,6 +14,8 @@ interface Vm {
     function expectRevert(bytes4) external;
     function expectRevert() external;
     function assume(bool) external;
+    function addr(uint256) external returns (address);
+    function sign(uint256, bytes32) external returns (uint8, bytes32, bytes32);
 }
 
 /// Puts the precompile stand-ins in place and deploys HashPayIn on them.
@@ -49,7 +50,7 @@ abstract contract PayInSetup {
 }
 
 /// HashPayIn's own logic, on precompile stand-ins: locked TAO or alpha only ever goes to the
-/// lock's recipient or back to its locker, once; locked alpha is safe from hotkey swaps; bonds pay TAO.
+/// lock's recipient or back to its locker, once; locked alpha is safe from hotkey swaps.
 contract HashPayInTest is PayInSetup {
     address private constant FILLER = address(0xF111);
     address private constant SELLER = address(0x5E11);
@@ -57,10 +58,16 @@ contract HashPayInTest is PayInSetup {
     bytes32 private constant BUYER_CK = keccak256("buyer coldkey");
     bytes32 private constant BUYER_HK = keccak256("buyer deposit hotkey");
     bytes32 private constant STAKE_HK = keccak256("a validator hotkey");
-    bytes32 private constant SECRET = keccak256("secret");
-    bytes32 private constant HASH = keccak256(abi.encodePacked(SECRET));
+    bytes32 private constant FS = keccak256("filler secret");
+    bytes32 private constant CS = keccak256("customer secret");
+    bytes32 private constant HASH = keccak256(abi.encodePacked(keccak256(abi.encodePacked(FS)), keccak256(abi.encodePacked(CS))));
     uint16 private constant NET = 2;
     uint64 private t0;
+
+    /// The hash of a lock whose filler secret is `fs` (and customer secret CS).
+    function _hash(bytes32 fs) private pure returns (bytes32) {
+        return keccak256(abi.encodePacked(keccak256(abi.encodePacked(fs)), keccak256(abi.encodePacked(CS))));
+    }
 
     function setUp() public {
         vm.warp(1_000_000);
@@ -88,7 +95,7 @@ contract HashPayInTest is PayInSetup {
     function test_taoToGamma() public {
         bytes32 id = _lockTao(HASH, BUYER_HK, 1e9, t0 + 300);
         vm.prank(address(0xBAD)); // anyone may reveal and deliver; only the buyer's deposit gets it
-        hp.reveal(id, SECRET);
+        hp.reveal(id, FS, CS);
         hp.deliver(id);
         _eq(hub.gamma(NET, BUYER_HK), 1e9, "Gamma in the buyer's deposit");
         require(hub.gammaOwner(NET, BUYER_HK) == BUYER_CK, "deposit owned by the buyer");
@@ -101,15 +108,15 @@ contract HashPayInTest is PayInSetup {
     function test_wrongSecretAndLateRevealRevert() public {
         bytes32 id = _lockTao(HASH, BUYER_HK, 1e9, t0 + 300);
         vm.expectRevert(HashPayIn.WrongSecret.selector);
-        hp.reveal(id, keccak256("wrong"));
+        hp.reveal(id, keccak256("wrong"), CS);
         vm.warp(t0 + 301);
         vm.expectRevert(HashPayIn.DeadlinePassed.selector);
-        hp.reveal(id, SECRET);
+        hp.reveal(id, FS, CS);
     }
 
     function test_mintShortThenPlainTao() public {
         bytes32 id = _lockTao(HASH, BUYER_HK, 1e9, t0 + 300);
-        hp.reveal(id, SECRET);
+        hp.reveal(id, FS, CS);
         hub.setRates(0.5e9, 1e9); // the price moved: the mint would give less than promised
         vm.expectRevert();
         hp.deliver(id);
@@ -129,12 +136,12 @@ contract HashPayInTest is PayInSetup {
         hp.refund(id);
         _eq(hub.tao(hub.mapped(FILLER)), 1 ether, "back to the filler's account");
         vm.expectRevert(HashPayIn.WrongState.selector);
-        hp.reveal(id, SECRET);
+        hp.reveal(id, FS, CS);
     }
 
     function test_plainTaoAndAlpha() public {
         bytes32 id = _lockTao(HASH, 0, 0, t0 + 300);
-        hp.reveal(id, SECRET);
+        hp.reveal(id, FS, CS);
         vm.expectRevert(HashPayIn.NoFallback.selector);
         hp.deliverPlain(id);
         hp.deliver(id);
@@ -142,10 +149,10 @@ contract HashPayInTest is PayInSetup {
 
         hub.addStake(NET, STAKE_HK, hub.mapped(SELLER), 5e9);
         _approve(SELLER, NET, 5e9);
-        bytes32 h2 = keccak256(abi.encodePacked(keccak256("s2")));
+        bytes32 h2 = _hash(keccak256("s2"));
         vm.prank(SELLER);
         bytes32 a = hp.lockAlpha(h2, NET, BUYER_CK, 0, STAKE_HK, 5e9, 0, t0 + 300);
-        hp.reveal(a, keccak256("s2"));
+        hp.reveal(a, keccak256("s2"), CS);
         hp.deliver(a);
         _eq(hub.stake(NET, STAKE_HK, BUYER_CK), 5e9, "plain alpha to the coldkey, on the stake hotkey");
         _eq(hub.stake(NET, STAKE_HK, hp.self()) + hub.stake(NET, POOL, hp.self()), 0, "none left with the contract");
@@ -156,7 +163,7 @@ contract HashPayInTest is PayInSetup {
         _approve(SELLER, NET, 3e9);
         vm.prank(SELLER);
         bytes32 id = hp.lockAlpha(HASH, NET, BUYER_CK, BUYER_HK, STAKE_HK, 3e9, 3e9, t0 + 300);
-        hp.reveal(id, SECRET);
+        hp.reveal(id, FS, CS);
         hp.deliver(id);
         _eq(hub.gamma(NET, BUYER_HK), 3e9, "the alpha became the buyer's Gamma");
         _eq(hub.stake(NET, STAKE_HK, hp.self()) + hub.stake(NET, POOL, hp.self()), 0, "burned, none left");
@@ -185,12 +192,12 @@ contract HashPayInTest is PayInSetup {
         _approve(attacker, NET, 1e3);
         bytes32 s = keccak256("attacker secret");
         vm.prank(attacker);
-        bytes32 b = hp.lockAlpha(keccak256(abi.encodePacked(s)), NET, attackerCk, 0, newHk, 1e3, 0, t0 + 300);
-        hp.reveal(b, s);
+        bytes32 b = hp.lockAlpha(_hash(s), NET, attackerCk, 0, newHk, 1e3, 0, t0 + 300);
+        hp.reveal(b, s, CS);
         hp.deliver(b);
         _eq(hub.stake(NET, newHk, attackerCk), 1e3, "the attacker got only its own alpha");
         // The buyer's alpha can't go to the swapped-away hotkey; the fallback sends it on the pool's.
-        hp.reveal(a, SECRET);
+        hp.reveal(a, FS, CS);
         vm.expectRevert();
         hp.deliver(a);
         vm.warp(block.timestamp + FALLBACK);
@@ -204,10 +211,10 @@ contract HashPayInTest is PayInSetup {
         hub.setMoveLoss(1);
         bytes32 a = _lockAlpha(SELLER, HASH, BUYER_CK, 0, 5e9);
         bytes32 s2 = keccak256("s2");
-        bytes32 b = _lockAlpha(SELLER, keccak256(abi.encodePacked(s2)), keccak256("ck2"), BUYER_HK, 5e9);
-        hp.reveal(b, s2);
+        bytes32 b = _lockAlpha(SELLER, _hash(s2), keccak256("ck2"), BUYER_HK, 5e9);
+        hp.reveal(b, s2, CS);
         hp.deliver(b);
-        hp.reveal(a, SECRET);
+        hp.reveal(a, FS, CS);
         hp.deliver(a);
         _eq(hub.stake(NET, POOL, hp.self()), 0, "none left");
         require(hub.stake(NET, STAKE_HK, BUYER_CK) >= 5e9 - 3, "the last lock out is at most a few rao short");
@@ -235,37 +242,13 @@ contract HashPayInTest is PayInSetup {
         hp.lockAlpha(HASH, NET, BUYER_CK, 0, POOL, 5e9, 0, t0 + 300);
     }
 
-    function test_bondPaysTaoToTheLocker() public {
-        bytes32 lid = keccak256(abi.encode(FILLER, HASH));
-        bytes32 terms = keccak256(abi.encode(HashPayIn.Kind.TaoToGamma, NET, BUYER_CK, BUYER_HK, bytes32(0), uint64(1e9)));
-        vm.prank(BUYER);
-        bytes32 b = hp.bond{value: 0.01 ether}(lid, terms, 1e9, t0 + 30, 60);
-        _lockTao(HASH, BUYER_HK, 1e9, t0 + 300); // as agreed; the buyer then walks away
-        vm.warp(t0 + 61);
-        hp.settleBond(b);
-        _eq(hub.tao(hub.mapped(FILLER)), 0.01 ether, "the filler's account got the bond");
-        _eq(address(hp).balance, 1 ether, "the locked TAO is untouched");
-    }
-
-    function test_bondBackOnReveal() public {
-        bytes32 lid = keccak256(abi.encode(FILLER, HASH));
-        bytes32 terms = keccak256(abi.encode(HashPayIn.Kind.TaoToGamma, NET, BUYER_CK, BUYER_HK, bytes32(0), uint64(1e9)));
-        vm.prank(BUYER);
-        bytes32 b = hp.bond{value: 0.01 ether}(lid, terms, 1e9, t0 + 30, 60);
+    function test_revealNeedsBothSecretsInOrder() public {
         bytes32 id = _lockTao(HASH, BUYER_HK, 1e9, t0 + 300);
-        vm.warp(t0 + 60);
-        hp.reveal(id, SECRET);
-        hp.settleBond(b); // decided once revealed, even before delivery
-        _eq(hub.tao(hub.mapped(BUYER)), 0.01 ether, "back to the buyer's account");
-    }
-
-    function test_bondOnAnotherMinimumDoesNotCount() public {
-        bytes32 lid = keccak256(abi.encode(FILLER, HASH));
-        bytes32 terms = keccak256(abi.encode(HashPayIn.Kind.TaoToGamma, NET, BUYER_CK, BUYER_HK, bytes32(0), uint64(1e9)));
-        vm.prank(BUYER);
-        bytes32 b = hp.bond{value: 0.01 ether}(lid, terms, 1e9, t0 + 30, 60);
-        _lockTao(HASH, BUYER_HK, 1e9 - 1, t0 + 300); // promises less Gamma than agreed
-        hp.settleBond(b);
-        _eq(hub.tao(hub.mapped(BUYER)), 0.01 ether, "back to the buyer");
+        vm.expectRevert(HashPayIn.WrongSecret.selector);
+        hp.reveal(id, FS, keccak256("guess"));
+        vm.expectRevert(HashPayIn.WrongSecret.selector);
+        hp.reveal(id, CS, FS);
+        require(hp.hashOf(FS, CS) == HASH, "hashOf is the documented hash");
+        hp.reveal(id, FS, CS);
     }
 }

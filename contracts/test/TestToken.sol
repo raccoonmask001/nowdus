@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
+import {Authorizable} from "./Authorizable.sol";
+
 /// An ERC-20 for public testnets, standing in for USDC, USDT and DAI where no faucet gives them.
 /// Anyone can mint, up to 10,000 coins a call: it is its own faucet. Unlike MockToken it has no
-/// pause, no blacklist and no fee, so no one else can stop the tests. Test money only.
-contract TestToken {
+/// pause, no blacklist and no fee, so no one else can stop the tests. Like USDC, a holder can sign a
+/// transfer for its payee to carry out (EIP-3009). Test money only.
+contract TestToken is Authorizable {
     string public symbol;
     string public name;
     uint8 public immutable decimals;
@@ -43,6 +46,14 @@ contract TestToken {
             allowance[from][msg.sender] = allowed - value;
         }
         return _transfer(from, to, value);
+    }
+
+    function _tokenName() internal view override returns (string memory) {
+        return name;
+    }
+
+    function _authorizedTransfer(address from, address to, uint256 value) internal override {
+        _transfer(from, to, value);
     }
 
     function _transfer(address from, address to, uint256 value) private returns (bool) {

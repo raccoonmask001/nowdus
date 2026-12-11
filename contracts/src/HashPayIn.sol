@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
-import {HashBond} from "./HashBond.sol";
-
 // The Subtensor precompiles used (signatures from precompiles/src/solidity at release 498). Each
 // call acts as this contract's mapped Substrate account, `self`.
 interface IGamma {
@@ -43,11 +41,12 @@ interface IBalanceTransfer {
     function transfer(bytes32 coldkey) external payable;
 }
 
-/// Bittensor side of a hash-locked trade, for any subnet. No attester.
+/// Bittensor side of a hash-locked trade, for any subnet. No attester, and no bonds.
 ///
 /// The party delivering on Bittensor locks TAO or alpha here under the same hash as the lock on
-/// the outside chain (HashEscrow). Revealing the secret before the deadline commits the lock to
-/// its recipient's coldkey; after the deadline, an unrevealed lock goes back to whoever locked it.
+/// the outside chain (HashEscrow): `hashOf(fillerSecret, customerSecret)`, a hash of one secret
+/// from each side. Revealing both before the deadline commits the lock to its recipient's
+/// coldkey; after the deadline, an unrevealed lock goes back to whoever locked it.
 /// A lock delivers Gamma to the recipient's deposit at `hotkey` (TAO minted, or alpha burned with
 /// no pool trade), or, when `hotkey` is zero, the plain TAO or alpha.
 ///
@@ -62,10 +61,8 @@ interface IBalanceTransfer {
 /// fallback leave it on `poolHotkey`, which works even if that hotkey is gone.
 ///
 /// Locked TAO or alpha can only ever go to the lock's recipient or back to whoever locked it. No
-/// owner, no admin, no upgrade path; settings are fixed at deployment. Bonds (HashBond) are in
-/// TAO, paid to the EVM address's account; a lock's terms for a bond are its kind, subnet,
-/// coldkey, hotkey, stake hotkey and minimum Gamma.
-contract HashPayIn is HashBond {
+/// owner, no admin, no upgrade path; settings are fixed at deployment.
+contract HashPayIn {
     enum Kind { None, TaoToGamma, AlphaToGamma, Alpha, Tao }
     enum State { None, Locked, Revealed, Delivered, Refunded }
 
@@ -106,7 +103,7 @@ contract HashPayIn is HashBond {
         bytes32 indexed id, address indexed locker, Kind kind, uint16 netuid, bytes32 hashlock, uint64 amount,
         uint64 deadline
     );
-    event Revealed(bytes32 indexed id, bytes32 secret);
+    event Revealed(bytes32 indexed id, bytes32 fillerSecret, bytes32 customerSecret);
     event Delivered(bytes32 indexed id, uint64 amount, bool plain);
     event Refunded(bytes32 indexed id, address indexed locker, uint64 amount);
 
@@ -171,14 +168,21 @@ contract HashPayIn is HashBond {
             uint64(block.timestamp), hashlock, coldkey, hotkey, stakeHotkey));
     }
 
-    /// Commits the lock to its recipient when `secret` matches the hash, before the deadline.
-    /// Anyone may send it; it touches only this lock. The secret is published in the event.
-    function reveal(bytes32 id, bytes32 secret) external {
+    /// The hash a lock is opened with: keccak256(keccak256(fillerSecret) ‖ keccak256(customerSecret)),
+    /// as in HashEscrow.
+    function hashOf(bytes32 fillerSecret, bytes32 customerSecret) public pure returns (bytes32) {
+        return keccak256(abi.encodePacked(keccak256(abi.encodePacked(fillerSecret)),
+            keccak256(abi.encodePacked(customerSecret))));
+    }
+
+    /// Commits the lock to its recipient when the two secrets match the hash, before the deadline.
+    /// Anyone may send it; it touches only this lock. Both secrets are published in the event.
+    function reveal(bytes32 id, bytes32 fillerSecret, bytes32 customerSecret) external {
         Lock storage l = _move(id, State.Locked, State.Revealed);
         if (block.timestamp > l.deadline) revert DeadlinePassed();
-        if (keccak256(abi.encodePacked(secret)) != l.hashlock) revert WrongSecret();
+        if (hashOf(fillerSecret, customerSecret) != l.hashlock) revert WrongSecret();
         l.revealedAt = uint64(block.timestamp);
-        emit Revealed(id, secret);
+        emit Revealed(id, fillerSecret, customerSecret);
     }
 
     /// Delivers a revealed lock. Anyone may send it, and retry it if it fails.
@@ -220,17 +224,6 @@ contract HashPayIn is HashBond {
     /// Gamma in the contract's own deposit on `netuid` (0 between calls).
     function poolBalance(uint16 netuid) public view returns (uint64 balance) {
         (,, balance,,,) = GAMMA.getGammaDeposit(netuid, poolHotkey);
-    }
-
-    function _lockFacts(bytes32 id) internal view override returns (address, bytes32, uint256, uint256, uint256, uint256) {
-        Lock storage l = locks[id];
-        bytes32 terms = keccak256(abi.encode(l.kind, l.netuid, l.coldkey, l.hotkey, l.stakeHotkey, l.minGamma));
-        return (l.locker, terms, l.amount, l.lockedAt, l.deadline, l.revealedAt);
-    }
-
-    function _payNative(address to, uint256 amount) internal override {
-        bytes32 account = IAddressMapping(0x000000000000000000000000000000000000080C).addressMapping(to);
-        IBalanceTransfer(0x0000000000000000000000000000000000000800).transfer{value: amount}(account);
     }
 
     function _store(Lock memory l) private returns (bytes32 id) {

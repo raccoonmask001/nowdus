@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
+import {Authorizable} from "./Authorizable.sol";
+
 /// An ERC-20 for local tests; anyone can mint. With `returnsBool` false its transfers return
 /// nothing (as USDT's do); `feeBps` burns a fee on every transfer. Like USDC and USDT it can be
-/// paused and can blacklist addresses (anyone may, here). Never deploy outside a local chain.
-contract MockToken {
+/// paused and can blacklist addresses (anyone may, here), and a holder can sign a transfer for its
+/// payee to carry out (EIP-3009). Never deploy outside a local chain.
+contract MockToken is Authorizable {
     string public symbol;
+    string public name;
     uint8 public immutable decimals;
     bool private immutable returnsBool;
     uint16 private immutable feeBps;
@@ -19,7 +23,7 @@ contract MockToken {
     event Approval(address indexed owner, address indexed spender, uint256 value);
 
     constructor(string memory symbol_, uint8 decimals_, bool returnsBool_, uint16 feeBps_) {
-        (symbol, decimals, returnsBool, feeBps) = (symbol_, decimals_, returnsBool_, feeBps_);
+        (symbol, name, decimals, returnsBool, feeBps) = (symbol_, symbol_, decimals_, returnsBool_, feeBps_);
     }
 
     function mint(address to, uint256 value) external {
@@ -53,6 +57,14 @@ contract MockToken {
             allowance[from][msg.sender] = allowed - value;
         }
         return _transfer(from, to, value);
+    }
+
+    function _tokenName() internal view override returns (string memory) {
+        return name;
+    }
+
+    function _authorizedTransfer(address from, address to, uint256 value) internal override {
+        _transfer(from, to, value);
     }
 
     function _transfer(address from, address to, uint256 value) private returns (bool) {

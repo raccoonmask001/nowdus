@@ -7,24 +7,27 @@ import {MockToken} from "./MockToken.sol";
 import {PayInSetup, Vm} from "./HashPayIn.t.sol";
 import {PrecompileMock, SubtensorHub} from "./SubtensorMock.sol";
 
-/// Random actions on HashEscrow by a few parties: locks in two tokens and the native coin,
-/// claims, refunds, bonds, bond payouts, fee sends and time passing. Keeps the list of ids.
+/// Random actions on HashEscrow by a few parties: locks in two tokens and the native coin, sent or
+/// from signed authorizations, claims, refunds, fee sends and time passing. Keeps the list of ids.
 contract EscrowHandler {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
     HashEscrow public escrow;
     MockToken public t6;
     MockToken public t18;
-    address[3] public actors = [address(0xA1), address(0xA2), address(0xA3)];
+    address[3] public actors;
     bytes32[] public lockIds;
-    bytes32[] public bondIds;
     mapping(bytes32 => bytes32) public secretOf;
+    bytes32 public constant CS = keccak256("customer secret");
     uint256 public nonce;
     uint256 public claims;
     uint256 public refunds;
-    uint256 public bondsPaid;
+    uint256 public signedLocks;
 
     constructor(HashEscrow e) {
         escrow = e;
+        for (uint256 i; i < 3; i++) {
+            actors[i] = vm.addr(0xA1 + i);
+        }
         t6 = new MockToken("USDT", 6, false, 0);
         t18 = new MockToken("DAI", 18, true, 0);
         for (uint256 i; i < 3; i++) {
@@ -42,10 +45,6 @@ contract EscrowHandler {
         return lockIds.length;
     }
 
-    function bondCount() external view returns (uint256) {
-        return bondIds.length;
-    }
-
     function tokenOf(uint256 i) public view returns (address) {
         return [address(0), address(t6), address(t18)][i % 3];
     }
@@ -55,12 +54,31 @@ contract EscrowHandler {
         address token = tokenOf(tok);
         amount = uint128(1 + amount % 1e12);
         bytes32 secret = keccak256(abi.encode("s", nonce++));
-        bytes32 h = keccak256(abi.encodePacked(secret));
+        bytes32 h = escrow.hashOf(secret, CS);
         vm.prank(payer);
         bytes32 id = escrow.lock{value: token == address(0) ? amount : 0}(token, h, actors[to % 3], amount,
             uint64(block.timestamp + 1 + life % 3600));
         lockIds.push(id);
         secretOf[id] = secret;
+    }
+
+    /// A lock from a payer's signed authorization, sent by someone else.
+    function lockSigned(uint256 who, uint256 to, bool dai, uint128 amount, uint32 life) external {
+        MockToken t = dai ? t18 : t6;
+        amount = uint128(1 + amount % 1e12);
+        bytes32 secret = keccak256(abi.encode("s", nonce++));
+        bytes32 h = escrow.hashOf(secret, CS);
+        uint64 deadline = uint64(block.timestamp + 1 + life % 3600);
+        address payee = actors[to % 3];
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", t.DOMAIN_SEPARATOR(), keccak256(abi.encode(
+            t.RECEIVE_WITH_AUTHORIZATION_TYPEHASH(), actors[who % 3], address(escrow), uint256(amount), uint256(0),
+            block.timestamp + 60, escrow.lockNonce(h, payee, deadline)))));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(0xA1 + who % 3, digest);
+        bytes32 id = escrow.lockWithAuthorization(address(t), actors[who % 3], h, payee, amount, deadline,
+            block.timestamp + 60, v, r, s);
+        lockIds.push(id);
+        secretOf[id] = secret;
+        signedLocks++;
     }
 
     /// The first lock from `i` that is open and, for a claim, before its deadline, or for a
@@ -76,7 +94,7 @@ contract EscrowHandler {
 
     function claim(uint256 i, bool wrong) external {
         bytes32 id = _pick(i, false);
-        try escrow.claim(id, wrong ? bytes32(uint256(1)) : secretOf[id]) {
+        try escrow.claim(id, wrong ? bytes32(uint256(1)) : secretOf[id], CS) {
             claims++;
         } catch {}
     }
@@ -84,22 +102,6 @@ contract EscrowHandler {
     function refund(uint256 i) external {
         try escrow.refund(_pick(i, true)) {
             refunds++;
-        } catch {}
-    }
-
-    function bond(uint256 who, uint256 i, uint128 amount, uint32 lockBy, uint32 window, uint256 tok) external {
-        bytes32 lid = lockIds.length > 0 && i % 4 != 0 ? lockIds[i % lockIds.length] : keccak256(abi.encode("none", i));
-        vm.prank(actors[who % 3]);
-        try escrow.bond{value: (1000 + amount % 1e9) * 1 gwei}(lid, keccak256(abi.encode(tokenOf(tok), actors[who % 3])),
-            amount % 1e12, uint64(block.timestamp + lockBy % 600), 1 + window % 600) returns (bytes32 id) {
-            bondIds.push(id);
-        } catch {}
-    }
-
-    function settleBond(uint256 i) external {
-        if (bondIds.length == 0) return;
-        try escrow.settleBond(bondIds[i % bondIds.length]) {
-            bondsPaid++;
         } catch {}
     }
 
@@ -112,7 +114,7 @@ contract EscrowHandler {
     }
 }
 
-/// The escrow always holds exactly what it owes: open locks, fees, and unpaid bonds.
+/// The escrow always holds exactly what it owes: open locks and fees.
 contract EscrowInvariants {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
     HashEscrow private escrow;
@@ -135,27 +137,23 @@ contract EscrowInvariants {
             (,, bool settled,,, address token,, uint128 amount,) = escrow.locks(handler.lockIds(i));
             if (!settled) owed[token == address(0) ? 0 : token == address(handler.t6()) ? 1 : 2] += amount;
         }
-        for (uint256 i; i < handler.bondCount(); i++) {
-            (,,, uint128 amount,,,) = escrow.bonds(handler.bondIds(i));
-            owed[0] += amount;
-        }
         for (uint256 k; k < 3; k++) {
             address token = handler.tokenOf(k);
             uint256 held = token == address(0) ? address(escrow).balance : MockToken(token).balanceOf(address(escrow));
-            require(held == owed[k] + escrow.fees(token), "holds exactly the open locks, fees and bonds");
+            require(held == owed[k] + escrow.fees(token), "holds exactly the open locks and fees");
         }
     }
 
-    /// Each run really claimed, refunded and paid bonds out (the invariant is not checked on idle state).
+    /// Each run really claimed, refunded and locked from a signature (the invariant is not checked on idle state).
     function afterInvariant() public view {
         require(handler.claims() > 0, "no claim");
         require(handler.refunds() > 0, "no refund");
-        require(handler.bondsPaid() > 0, "no bond paid");
+        require(handler.signedLocks() > 0, "no signed lock");
     }
 }
 
 /// Random actions on HashPayIn: TAO and alpha locks (with and without Gamma), reveals,
-/// deliveries, plain fallbacks, refunds, bonds, stake hotkey swaps and time passing.
+/// deliveries, plain fallbacks, refunds, stake hotkey swaps and time passing.
 contract PayInHandler {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
     HashPayIn public hp;
@@ -164,13 +162,12 @@ contract PayInHandler {
     bytes32[2] public stakeHotkeys = [keccak256("hk1"), keccak256("hk2")];
     bytes32[] public allHotkeys;
     bytes32[] public lockIds;
-    bytes32[] public bondIds;
     mapping(bytes32 => bytes32) public secretOf;
+    bytes32 public constant CS = keccak256("customer secret");
     uint256 public nonce;
     uint256 public delivered;
     uint256 public plain;
     uint256 public refunds;
-    uint256 public bondsPaid;
     uint16 public constant NET = 2;
     address private constant STAKING = 0x0000000000000000000000000000000000000805;
 
@@ -195,13 +192,9 @@ contract PayInHandler {
         return lockIds.length;
     }
 
-    function bondCount() external view returns (uint256) {
-        return bondIds.length;
-    }
-
     function _hash() private returns (bytes32 h) {
         bytes32 secret = keccak256(abi.encode("s", nonce++));
-        h = keccak256(abi.encodePacked(secret));
+        h = hp.hashOf(secret, CS);
         secretOf[h] = secret;
     }
 
@@ -234,7 +227,7 @@ contract PayInHandler {
     function reveal(uint256 i, bool wrong) external {
         if (lockIds.length == 0) return;
         bytes32 id = lockIds[i % lockIds.length];
-        try hp.reveal(id, wrong ? bytes32(uint256(1)) : secretOf[id]) {} catch {}
+        try hp.reveal(id, wrong ? bytes32(uint256(1)) : secretOf[id], CS) {} catch {}
     }
 
     function deliver(uint256 i) external {
@@ -255,22 +248,6 @@ contract PayInHandler {
         if (lockIds.length == 0) return;
         try hp.refund(lockIds[i % lockIds.length]) {
             refunds++;
-        } catch {}
-    }
-
-    function bond(uint256 who, uint256 i, uint64 amount, uint32 lockBy, uint32 window) external {
-        bytes32 lid = lockIds.length > 0 && i % 4 != 0 ? lockIds[i % lockIds.length] : keccak256(abi.encode("none", i));
-        vm.prank(actors[who % 3]);
-        try hp.bond{value: (1000 + amount % 1e9) * 1 gwei}(lid, keccak256(abi.encode(i)), amount % 1e12,
-            uint64(block.timestamp + lockBy % 600), 1 + window % 600) returns (bytes32 id) {
-            bondIds.push(id);
-        } catch {}
-    }
-
-    function settleBond(uint256 i) external {
-        if (bondIds.length == 0) return;
-        try hp.settleBond(bondIds[i % bondIds.length]) {
-            bondsPaid++;
         } catch {}
     }
 
@@ -298,7 +275,7 @@ contract PayInHandler {
     }
 }
 
-/// HashPayIn always holds exactly what it owes: the TAO of open TAO locks and unpaid bonds, and
+/// HashPayIn always holds exactly what it owes: the TAO of open TAO locks, and
 /// on its own pool hotkey the alpha of open alpha locks, with none on any other hotkey (where a
 /// hotkey swap could move it).
 contract PayInInvariants is PayInSetup {
@@ -325,11 +302,7 @@ contract PayInInvariants is PayInSetup {
             if (kind == HashPayIn.Kind.TaoToGamma || kind == HashPayIn.Kind.Tao) tao += uint256(amount) * 1e9;
             else alpha += amount;
         }
-        for (uint256 i; i < handler.bondCount(); i++) {
-            (,,, uint128 amount,,,) = hp.bonds(handler.bondIds(i));
-            tao += amount;
-        }
-        require(address(hp).balance == tao, "holds exactly the open TAO locks and bonds");
+        require(address(hp).balance == tao, "holds exactly the open TAO locks");
         require(hub.stake(2, hp.poolHotkey(), hp.self()) == alpha, "holds exactly the open alpha locks' on its hotkey");
         for (uint256 k; k < handler.hotkeyCount(); k++) {
             require(hub.stake(2, handler.allHotkeys(k), hp.self()) == 0, "no alpha on any other hotkey");
@@ -339,6 +312,5 @@ contract PayInInvariants is PayInSetup {
     function afterInvariant() public view {
         require(handler.lockCount() > 0 && handler.delivered() + handler.plain() + handler.refunds() > 0,
             "no lock paid out");
-        require(handler.bondsPaid() > 0, "no bond paid");
     }
 }
