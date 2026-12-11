@@ -122,6 +122,7 @@ def config(_m, _b):
     return 200, {"chains": chains, "hashpayin": dep["hashpayin"], "escrows": {n: H.escrow(dep, n) for n in dep["chains"]},
                  "service_netuid": dep.get("netuid"), "our_netuid": identity.NETUID,
                  "max_usd": CONFIG["limits"]["max_usd"], "fee_bps": CONFIG["escrow"]["fee_bps"],
+                 "quote_window_s": CONFIG.get("gateway", {}).get("quote_window_s", 3),
                  "faucet": bool(CONFIG.get("web", {}).get("faucet"))}
 
 

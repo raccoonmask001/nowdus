@@ -25,6 +25,7 @@ const save = () => localStorage.setItem(PREFS, JSON.stringify({ mode: S.mode, co
 const amountText = () => $("#pay-amount").value.trim();
 const amountNum = () => { const x = Number(amountText()); return Number.isFinite(x) ? x : NaN; };
 const feeRate = () => (cfg?.fee_bps ?? 50) / 10000;
+const quoteSeconds = () => Math.round(cfg?.quote_window_s ?? 3);
 const debounce = (fn, ms = 300) => { let t; return () => { clearTimeout(t); t = setTimeout(fn, ms); }; };
 const floorTo = (x, d) => (Math.floor(x * 10 ** d) / 10 ** d).toFixed(d);
 
@@ -360,7 +361,7 @@ function review() {
 const STEP_TEXT = {
   buy: (r) => [
     ["sign", "Sign the order", "Your wallet signs it. The secret stays in this browser."],
-    ["match", "Find a filler", "Miners quote for about two seconds; the best price wins."],
+    ["match", "Find a filler", `Miners quote for about ${quoteSeconds()} seconds; the best price wins.`],
     ["bond", "Post your bond", "A small TAO bond on Bittensor, returned at the end."],
     ["lock", `Lock your ${r.token || "coin"}`, `On ${chainName(r.chain)}, payable to the filler under your hash.`],
     ["reveal", "Check and reveal", "The filler's lock is checked, then you reveal the secret."],
@@ -369,7 +370,7 @@ const STEP_TEXT = {
   ],
   sell: (r) => [
     ["sign", "Sign the order", "Your wallet signs it. The secret stays in this browser."],
-    ["match", "Find a filler", "Miners quote for about two seconds; the best price wins."],
+    ["match", "Find a filler", `Miners quote for about ${quoteSeconds()} seconds; the best price wins.`],
     ["bond", "Post your bond", `A small bond in ${cfg.chains[r.chain]?.native || "the native coin"} on ${chainName(r.chain)}, returned at the end.`],
     ["lock", `Lock your ${r.asset || "alpha"}`, "On Bittensor, for the filler under your hash."],
     ["claim", `Check and claim ${r.token || "the coin"}`, "The filler's lock is checked, then you claim it."],
