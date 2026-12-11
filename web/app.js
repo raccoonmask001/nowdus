@@ -201,7 +201,7 @@ async function postAndAward(rec, body, ctx) {
   rec.order = res.id; rec.status = "open"; store.save(rec);
   emit({ phase: "posted", rec });
   log(`order ${res.id} posted; fillers are quoting`);
-  const o = await poll(() => api.get(`/api/orders/${res.id}`), (x) => x.status !== "open", 30);
+  const o = await poll(() => api.get(`/api/orders/${res.id}`), (x) => x.status !== "open", 60);
   if (o.status !== "awarded") {
     rec.status = o.status; store.save(rec);
     emit({ phase: "step", step: "match", state: "error", why: `no fill: ${o.status}`, rec });

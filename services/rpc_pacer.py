@@ -30,7 +30,7 @@ from common import CONFIG, HEADERS, ROOT, STATE_DIR, log
 
 NAME = "rpc-pacer"
 FOREVER = 3600
-HEAD_S = 1.5  # the head and gas price: a block takes 12 s
+HEAD_S = 6  # the head and gas price: a block takes 12 s, and every service asks for the head
 NEVER = {"eth_sendRawTransaction", "eth_estimateGas", "eth_getTransactionCount", "author_submitExtrinsic"}
 
 
@@ -51,6 +51,7 @@ class Pacer:
         self.cache: dict[str, tuple[float, dict]] = {}
         self.head = 0
         self.stats = collections.Counter()
+        self.methods = collections.Counter()  # calls received, by method
         threading.Thread(target=self._run, daemon=True).start()
 
     # ---- what may be answered from memory, and for how long ----
@@ -101,6 +102,8 @@ class Pacer:
                 s["done"].wait(180)
                 out[i] = s["resp"] or {"error": {"code": -32000, "message": "rpc pacer: no answer from the node"}}
         self.stats["calls"] += len(calls)
+        for c in calls:
+            self.methods[str(c.get("method"))] += 1
         return out  # type: ignore[return-value]
 
     # ---- the node's side ----
@@ -191,7 +194,8 @@ def serve(listen: str, pacer: Pacer) -> ThreadingHTTPServer:
 
         def do_GET(self):
             self._send(200, {**pacer.stats, "queued": len(pacer.queue), "cached": len(pacer.cache),
-                             "per_minute": pacer.rate * 60, "upstream": pacer.upstream})
+                             "per_minute": pacer.rate * 60, "upstream": pacer.upstream,
+                             "methods": dict(pacer.methods.most_common())})
 
         def do_POST(self):
             try:

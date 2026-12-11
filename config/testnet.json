@@ -8,7 +8,8 @@
   "gateway": {
     "host": "127.0.0.1",
     "port": 38090,
-    "quote_window_s": 3.0,
+    "quote_window_s": 15.0,
+    "quote_window_note": "a quote reads the chain a few times, through a public node: 3 s is too short here",
     "lock_window_s": 240,
     "auth": true,
     "online_s": 30

@@ -220,6 +220,13 @@ def quote(o: dict) -> None:
     log(NAME, f"quoted {o['kind']} {o['id']}: {body.get('out') or body.get('amount_out')} {body.get('via', '')} ({st})")
 
 
+def quote_logged(o: dict) -> None:
+    try:
+        quote(o)
+    except Exception as e:
+        log(NAME, f"quote {o['id']} failed: {e}")
+
+
 # ---------- filling ----------
 
 def wait_order(oid: str, statuses: tuple, timeout: float) -> dict | None:
@@ -464,10 +471,9 @@ def main() -> None:
         for o in r["orders"]:
             if o["status"] == "open" and o["id"] not in quoted and (UID is not None or opt.quote_without_uid):
                 quoted.add(o["id"])
-                try:
-                    quote(o)
-                except Exception as e:
-                    log(NAME, f"quote {o['id']} failed: {e}")
+                # each in its own thread: a quote reads the chain a few times, and on a public node
+                # one slow quote must not hold the others past the quote window
+                threading.Thread(target=quote_logged, args=(o,), daemon=True).start()
             a = o.get("award")
             if opt.never_lock or not a or a["by"] != NAME or o["id"] in handled:
                 continue

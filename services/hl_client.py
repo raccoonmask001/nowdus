@@ -91,7 +91,7 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
         return {**rec, "status": "rejected", "error": o.get("error")}
     rec["order"] = o["id"]
     _journal(journal, rec)
-    o = _wait_status(o["id"], ("awarded", "unfilled"), 30)
+    o = _wait_status(o["id"], ("awarded", "unfilled"), 60)
     if not o or o["status"] != "awarded":
         return {**rec, "status": o["status"] if o else "no_award"}
     a = rec["award"] = o["award"]
@@ -193,7 +193,7 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
         return {**rec, "status": "rejected", "error": o.get("error")}
     rec["order"] = o["id"]
     _journal(journal, rec)
-    o = _wait_status(o["id"], ("awarded", "resting", "unfilled"), 30)
+    o = _wait_status(o["id"], ("awarded", "resting", "unfilled"), 60)
     if not o or o["status"] != "awarded":
         return {**rec, "status": o["status"] if o else "no_award"}
     a = rec["award"] = o["award"]

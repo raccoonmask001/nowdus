@@ -140,6 +140,10 @@ def post_json(url: str, body, tries: int = 8):
                 raise
             wait = e.headers.get("Retry-After", "")
             time.sleep(min(float(wait), 30) if wait.replace(".", "", 1).isdigit() else min(2 ** i, 20))
+        except (urllib.error.URLError, ConnectionError) as e:  # a node (or the local pacer) restarting
+            if i >= 3:
+                raise
+            time.sleep(1 + i)
 
 
 class Evm:
