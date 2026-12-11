@@ -161,7 +161,7 @@ def v1_v2(k: dict) -> dict:
     for i, (rec, o) in enumerate(((rec1, o1), (rec2, o2), (rec3, o3)), 1):
         results["last_trade_block"] = k["last_trade_block"]
         results["flows"][f"T{i}"] = {"order": o["id"], "status": o["status"], "by": o["award"]["by"],
-                                     "usd": o["amount"] / USDC if "amount" in o else None, "hashlock": rec.get("hashlock")}
+                                     "usd": o["amount"] / USDC if "amount" in o else None, "hashlock": o.get("hashlock")}
     return {"uid_a": k["uid_a"], "uid_c": uid_c, "h1": o1["hashlock"], "spent1": spend / got1}
 
 
