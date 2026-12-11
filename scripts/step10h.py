@@ -3,17 +3,20 @@ the local chains with a test wallet, and the routes for agents.
 
   W1  the website: every page served in the site's layout with a strict content policy, its styles
       and scripts, a 404 page, the docs as pages, and a config that lists every chain and coin
-  W2  a buy in the page's code (web/app.js, in Node): the wallet signs the order and every
-      transaction, Gamma arrives in the buyer's deposit, the order settles; the secret was only in
-      the browser's storage until the reveal
-  W3  a closed tab: the page stops after locking; reopened, it continues from the browser's storage
-      and delivers
+  W2  a buy in the page's code (web/app.js, in Node): the wallet signs one lock (EIP-712: a USDC
+      authorization only the escrow can use, which the filler sends) and sends no transaction;
+      Gamma arrives in the buyer's deposit, the order settles; the secret stays in the browser's
+      storage until the filler's lock is right and final, and then goes only to the gateway
+  W3  a closed tab: the page stops after the lock; reopened, it continues from the browser's storage,
+      hands over the secret, and the Gamma arrives
   W4  a stranger asks for the buyer's steps: refused
   W5  the miners' table (this epoch of our subnet so far, or the last): filler-a's UID, its fills
       and its weight
-  W6  a sale in the page's code: alpha for USDC; the wallet signs the order, a bond, the approve
-      and the lock, the claim and the bond's settlement; the secret leaves only in the claim
-  W7  a TAO sale for USDT on Arbitrum; the tab closes after locking and the reopened page claims
+  W6  a sale in the page's code: alpha for USDC; the wallet sends the approve and the lock, nothing
+      else; the secret goes only to the gateway, once the filler's lock is right and final; the
+      filler pays the seller
+  W7  a TAO sale for USDT on Arbitrum; the tab closes after locking and the reopened page hands over
+      the secret and is paid
   W8  for agents: /api, /llms.txt and /agents.md; estimates and holdings; each step names the
       next; the gateway refuses a Gamma deposit at another coldkey's hotkey before anyone locks
 
@@ -38,12 +41,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 
 import harness as T  # noqa: E402
+import hashlock as H  # noqa: E402
 import hl_client as C  # noqa: E402
 import step3h as S3H  # noqa: E402
 from common import CONFIG, gateway_url, http, hx  # noqa: E402
-from eth_account.messages import encode_defunct  # noqa: E402
+from eth_account import Account  # noqa: E402
+from eth_account.messages import encode_typed_data  # noqa: E402
 from nowdus import (fresh_gamma_hotkey, BT, OUTSIDE, RAO, ROOT, CheckFailed, ensure_hotkey, ensure_stake_evm, feed_price,  # noqa: E402
-                    gamma_deposit, mapped_account, pub, say, section, selector, ss58_of, stake_of)
+                    gamma_deposit, mapped_account, pub, say, section, ss58_of, stake_of)
 
 NETUID = T.NETUID
 STAMP = time.strftime("%Y%m%d-%H%M%S")
@@ -75,10 +80,12 @@ def signer(acct) -> ThreadingHTTPServer:
                 m = j["method"]
                 if m == "eth_accounts":
                     res = [acct.address]
-                elif m == "personal_sign":
-                    res = "0x" + acct.sign_message(encode_defunct(primitive=bytes.fromhex(j["params"][0][2:]))) \
-                        .signature.hex().removeprefix("0x")
-                    signed_log.append({"what": "personal_sign", "text": bytes.fromhex(j["params"][0][2:]).decode()})
+                elif m == "eth_signTypedData_v4":
+                    typed = json.loads(j["params"][1])
+                    sig = Account.sign_message(encode_typed_data(full_message=typed), acct.key).signature
+                    res = "0x" + sig.hex().removeprefix("0x")
+                    signed_log.append({"what": "typed", "primary": typed["primaryType"], "chain": j["chainId"],
+                                       "message": typed["message"]})
                 elif m == "eth_sendTransaction":
                     tx = j["params"][0]
                     ev = chains[int(j["chainId"], 16)]
@@ -120,31 +127,24 @@ def page(mode: str, name: str, **env) -> dict:
     return res
 
 
-RACED = {"0x" + selector("deliver(bytes32)").hex(): "delivered already, by someone else",
-         "0x" + selector("settleBond(bytes32)").hex(): "the bond was paid out already"}
-
-
-def all_ok(signed: list[dict], name: str) -> bool:
-    """Every transaction succeeded, but for a deliver or a bond payout that the filler or a keeper
-    did a moment before the page (anyone may), which the page saw and went on from."""
-    log = (RUN / f"page-{name}.log").read_text()
-    return all(s.get("ok", True) or RACED.get(s["data"][:10], "\0") in log for s in signed)
-
-
-def raced(signed: list[dict]) -> str:
-    n = sum(1 for s in signed if not s.get("ok", True))
-    return f"; {n} lost a race to the filler or a keeper, and the page went on" if n else ""
-
-
 def storage() -> dict:
     return json.loads(json.loads((RUN / "browser-storage.json").read_text())["nowdus.trades"])
+
+
+def secret_only_to_gateway(r: dict, signed: list[dict]) -> bool:
+    """The trade's secret, from the browser's storage, is the one the gateway holds, and is in
+    nothing the wallet signed or sent."""
+    secret = storage()[r["hash"]]["secret"].lower()
+    o = T.get_order(r["order"])
+    return (o.get("customer_secret", "").lower() == secret
+            and not any(secret[2:] in json.dumps(s).lower() for s in signed))
 
 
 def setup() -> dict:
     S3H.RUN = RUN
     k = S3H.setup()
     T.ensure_miner(k["filler-a"], "filler-a")
-    # The wallet also sells: TAO for its sale and bonds, and alpha staked on the seller's hotkey.
+    # The wallet also sells: TAO for its sale and gas, and alpha staked on the seller's hotkey.
     T.fund_bt(k["buyer3"], 5)
     ensure_stake_evm(k["buyer3"], k["seller_hk"], NETUID, RAO // 50, RAO)
     section("services: the gateway, a keeper, filler-a and the web service")
@@ -199,34 +199,33 @@ def w2_w4(k: dict) -> None:
                          "coldkey": cold, "hotkey": hk})
     section("W2 a buy in the page's code, with a test wallet")
     g0 = gamma_deposit(NETUID, pub(hk))["balance"]
+    acct = k["buyer3"]
+    eth0, tao0 = OUTSIDE["base"].balance_wei(acct.address), BT.balance_wei(acct.address)
     n0 = len(signed_log)
     r = page("buy", "buy", PARAMS=params)
     g1 = gamma_deposit(NETUID, pub(hk))["balance"]
     chk(r.get("status") == "settled" and g1 > g0, f"bought {(g1 - g0) / RAO:.4f} Gamma for 25 USDC in the page "
         f"({r.get('status') or r.get('error')}, order {r.get('order')})")
     signed = signed_log[n0:]
-    kinds = [s["what"] if s["what"] != "tx" else s["data"][:10] for s in signed]
-    chk(signed[0]["what"] == "personal_sign" and signed[0]["text"].startswith("/orders\n") and len(signed) >= 5
-        and all_ok(signed, "buy"), f"the wallet signed the order and {len(signed) - 1} transactions, "
-        f"all succeeded{raced(signed)} ({', '.join(kinds)})")
-    rec = storage()[r["hashlock"]]
-    reveal = next(s for s in signed if s["what"] == "tx" and s["data"].startswith("0xfc334e8c"))  # reveal(bytes32,bytes32)
-    chk(rec["secret"][2:] in reveal["data"] and not any(rec["secret"][2:] in json.dumps(s) for s in signed
-                                                         if s is not reveal),
-        "the secret was in the browser's storage, and left it only in the reveal")
+    chk(len(signed) == 1 and signed[0]["what"] == "typed" and signed[0]["primary"] == "ReceiveWithAuthorization"
+        and OUTSIDE["base"].balance_wei(acct.address) == eth0 and BT.balance_wei(acct.address) == tao0,
+        f"the wallet signed one lock ({signed[0].get('primary') if signed else 'nothing'}) and sent no transaction: "
+        f"the filler sent it and paid the gas")
+    chk(secret_only_to_gateway(r, signed), "the secret was in the browser's storage, and left it only for the "
+        "gateway, once the filler's lock was right and final")
     o = T.wait_order(r["order"], DONE, 60)
     results["flows"]["W2"] = {"order": o["id"], "status": o["status"], "by": o["award"]["by"]}
 
     section("W3 a closed tab: the page continues from the browser's storage")
     r = page("buy_then_close", "close", PARAMS=params)
-    chk(r.get("status") == "lock done", f"the tab closed after locking the coin ({r.get('status') or r.get('error')})")
-    r2 = page("continue", "continue", HASHLOCK=r["hashlock"])
+    chk(r.get("status") == "lock done", f"the tab closed after the lock ({r.get('status') or r.get('error')})")
+    r2 = page("continue", "continue", HASH=r["hash"])
     g2 = gamma_deposit(NETUID, pub(hk))["balance"]
-    chk(r2.get("status") == "settled" and g2 > g1, f"reopened, it revealed and delivered {(g2 - g1) / RAO:.4f} Gamma "
-        f"({r2.get('status') or r2.get('error')})")
+    chk(r2.get("status") == "settled" and g2 > g1, f"reopened, it handed over the secret and {(g2 - g1) / RAO:.4f} "
+        f"Gamma arrived ({r2.get('status') or r2.get('error')})")
 
     section("W4 a stranger asks for the buyer's steps")
-    st, j = http("POST", WEB + f"/api/buy/{r['order']}/reveal", {"buyer": k["outsider"].address})
+    st, j = http("POST", WEB + f"/api/buy/{r['order']}/release", {"buyer": k["outsider"].address})
     chk(st == 403, f"refused ({st}: {j.get('error')})")
 
 
@@ -263,28 +262,28 @@ def w6_w7(k: dict) -> None:
     h1 = holding(acct.address)
     a1 = stake_of(k["seller_hk"], mapped_account(acct.address), NETUID)
     got = h1["coins"]["base"]["USDC"] - h0["coins"]["base"]["USDC"]
-    chk(r.get("status") == "settled" and got > 0 and a0 - a1 >= alpha * 9 // 10,
-        f"sold {(a0 - a1) / RAO:.6f} alpha for {got:.6f} USDC in the page ({r.get('status') or r.get('error')})")
+    # The lock holds what was sold; the stake itself also earns emissions meanwhile, so it drops by less.
+    lk = H.bt_lock(dep, H.lock_id(acct.address, bytes.fromhex(T.get_order(r["order"])["hashlock"][2:])))
+    chk(r.get("status") == "settled" and got > 0 and lk["state"] == "delivered" and lk["amount"] >= alpha * 9 // 10
+        and a1 < a0, f"sold {lk['amount'] / RAO:.6f} alpha for {got:.6f} USDC in the page "
+        f"({r.get('status') or r.get('error')})")
     signed = signed_log[n0:]
     kinds = [s["what"] if s["what"] != "tx" else s["data"][:10] for s in signed]
-    claim = next((s for s in signed if s["what"] == "tx" and s["data"].startswith("0x84cc9dfb")), None)  # claim(bytes32,bytes32)
-    rec = storage()[r["hashlock"]]
-    chk(signed[0]["what"] == "personal_sign" and len(signed) == 6 and all_ok(signed, "sell"),
-        f"the wallet signed the order and 5 transactions{raced(signed)} ({', '.join(kinds)})")
-    chk(claim is not None and rec["secret"][2:] in claim["data"]
-        and not any(rec["secret"][2:] in json.dumps(s) for s in signed if s is not claim),
-        "the secret was in the browser's storage, and left it only in the claim")
-    st, j = http("POST", WEB + f"/api/sell/{r['order']}/claim", {"seller": k["outsider"].address})
+    chk(len(signed) == 2 and all(s["what"] == "tx" and s["ok"] for s in signed),
+        f"the wallet sent 2 transactions, the approve and the lock, and nothing else ({', '.join(kinds)})")
+    chk(secret_only_to_gateway(r, signed), "the secret was in the browser's storage, and left it only for the "
+        "gateway, once the filler's lock was right and final")
+    st, j = http("POST", WEB + f"/api/sell/{r['order']}/release", {"seller": k["outsider"].address})
     chk(st == 403, f"a stranger asks for the seller's steps: refused ({st}: {j.get('error')})")
 
     section("W7 a TAO sale on Arbitrum; the tab closes after locking")
     r = page("sell_then_close", "sell-close", PARAMS=json.dumps({"netuid": NETUID, "asset": "tao", "amount": "0.2",
                                                                  "chain": "arbitrum", "token": "USDT"}))
     chk(r.get("status") == "lock done", f"the tab closed after locking the TAO ({r.get('status') or r.get('error')})")
-    r2 = page("continue", "sell-continue", HASHLOCK=r["hashlock"])
+    r2 = page("continue", "sell-continue", HASH=r["hash"])
     h2 = holding(acct.address)
     got = h2["coins"]["arbitrum"]["USDT"] - h1["coins"]["arbitrum"]["USDT"]
-    chk(r2.get("status") == "settled" and got > 0, f"reopened, it claimed {got:.4f} USDT for 0.2 TAO "
+    chk(r2.get("status") == "settled" and got > 0, f"reopened, it was paid {got:.4f} USDT for 0.2 TAO "
         f"({r2.get('status') or r2.get('error')})")
 
 
@@ -305,7 +304,7 @@ def w8(k: dict) -> None:
             urllib.request.urlopen(u.replace("0xADDRESS", "0x" + "00" * 19 + "01")).close()
         except OSError:
             dead.append(u)
-    chk(st == 200 and any("/api/sell/ID/STEP" in x for x in idx["routes"]) and idx["sell_steps"] == ["bond", "lock", "claim", "settle"]
+    chk(st == 200 and any("/api/sell/ID/STEP" in x for x in idx["routes"]) and idx["sell_steps"] == ["lock", "release", "receive"]
         and llms.startswith("# nowdus\n\n> ") and "## Optional" in llms and "/docs/agents.md" in llms and "step" in guide.lower()
         and full.startswith(llms) and "# Running a validator" in full and len(links) >= 10 and not dead,
         f"/api lists {len(idx.get('routes', []))} lines of routes; /llms.txt links {len(links)} pages, all served"
@@ -323,16 +322,16 @@ def w8(k: dict) -> None:
         f"subnet {NETUID}: Gamma on, owner hotkey {sn.get('owner_hotkey', '')[:10]}…; no subnet 999 ({st4})")
     # Each step names the next one: an order of the buyer's, already settled, asked again.
     oid = results["flows"]["W2"]["order"]
-    st, j = http("POST", WEB + f"/api/buy/{oid}/bond", {"buyer": k["buyer3"].address})
-    st2, j2 = http("POST", WEB + f"/api/buy/{oid}/settle", {"buyer": k["buyer3"].address})
-    chk(st == 200 and j.get("step") == "bond" and j.get("ready") and j.get("next") == "lock" and j2.get("next") is None,
-        f"steps name the next one: bond -> {j.get('next')} ({j.get('why')}); settle -> {j2.get('next')}")
+    st, j = http("POST", WEB + f"/api/buy/{oid}/lock", {"buyer": k["buyer3"].address})
+    st2, j2 = http("POST", WEB + f"/api/buy/{oid}/receive", {"buyer": k["buyer3"].address})
+    chk(st == 200 and j.get("step") == "lock" and j.get("ready") and j.get("next") == "release" and j2.get("next") is None,
+        f"steps name the next one: lock -> {j.get('next')} ({j.get('why')}); receive -> {j2.get('next')}")
     # A Gamma deposit at another coldkey's hotkey can't be delivered: refused before anyone locks.
-    s_, h = C.H.new_secret()
-    st, j = C.post_signed(k["buyer3"], "/orders", {
+    _, h = C.H.new_secret()
+    st, j = http("POST", gateway_url("/orders"), {
         "kind": "pay_in", "netuid": NETUID, "chain": "base", "token": "USDC", "amount": 20 * 10**6,
         "buyer": k["buyer3"].address, "coldkey": hx(pub(ss58_of("buyer"))), "hotkey": hx(k["seller_hk"]),
-        "want": "gamma", "min_out": 0, "hashlock": hx(h)})
+        "want": "gamma", "min_out": 0, "customer_hash": hx(h)})
     chk(st == 400 and "another coldkey" in j.get("error", ""), f"the gateway refuses a Gamma deposit at the "
         f"seller's hotkey ({st}: {j.get('error')})")
 
