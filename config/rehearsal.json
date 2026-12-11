@@ -141,7 +141,7 @@
       "rh-filler-x": 0.02,
       "rh-walker": 0.01
     },
-    "native_bsc_factor": 3,
+    "native_factor": {"bsc": 3},
     "coins": {
       "rh-filler-a": 5000,
       "rh-filler-b": 5000,

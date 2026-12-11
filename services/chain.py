@@ -185,6 +185,11 @@ class Evm:
     def balance_wei(self, addr: str) -> int:
         return int(self.rpc_result("eth_getBalance", [addr, "latest"]), 16)
 
+    def tip_wei(self) -> int:
+        """The chain's suggested priority fee, at most 1 gwei; 1 gwei if it has none to give."""
+        r = self.rpc("eth_maxPriorityFeePerGas", [])
+        return min(int(r["result"], 16), 10**9) if r.get("result") else 10**9
+
     def receipt(self, txh: str) -> dict | None:
         rc = self.rpc_result("eth_getTransactionReceipt", [txh])
         if rc:
@@ -207,9 +212,10 @@ class Evm:
             gas_price = int(self.rpc_result("eth_gasPrice", []), 16) * 2
         else:
             # anvil suggests the last price paid, so doubling its suggestion compounds with every
-            # transaction; pay twice the base fee plus a 1 gwei tip instead.
+            # transaction; pay twice the base fee plus the chain's suggested tip (at most 1 gwei)
+            # instead. A fixed 1 gwei tip costs a hundred times the going price on Base or Arbitrum.
             latest = self.rpc_result("eth_getBlockByNumber", ["latest", False])
-            gas_price = int(latest.get("baseFeePerGas", "0x0"), 16) * 2 + 10**9
+            gas_price = int(latest.get("baseFeePerGas", "0x0"), 16) * 2 + self.tip_wei()
         tx = {"from": acct.address, "data": "0x" + data.hex(), "value": hex(value_wei)}
         if to:
             tx["to"] = to

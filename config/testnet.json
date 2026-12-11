@@ -144,17 +144,16 @@
       "tn-filler-x": 2,
       "tn-walker": 1
     },
+    "native_note": "gas is cheap on these testnets (Base about 0.01 gwei, Arbitrum 0.04, BSC 0.1), so this is enough for every scenario; agent-1 also pays 0.002 ETH on Base in S3; the reserve is the funder's own: deployments, coins, transfers",
     "native": {
-      "tn-filler-a": 0.02,
-      "tn-filler-b": 0.02,
-      "tn-keeper": 0.005,
-      "tn-agent-1": 0.01,
-      "tn-agent-2": 0.01,
-      "tn-agent-3": 0.01,
-      "tn-filler-x": 0.02,
-      "tn-walker": 0.01
+      "base": {"tn-filler-a": 0.001, "tn-filler-b": 0.0005, "tn-filler-x": 0.001, "tn-keeper": 0.0005,
+               "tn-agent-1": 0.003, "tn-agent-2": 0.0005, "tn-agent-3": 0.0005, "tn-walker": 0.0005},
+      "arbitrum": {"tn-filler-a": 0.001, "tn-filler-b": 0.0005, "tn-filler-x": 0.001, "tn-keeper": 0.0005,
+                   "tn-agent-1": 0.0005, "tn-agent-2": 0.0005, "tn-agent-3": 0.0005, "tn-walker": 0.0005},
+      "bsc": {"tn-filler-a": 0.001, "tn-filler-b": 0.0003, "tn-filler-x": 0.0002, "tn-keeper": 0.0003,
+              "tn-agent-1": 0.0005, "tn-agent-2": 0.0003, "tn-agent-3": 0.0005}
     },
-    "native_bsc_factor": 3,
+    "native_reserve": {"base": 0.001, "arbitrum": 0.001, "bsc": 0.0015},
     "coins": {
       "tn-filler-a": 5000,
       "tn-filler-b": 5000,

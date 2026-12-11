@@ -108,9 +108,17 @@ def needs() -> dict:
     """What the funder hands out, plus room for its own gas and deployments."""
     out = {"bittensor": round(sum(FUND["tao"].values()) + 3, 2)}
     for chain in CHAIN_CONFIG:
-        factor = FUND.get("native_bsc_factor", 1) if chain == "bsc" else 1
-        out[chain] = round((sum(FUND["native"].values()) + 0.02) * factor, 4)
+        out[chain] = round(sum(native_plan(chain).values()) + FUND.get("native_reserve", {}).get(chain, 0.02), 4)
     return out
+
+
+def native_plan(chain: str) -> dict:
+    """What each key gets of `chain`'s own coin. `native` in the config is one table for every chain,
+    or one table per chain; `native_factor` scales a chain's share."""
+    n = FUND["native"]
+    table = n.get(chain, {}) if all(isinstance(v, dict) for v in n.values()) else n
+    factor = FUND.get("native_factor", {}).get(chain, 1)
+    return {name: amount * factor for name, amount in table.items()}
 
 
 # ---------- status ----------
@@ -166,13 +174,12 @@ def fund() -> int:
             say(f"  {name}: {amount} TAO {'sent' if rc['status_ok'] else 'FAILED'}")
     for chain, c in CHAIN_CONFIG.items():
         section(f"{c['native']} on {chain} from the funder")
-        factor = FUND.get("native_bsc_factor", 1) if chain == "bsc" else 1
         ev = OUTSIDE[chain]
-        for name, amount in FUND["native"].items():
-            a, want = evm_key(name).address, int(amount * factor * 10**18)
+        for name, amount in native_plan(chain).items():
+            a, want = evm_key(name).address, int(amount * 10**18)
             if ev.balance_wei(a) < want // 2:
                 rc = ev.send(f, a, value_wei=want)
-                say(f"  {name}: {amount * factor:g} {c['native']} {'sent' if rc['status_ok'] else 'FAILED'}")
+                say(f"  {name}: {amount:g} {c['native']} {'sent' if rc['status_ok'] else 'FAILED'}")
     if H.DEPLOY_FILE.exists():
         coins(H.deployment())
     return 0
