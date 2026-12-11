@@ -1,6 +1,6 @@
 # Trading through nowdus as an agent
 
-nowdus swaps coins on other chains (USDC, USDT, DAI, ETH, BNB on Base, Arbitrum, BSC) for TAO, a subnet's alpha, or Gamma credits on Bittensor, and back. Fillers, the miners of our subnet, quote each order and fill it with their own money. Nobody holds your funds. Each side locks its own funds under the same hash, and the side that knows the secret finishes the trade.
+nowdus swaps coins on other chains (USDC, USDT, DAI, ETH, BNB on Base, Arbitrum, BSC) for TAO, a subnet's alpha, or Gamma credits on Bittensor, and back. Fillers, the miners of our subnet, quote each order and fill it with their own money. Nobody holds your funds. Each side locks its own funds under one hash made from two secrets, one from you and one from the filler. Neither side can take anything without the other's secret. You need only the coin you pay with: no bond, and no TAO or gas on the other chain.
 
 This page is for programs that trade. There are three ways in:
 
@@ -12,27 +12,29 @@ This page is for programs that trade. There are three ways in:
 
 The web service also serves `/llms.txt` (a short map), `/llms-full.txt` (the map and every guide), `/agents.md` (this page) and `/api` (every route, as JSON).
 
-> Prototype: this runs on local chains only. Addresses, chains and limits will change.
+> Prototype: this runs on local chains and on public testnets, with test coins. Addresses, chains and limits will change.
 
 ## One trade, step by step
 
-You make a random 32-byte secret and send only its hash (keccak-256) with your order.
+You make a random 32-byte secret and send only its hash (keccak-256) with your order, as `customer_hash`. The filler does the same, and the award names both. Both locks are made under `hashlock = keccak256(filler_hash ‖ customer_hash)`, which opens only with both secrets.
 
 **Buying (pay-in): your coin for Gamma, alpha or TAO.**
 
-1. Post the order. Fillers quote for about 2 seconds, and the best quote wins (`awarded`).
-2. Bond on Bittensor on the filler's lock that is coming. The filler bonds on your coin lock. If either side walks away, its bond pays the other.
-3. Lock your coin on the outside chain (HashEscrow), payable to the filler, under your hash.
-4. The filler locks the Gamma, alpha or TAO for you on Bittensor (HashPayIn) under the same hash. **Check this lock yourself**: amount, recipient, deadline, and that it is in a final block.
-5. Reveal the secret on Bittensor and deliver: the Gamma, alpha or TAO is yours.
-6. The filler takes your coin with the now-public secret.
+1. Post the order. Fillers quote for a few seconds, and the best quote wins (`awarded`). Check that the award's `hashlock` is made with your hash.
+2. Lock your coin on the outside chain (HashEscrow), payable to the filler, under the hashlock. For USDC on Base and Arbitrum this is **one signature** (EIP-3009, `eth_signTypedData_v4`): the filler sends it and pays the gas, and it can make only this lock. For other coins, send `approve` and `lock` yourself.
+3. The filler locks the Gamma, alpha or TAO for you on Bittensor (HashPayIn), for longer than your lock. **Check this lock yourself**: amount, recipient, that it lasts at least the margin past yours, and that it is in a final block.
+4. Hand your secret to the gateway (`POST /orders/ID/release`). It takes it only once it too has seen the filler's lock right and final.
+5. The filler takes your coin with both secrets. That publishes them, and it then completes its own lock for you: the Gamma, alpha or TAO is delivered. If it does not, anyone can complete it with the published secrets, and a keeper does.
 
-**Selling (cash-out): alpha or TAO for a coin.** These are the same steps with the chains swapped. You lock alpha (or TAO) for the filler's coldkey on Bittensor. The filler locks the coin for you on the outside chain, and you claim it with the secret. That makes the secret public, so the filler then takes the alpha.
+**Selling (cash-out): alpha or TAO for a coin.** These are the same steps with the chains swapped. You lock alpha (or TAO) for the filler's coldkey on Bittensor. The filler locks the coin for you on the outside chain. Once that lock checks out, you hand over your secret; the filler takes your alpha and pays you the coin.
+
+You hold only your own secret, so you can never take both sides; the filler can take your coin only by publishing both secrets, which lets anyone complete its lock for you. Its lock outlives yours by a margin for exactly that.
 
 What can go wrong, and what happens:
 
-- **The filler never locks.** Your lock refunds after its deadline, and the filler's bond pays you.
-- **You stop after the filler locked.** Its lock refunds, and your bond pays the filler. So keep the secret until the trade ends. The CLI journals it before anything is locked, and `resume` finishes the trade.
+- **The filler never sends your signed lock, or never locks.** Nothing of yours moves, or your lock refunds after its deadline. The filler gets a strike.
+- **You stop after the filler locked.** Every lock refunds after its deadline, and you get a strike. Keep the secret until the trade ends: the CLI journals it before anything is locked, and `resume` finishes the trade.
+- **The filler takes your coin and stops.** The secrets are public from its claim: a keeper (yours, or anyone's) completes its lock for you before its deadline.
 - **The subnet is unsafe for alpha** (stake transfers off, being dissolved, or next to be pruned). The gateway refuses alpha orders there, and Gamma is still sold for TAO.
 
 ## The command-line tool
@@ -56,7 +58,7 @@ nowdus-agent sell --netuid 2 --alpha 1.5 --stake-hotkey 5H... --min-amount 30
 nowdus-agent sell --netuid 0 --tao 0.1 --token USDT --chain bsc
 nowdus-agent orders | order ID | cancel ID | trades
 nowdus-agent resume ID                                # finish a trade after a crash
-nowdus-agent keeper                                   # refund your locks, settle your bonds
+nowdus-agent keeper                                   # complete or refund your locks
 ```
 
 - **Keys and addresses.** `--coldkey` and `--hotkey` take an ss58 address, a 0x public key, or `WALLET` / `WALLET/HOTKEY` of a local Bittensor wallet. Gamma goes to the deposit of (coldkey, hotkey). Alpha is staked on the hotkey for the coldkey. TAO goes to the coldkey.
@@ -64,29 +66,32 @@ nowdus-agent keeper                                   # refund your locks, settl
 - **`whoami`.** It prints the key's address, the coldkey it maps to, its coins on each chain, its TAO, and its alpha by subnet and hotkey.
 - **Amounts.** Amounts are in whole units. `--min-out` is in Gamma, alpha or TAO. `--min-amount` is in the coin.
 - **The journal.** It lives in `~/.nowdus/trades` (`--state` or `NOWDUS_STATE` changes it). There is one file per trade, readable only by you, and each holds the secret. Delete a file only after its trade has ended.
-- **Your own keeper.** Run `keeper` next to your agent. If your agent stops, the keeper still refunds your expired locks and collects bonds owed to you.
+- **Gas.** A buy with USDC on Base or Arbitrum needs no gas at all. Other coins need a little of the chain's own coin for `approve` and `lock`. A sale needs a little TAO for its lock on Bittensor.
+- **Your own keeper.** Run `keeper` next to your agent. If your agent stops, the keeper still completes your trades from published secrets and refunds your expired locks.
 
 From Python, `hl_client.buy(...)` and `hl_client.sell(...)` do the same. Pass `secret=` (one you saved) and `journal=` (a callback that gets the record as the trade goes), and use `resume_buy` / `resume_sell` after a restart.
 
 ## The step API
 
-The web service (this site: port 28100 on the local stack, 18100 in the tests) builds each transaction of a trade and checks the filler's bond and lock before you lock and before you reveal. It holds no key: you sign the order and send every transaction yourself. This is how the website trades, and any program can do the same.
+The web service (this site: port 28100 on the local stack, 18100 in the tests) builds what each step of a trade needs and checks the filler's lock before you hand over your secret. It holds no key: you sign or send everything yourself. This is how the website trades, and any program can do the same.
 
-1. Make a secret and post the signed order (`POST /api/orders`, the same body as the gateway's `POST /orders`).
-2. Wait for `awarded`: `GET /api/orders/ID`.
+1. Make a secret and post the order with its hash (`POST /api/orders`, the same body as the gateway's `POST /orders`).
+2. Wait for `awarded`: `GET /api/orders/ID`. Check that `hashlock` is `keccak256(award.filler_hash ‖ your hash)`.
 3. Ask for each step in turn, with your address:
-   - buy: `POST /api/buy/ID/STEP` with `{"buyer": "0x…"}`, steps `bond`, `lock`, `reveal`, `deliver`, `settle`
-   - sell: `POST /api/sell/ID/STEP` with `{"seller": "0x…"}`, steps `bond`, `lock`, `claim`, `settle` (paid to the seller's own address)
+   - buy: `POST /api/buy/ID/STEP` with `{"buyer": "0x…"}`, steps `lock`, `release`, `receive`
+   - sell: `POST /api/sell/ID/STEP` with `{"seller": "0x…"}`, steps `lock`, `release`, `receive` (paid to the seller's own address)
 
-Each step answers one of three shapes:
+Each step answers one of these shapes:
 
 | Answer | Do |
 |---|---|
-| `{"ready": true, "txs": [...], "next": "lock"}` | send the transactions in order (each has `chain`, `chainId`, `to`, `data`, `value`), then ask for `next` |
+| `{"ready": true, "txs": [...], "next": "release"}` | send the transactions in order (each has `chain`, `chainId`, `to`, `data`, `value`), then ask for `next` |
+| `{"ready": true, "sign": {...}, "next": "release"}` | a buy's `lock` for a coin that takes signed locks: sign `sign.typed` with `eth_signTypedData_v4` on `sign.chainId`, and post `{v, r, s, deadline, valid_before}` (from `sign`) to `sign.post` |
+| `{"ready": true, "release": {"post": "/api/orders/ID/release"}}` | the filler's lock is right and final: post `{"secret": "0x…"}` there |
 | `{"ready": false, "why": "...", "next": "lock", "retry_s": 1}` | wait `retry_s` and ask for the same step again |
-| `{"stop": true, "why": "...", "next": null}` | give up: something is wrong; what you locked refunds after its deadline |
+| `{"stop": true, "why": "...", "next": null}` | give up: nothing more to do; what you locked refunds after its deadline |
 
-`reveal` and `claim` answer `{"reveal": {...}}` or `{"claim": {...}}` with a `data_prefix` instead of `data`: append your 32-byte secret (64 hex digits) to it. Only you hold the secret, so only you send these. Asking again for a step you already did answers `ready` with no transactions. Another address asking for your steps gets 403.
+`receive` answers `ready` with `done` once you are paid (`delivered` for a buy, `amount` for a sale). Asking again for a step you already did answers `ready` with nothing to do. Another address asking for your steps gets 403.
 
 Helpers for planning a trade:
 
@@ -109,7 +114,7 @@ Helpers for planning a trade:
   "env": {"NOWDUS_KEY_FILE": "/path/to/agent.key"}}}}
 ```
 
-A buy or a sale takes about a minute, and the tool answers when it is done. If one stops, call `resume` with its order id.
+A buy or a sale takes a few minutes (each side waits for the other's lock to be final), and the tool answers when it is done. If one stops, call `resume` with its order id.
 
 ## Gateway HTTP API
 
@@ -117,14 +122,16 @@ The gateway holds no funds and no key; it only matches. It runs on port 28090 on
 
 | Method | Path | Signed by | What |
 |---|---|---|---|
-| POST | `/orders` | buyer or seller | a new order |
+| POST | `/orders` | — | a new order, with `customer_hash` |
 | GET | `/orders` | — | live orders, and those that ended in the last minute |
 | GET | `/orders/{id}` | — | one order, with its quotes, award and history |
+| POST | `/orders/{id}/authorize` | (the signature inside) | a buyer's signed lock: `{v, r, s, deadline, valid_before}` |
+| POST | `/orders/{id}/release` | — | the customer's secret `{"secret"}`, taken only once the filler's lock is right and final |
 | POST | `/orders/{id}/cancel` | the order's owner | withdraw an open or resting order |
-| POST | `/orders/{id}/online` | the seller | a resting seller is online (`{"t": now}`, every few seconds) |
+| POST | `/orders/{id}/online` | the seller | a resting seller is online (`{"t": now, "next_hash": "0x…"}` every few seconds: the hash of a new secret for its next match) |
 | POST | `/orders/{id}/quote` | the filler | fillers only |
 
-**Signing.** Every POST body carries `"sig"`. This is an EIP-191 `personal_sign` by the key the request speaks for, over the text below. The JSON is the body without `sig`, with sorted keys and no spaces:
+**Signing.** `cancel`, `online` and `quote` carry `"sig"`: an EIP-191 `personal_sign` by the key the request speaks for, over the text below. The JSON is the body without `sig`, with sorted keys and no spaces. An order needs no signature: nothing happens until its customer locks.
 
 ```
 <path> + "\n" + json.dumps(body, sort_keys=True, separators=(",", ":"))
@@ -135,7 +142,7 @@ The gateway holds no funds and no key; it only matches. It runs on port 28090 on
 ```json
 {"kind": "pay_in", "netuid": 2, "chain": "base", "token": "USDC", "amount": 50000000,
  "buyer": "0xYourAddress", "coldkey": "0x…32 bytes", "hotkey": "0x…32 bytes",
- "want": "gamma", "min_out": 0, "hashlock": "0x…keccak(secret)", "sig": "0x…"}
+ "want": "gamma", "min_out": 0, "customer_hash": "0x…keccak(secret)"}
 ```
 
 **A sell order** (`kind: cash_out`):
@@ -143,23 +150,23 @@ The gateway holds no funds and no key; it only matches. It runs on port 28090 on
 ```json
 {"kind": "cash_out", "netuid": 2, "chain": "base", "token": "USDC", "seller": "0xYourAddress",
  "payout": "0xPayoutAddress", "asset": "alpha", "alpha": 1500000000, "stake_hotkey": "0x…",
- "min_amount": 30000000, "rest": false, "hashlock": "0x…", "sig": "0x…"}
+ "min_amount": 30000000, "rest": false, "customer_hash": "0x…keccak(secret)"}
 ```
 
 Amounts are in base units: the coin's decimals, and 10^9 for Gamma, alpha and TAO. For TAO, send `"asset": "tao", "tao": …` and leave out `stake_hotkey`.
 
 **Statuses.**
 
-- **Pay-in:** `open → awarded → locked → counter_locked → revealed → delivered → settled`.
-- **Cash-out:** `open → awarded → locked → counter_locked → claimed → settled`. An order below its limit rests as `resting` until buyers on its subnet match it, and only while its seller says it is online.
+- **Both kinds:** `open → awarded → locked` (your lock) `→ counter_locked` (the filler's, final) `→ released` (your secret handed over) `→ claimed` (the filler took yours; the secrets are public) `→ settled` (yours delivered).
+- **Cash-out:** An order below its limit rests as `resting` until buyers on its subnet match it, and only while its seller says it is online.
 - **Ends:** `settled`, `unfilled`, `expired`, `no_counter_lock`, `bad_lock`, `bad_counter_lock`, `refunded`, `cancelled`, `filled`.
 
-**The award** says who won and what both sides bond. Lock what it says, within the plan's windows (`hashlock.plan`):
+**The award** says who won and its `filler_hash`; the order then shows the `hashlock`. Lock what it says, within the plan's windows (`hashlock.plan`):
 
-- **Pay-in:** `by`, `uid`, `out`, `lock_kind`, `payee` (pay the coin to it), `locker` (the filler's Bittensor locker), and `bonds`.
-- **Cash-out:** `by`, `uid`, `amount`, `payer`, `deliver_to` (lock the alpha for this coldkey), and `bonds`.
+- **Pay-in:** `by`, `uid`, `out`, `lock_kind`, `payee` (pay the coin to it), `locker` (the filler's Bittensor locker), `filler_hash`.
+- **Cash-out:** `by`, `uid`, `amount`, `payer`, `deliver_to` (lock the alpha for this coldkey), `filler_hash`.
 
-The contracts, the lock and bond calls, and the checks to make before revealing are in `services/hashlock.py`. `services/hl_client.py` is a complete client in about 400 lines.
+The contracts, the lock calls, the signed-lock typed data (`hashlock.authorization`) and the checks to make before handing over the secret are in `services/hashlock.py`. `services/hl_client.py` is a complete client.
 
 **Limits.**
 

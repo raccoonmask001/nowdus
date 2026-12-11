@@ -2,7 +2,7 @@
 // step 10h's signer signs with a local test key, as a browser wallet would; everything else is
 // the page's own code. Env: WEB (the web service), SIGNER, STORE (a JSON file standing in for the
 // browser's storage), MODE (buy | buy_then_close | sell | sell_then_close | continue), PARAMS (JSON),
-// HASHLOCK (continue).
+// HASH (continue: the trade's record, by the hash of its secret).
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { buy, finish, makeApi, makeStore, makeWallet, sell } from "./app.js";
 
@@ -22,7 +22,7 @@ const provider = {
       case "eth_requestAccounts": return (await post(env.SIGNER, { method: "eth_accounts" })).result;
       case "eth_chainId": return chainId;
       case "wallet_switchEthereumChain": chainId = params[0].chainId; return null;
-      case "personal_sign":
+      case "eth_signTypedData_v4":
       case "eth_sendTransaction": {
         const j = await post(env.SIGNER, { method, params, chainId });
         if (j.error) throw new Error(j.error);
@@ -51,7 +51,7 @@ const log = (m) => console.log(m);
 const ctx = { api, wallet, store, log, cfg, stopAfter: env.MODE.endsWith("_then_close") ? "lock" : undefined };
 let rec;
 try {
-  rec = env.MODE === "continue" ? await finish(store.all()[env.HASHLOCK], ctx)
+  rec = env.MODE === "continue" ? await finish(store.all()[env.HASH], ctx)
     : env.MODE.startsWith("sell") ? await sell(JSON.parse(env.PARAMS), ctx) : await buy(JSON.parse(env.PARAMS), ctx);
 } catch (e) {
   console.log("RESULT " + JSON.stringify({ error: String(e.message || e) }));

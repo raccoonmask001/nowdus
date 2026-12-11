@@ -8,17 +8,23 @@ Run `testnet.py up` first; this script only trades, as agents would, with the ag
   S4  two sales at once: the alpha from S2 for USDC on Base; TAO for USDT on Arbitrum
   S5  crash and resume: a buy and a sale stop once the filler has locked; `resume` finishes them
   S6  the MCP server: its tools, whoami, an estimate and a Gamma buy
-  S7  the website: its pages and llms.txt; a buy and a TAO sale in the page's own code
-  S8  a buyer (the walker) walks away once the filler has locked: its bond pays the filler, every
-      lock comes back
-  S9  a filler bonds and never locks (filler-x): its bond pays the buyer, the buyer's coin comes back
+  S7  the website: its pages and llms.txt; a buy (one signature) and a TAO sale in the page's own code
+  S8  a buyer (the walker) walks away once the filler has locked, keeping its secret: every lock
+      comes back, and the walker gets a strike
+  S9  a filler that never locks (filler-x): a signed buy's coin never moves; a buy locked by
+      transaction comes back after its deadline; filler-x gets strikes
   S10 the validator: its rules count every trade the scenarios settled, and the weights it set on
       chain for the last epoch are the ones those rules give (miners by score, or the owner's burn)
+  S11 a filler that takes the buyer's coin and never completes its own lock (filler-x): the keeper
+      completes it with the published secrets, and the buyer gets what it bought
 
 S8 to S10 wait out real deadlines and an epoch (on the testnets about half an hour, and up to an
 epoch of 361 blocks): they run together at the end. Each scenario passes or fails on its own; the
 results go to the config's state_dir, in scenarios-STAMP/. A walk-away is a strike, and the gateway
-shuts out a key with three in an hour: S8 and S9 are skipped while their key is shut out.
+shuts out a key with three in an hour: S8, S9 and S11 are skipped while their key is shut out.
+
+Customers never post a bond or need a coin besides the one they pay with: a USDC buy is one
+signature (the filler sends it), and a buyer of TAO, alpha or Gamma needs no TAO.
 
 Usage: scenarios.py [--config FILE] [--only S1,S2] [--skip S9,S10]
 """
@@ -51,7 +57,8 @@ rpc_pacer.ensure_running()  # a public node: every call goes through the pacer
 import hashlock as H  # noqa: E402
 import identity  # noqa: E402
 from common import CONFIG, STATE_DIR, gateway_url, http, hx  # noqa: E402
-from eth_account.messages import encode_defunct  # noqa: E402
+from eth_account import Account  # noqa: E402
+from eth_account.messages import encode_defunct, encode_typed_data  # noqa: E402
 from chain import _compact  # noqa: E402
 from nowdus import (BT, EVM_KEYS, NEURON, OUTSIDE, RAO, ensure_hotkey, evm_key, gamma_deposit, mapped_account,  # noqa: E402
                     pub, say, section, stake_of, storage)
@@ -166,6 +173,10 @@ def wallet(acct) -> tuple[ThreadingHTTPServer, str]:
                 elif m == "personal_sign":
                     sig = acct.sign_message(encode_defunct(primitive=bytes.fromhex(j["params"][0][2:]))).signature
                     res = "0x" + sig.hex().removeprefix("0x")
+                elif m == "eth_signTypedData_v4":
+                    typed = json.loads(j["params"][1])
+                    sig = Account.sign_message(encode_typed_data(full_message=typed), acct.key).signature
+                    res = "0x" + sig.hex().removeprefix("0x")
                 elif m == "eth_sendTransaction":
                     tx = j["params"][0]
                     rc = chains[int(j["chainId"], 16)].send(acct, tx["to"], bytes.fromhex(tx["data"][2:]),
@@ -241,17 +252,6 @@ def wait_for(fn, timeout: float, every: float = 5):
     return None
 
 
-def bonds_of(o: dict) -> dict:
-    """The two bonds of an order: "customer" is the customer's own, "counter" the filler's."""
-    legs = H.legs(DEP, o)
-    return {"customer": H.bond_id(legs["counter"]["depositor"], legs["counter"]["id"]),
-            "counter": H.bond_id(legs["customer"]["depositor"], legs["customer"]["id"])}
-
-
-def bond_to(chain: str, bid: bytes, timeout: float) -> str | None:
-    return wait_for(lambda: H.bond_paid_to(DEP, chain, bid), timeout)
-
-
 def strikes() -> dict:
     return http("GET", gateway_url("/strikes"))[1].get("strikes", {})
 
@@ -311,6 +311,14 @@ def agents() -> None:
                                  ("uint16",))
 
 
+def alpha_worth(held: int, usd: int = 5) -> int:
+    """About `usd` dollars of alpha on our subnet at the pool's price, at most half of `held`: a
+    test sale under the order limit whatever the local pool's price."""
+    half = held // 2
+    value = H.order_usd({"kind": "cash_out", "netuid": NETUID, "alpha": half})
+    return half if value <= usd * 10**6 else max(half * usd * 10**6 // value, 1)
+
+
 def settled(s: Scenario, oid: str, what: str) -> dict:
     o = wait_order(oid)
     s.chk(o.get("status") == "settled", f"{what}: the order settled ({o.get('status')}, by {o.get('award', {}).get('by')})")
@@ -363,7 +371,7 @@ def s2(s: Scenario):
     s.chk(got["alpha"][1].get("status") == "delivered" and st1 > st0,
           f"agent-2 bought {(st1 - st0) / RAO:.6f} alpha for 5 USDT on Arbitrum, staked on our validator")
     s.chk(got["tao"][1].get("status") == "delivered" and t1 > t0,
-          f"agent-3 bought TAO for 5 USDT on BSC: its balance grew {(t1 - t0) / 1e18:.6f} TAO (after its bond and gas)")
+          f"agent-3 bought TAO for 5 USDT on BSC: its balance grew {(t1 - t0) / 1e18:.6f} TAO (no TAO spent)")
     for k in jobs:
         settled(s, got[k][1]["order"], k)
 
@@ -384,7 +392,7 @@ def s4(s: Scenario):
     vhk = bytes.fromhex(K["validator_hk"][2:])
     st0 = stake_of(vhk, mapped_account(a2), NETUID)
     s.chk(st0 > 0, f"agent-2 holds {st0 / RAO:.6f} alpha on our validator (from S2)")
-    alpha = st0 // 2
+    alpha = alpha_worth(st0)
     u0, x0 = coin("base", "USDC", a2), coin("arbitrum", "USDT", a3)
     got: dict = {}
 
@@ -415,19 +423,19 @@ def s5(s: Scenario):
     code, r = agent("agent-1", "resume", j["order"], name="buy-resume")
     g1 = gamma_deposit(NETUID, pub(K[1]["gamma_hk"]))["balance"]
     s.chk(r.get("status") == "delivered" and g1 > g0,
-          f"resume revealed and delivered {(g1 - g0) / RAO:.6f} Gamma from the journal ({r.get('status')})")
+          f"resume handed over the secret: {(g1 - g0) / RAO:.6f} Gamma delivered ({r.get('status')})")
     settled(s, j["order"], "resumed buy")
 
     a2, vhk = K[2]["acct"].address, bytes.fromhex(K["validator_hk"][2:])
     st0, u0 = stake_of(vhk, mapped_account(a2), NETUID), coin("base", "USDC", a2)
     s.chk(st0 > 0, f"agent-2 still holds {st0 / RAO:.6f} alpha")
-    code, j = agent("agent-2", "sell", "--netuid", str(NETUID), "--alpha", f"{st0 // 2 / RAO:.9f}",
+    code, j = agent("agent-2", "sell", "--netuid", str(NETUID), "--alpha", f"{alpha_worth(st0) / RAO:.9f}",
                     "--stake-hotkey", K["validator_hk"], "--stop-after-lock", name="sell-crash")
     s.chk(j.get("status") == "counter_locked", f"a sale stopped once the filler had locked ({j.get('status')})")
     code, r = agent("agent-2", "resume", j["order"], name="sell-resume")
     u1 = coin("base", "USDC", a2)
     s.chk(r.get("status") == "claimed" and u1 > u0,
-          f"resume claimed {(u1 - u0) / 10**6:.4f} USDC from the journal ({r.get('status')})")
+          f"resume handed over the secret: {(u1 - u0) / 10**6:.4f} USDC paid ({r.get('status')})")
     settled(s, j["order"], "resumed sale")
     code, r = agent("agent-2", "resume", j["order"], name="sell-resume-again")
     s.chk(r.get("status") == "claimed", f"resume again changes nothing ({r.get('status')})")
@@ -473,12 +481,14 @@ def s7(s: Scenario):
     srv, signer = wallet(K[1]["acct"])
     try:
         g0 = gamma_deposit(NETUID, pub(K[1]["gamma_hk"]))["balance"]
+        e0 = coin("base", "ETH", K[1]["acct"].address)
         r = page(signer, "buy", "buy", PARAMS=json.dumps({"netuid": NETUID, "chain": "base", "token": "USDC",
                                                           "amount": "5", "want": "gamma", "coldkey": K[1]["coldkey"],
                                                           "hotkey": K[1]["gamma_hk"]}))
         g1 = gamma_deposit(NETUID, pub(K[1]["gamma_hk"]))["balance"]
         s.chk(r.get("status") == "settled" and g1 > g0,
               f"the page bought {(g1 - g0) / RAO:.6f} Gamma for 5 USDC ({r.get('status') or r.get('error')})")
+        s.chk(coin("base", "ETH", K[1]["acct"].address) == e0, "with one signature: the buyer spent no ETH on gas")
         AWARDS[r["order"]] = order(r["order"])["award"]["locker"]
         a = K[1]["acct"].address
         u0 = coin("bsc", "USDC", a)
@@ -486,9 +496,9 @@ def s7(s: Scenario):
             {"netuid": NETUID, "asset": "tao", "amount": "0.03", "chain": "bsc", "token": "USDC"}))
         s.chk(r.get("status") == "lock done", f"a TAO sale in the page; the tab closed once the TAO was locked "
               f"({r.get('status') or r.get('error')})")
-        r2 = page(signer, "continue", "sell-continue", HASHLOCK=r["hashlock"])
+        r2 = page(signer, "continue", "sell-continue", HASH=r["hash"])
         u1 = coin("bsc", "USDC", a)
-        s.chk(r2.get("status") == "settled" and u1 > u0, f"reopened, the page claimed {(u1 - u0) / 10**decimals('bsc', 'USDC'):.4f} "
+        s.chk(r2.get("status") == "settled" and u1 > u0, f"reopened, the page was paid {(u1 - u0) / 10**decimals('bsc', 'USDC'):.4f} "
               f"USDC on BSC for 0.03 TAO ({r2.get('status') or r2.get('error')})")
         AWARDS[r["order"]] = order(r["order"])["award"]["locker"]
     finally:
@@ -503,61 +513,95 @@ def s8(s: Scenario):
     code, j = agent("walker", "buy", "--netuid", str(NETUID), "--amount", "5", "--coldkey", cold, "--hotkey", hk,
                     "--token", "USDC", "--chain", "arbitrum", "--stop-after-lock", name="buy-walk")
     s.chk(j.get("status") == "counter_locked" and coin("arbitrum", "USDC", a) == before - 5 * 10**6,
-          f"both sides locked; the walker walks away with the secret ({j.get('status')}, order {j.get('order')})")
+          f"both sides locked; the walker walks away with its secret ({j.get('status')}, order {j.get('order')})")
     o = order(j["order"])
-    ids, p, filler = bonds_of(o), H.plan(o), o["award"]["locker"].lower()
+    p, by, bt_id = H.plan(o), o["award"]["by"], H.legs(DEP, o)["counter"]["id"]
     s.note(f"waiting out the deadlines (the buyer's lock lasts {p['customer_life']} s)")
 
     def finish():
-        s.chk(bond_to("bittensor", ids["customer"], 3 * p["counter_window"]) == filler,
-              f"the walker's TAO bond went to {o['award']['by']}: it did not reveal in {p['customer_window']} s")
-        s.chk(wait_for(lambda: H.bt_lock(DEP, H.legs(DEP, o)["counter"]["id"])["state"] == "refunded",
-                       p["counter_life"] + 900), f"{o['award']['by']}'s lock went back to it after its deadline")
         s.chk(wait_for(lambda: coin("arbitrum", "USDC", a) == before, p["customer_life"] + 1200),
               "the walker's USDC came back after its deadline (a keeper sent it)")
-        s.chk(bond_to("arbitrum", ids["counter"], 900) == a.lower(),
-              f"{o['award']['by']}'s bond went to the walker: the larger bond pays the smaller")
+        s.chk(wait_for(lambda: H.bt_lock(DEP, bt_id)["state"] == "refunded", p["margin"] + p["safe"] + 1200),
+              f"{by}'s lock went back to it after its deadline: it lost only time")
         st = wait_order(j["order"], DONE, 600)
         s.chk(st.get("status") == "refunded", f"the gateway marks the order {st.get('status')}")
+        s.chk(strikes().get(a.lower(), 0) >= 1,
+              f"the gateway counts a strike against the walker ({strikes().get(a.lower(), 0)})")
     return finish
 
 
-def s9(s: Scenario):
+def filler_x(s: Scenario, flag: str):
+    """filler-x, a miner that quotes the best price and fails as `flag` says."""
     fx = evm_key(f"{P}-filler-x")
     ensure_hotkey(f"{P}-miners", "filler-x")
     unstruck(fx.address, "filler-x")
-    log = (RUN / "filler-x.log").open("w")
-    proc = subprocess.Popen([PY, "services/hl_filler.py", "--name", f"{P}-filler-x", "--spread-bps", "-300",
-                             "--bond-then-walk", "--register", "--hotkey", f"{P}-miners/filler-x"],
+    log = (RUN / f"filler-x{flag}.log").open("w")
+    proc = subprocess.Popen([PY, "services/hl_filler.py", "--name", f"{P}-filler-x", "--spread-bps", "-300", flag,
+                             "--register", "--hotkey", f"{P}-miners/filler-x"],
                             cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    uid = wait_for(lambda: identity.uid_of(fx.address), 600)
+    if uid is None:
+        proc.terminate()
+    s.chk(uid is not None, f"filler-x is a miner (UID {uid}); it quotes the best price ({flag})")
+    time.sleep(15)  # it is heard by the gateway
+    return fx, proc
+
+
+def s9(s: Scenario):
+    fx, proc = filler_x(s, "--never-lock")
+    a = K[3]["acct"].address
     try:
-        uid = wait_for(lambda: identity.uid_of(fx.address), 600)
-        s.chk(uid is not None, f"filler-x is a miner (UID {uid}); it quotes the best price and never locks")
-        time.sleep(15)  # it is heard by the gateway
-        a = K[3]["acct"].address
-        before = coin("base", "USDC", a)
-        code, j = agent("agent-3", "buy", "--netuid", str(NETUID), "--amount", "5", "--coldkey", K[3]["coldkey"],
-                        "--hotkey", K[3]["gamma_hk"], name="buy-bad-filler")
+        u0 = coin("base", "USDC", a)
+        code, j1 = agent("agent-3", "buy", "--netuid", str(NETUID), "--amount", "5", "--coldkey", K[3]["coldkey"],
+                         "--hotkey", K[3]["gamma_hk"], "--token", "USDC", "--chain", "base", name="buy-unsent")
+        x0 = coin("base", "USDT", a)
+        code, j2 = agent("agent-3", "buy", "--netuid", str(NETUID), "--amount", "5", "--coldkey", K[3]["coldkey"],
+                         "--hotkey", K[3]["gamma_hk"], "--token", "USDT", "--chain", "base", name="buy-bad-filler")
+    finally:
+        proc.terminate()
+        proc.wait(30)
+    o1 = order(j1["order"]) if j1.get("order") else {}
+    won1 = (o1.get("award") or {}).get("by")
+    s.chk(won1 == f"{P}-filler-x" and j1.get("status") == "not_locked" and coin("base", "USDC", a) == u0,
+          f"a signed USDC buy won by filler-x, which never sent it: the USDC never left ({j1.get('status')}, "
+          f"won by {won1})")
+    o2 = order(j2["order"]) if j2.get("order") else {}
+    won2 = (o2.get("award") or {}).get("by")
+    s.chk(won2 == f"{P}-filler-x" and j2.get("status") == "no_counter_lock" and coin("base", "USDT", a) == x0 - 5 * 10**6,
+          f"a USDT buy locked by transaction, won by filler-x, which never locked ({j2.get('status')}, won by {won2})")
+    p = H.plan(o2)
+
+    def finish():
+        st = wait_order(j1["order"], DONE, 600)
+        s.chk(st.get("status") == "no_counter_lock", f"the signed buy's order ends {st.get('status')}")
+        s.chk(wait_for(lambda: coin("base", "USDT", a) == x0, p["customer_life"] + 1200),
+              "agent-3's USDT came back after its deadline")
+        s.chk(coin("base", "USDC", a) == u0, "the lapsed signature never moved agent-3's USDC")
+        s.chk(strikes().get(fx.address.lower(), 0) >= 2,
+              f"the gateway counts strikes against filler-x ({strikes().get(fx.address.lower(), 0)})")
+    return finish
+
+
+def s11(s: Scenario):
+    fx, proc = filler_x(s, "--keep-both")
+    hk = pub(K[2]["gamma_hk"])
+    try:
+        g0 = gamma_deposit(NETUID, hk)["balance"]
+        code, j = agent("agent-2", "buy", "--netuid", str(NETUID), "--amount", "5", "--coldkey", K[2]["coldkey"],
+                        "--hotkey", K[2]["gamma_hk"], "--token", "USDC", "--chain", "base", name="buy-keep-both")
+        g1 = gamma_deposit(NETUID, hk)["balance"]
     finally:
         proc.terminate()
         proc.wait(30)
     o = order(j["order"]) if j.get("order") else {}
-    won = (o.get("award") or {}).get("by")  # an unfilled order has no award
-    s.chk(won == f"{P}-filler-x" and j.get("status") == "no_counter_lock",
-          f"filler-x won and bonded, and never locked; agent-3 had locked ({j.get('status')}, won by {won})")
-    if not won:
-        return
-    ids, p = bonds_of(o), H.plan(o)
-
-    def finish():
-        s.chk(bond_to("bittensor", ids["customer"], 3 * p["counter_window"]) == a.lower(),
-              "agent-3's TAO bond came back to it: no lock was made in time")
-        s.chk(wait_for(lambda: coin("base", "USDC", a) == before, p["customer_life"] + 1200),
-              "agent-3's USDC came back after its deadline")
-        s.chk(bond_to("base", ids["counter"], 900) == a.lower(), "filler-x's bond went to agent-3")
-        s.chk(strikes().get(fx.address.lower(), 0) >= 1,
-              f"the gateway counts a strike against filler-x ({strikes().get(fx.address.lower(), 0)})")
-    return finish
+    won = (o.get("award") or {}).get("by")
+    s.chk(won == f"{P}-filler-x", f"filler-x won agent-2's buy ({won})")
+    s.chk("claimed" in [h["status"] for h in o.get("history", [])],
+          "filler-x took the USDC with both secrets, and stopped there")
+    s.chk(j.get("status") == "delivered" and g1 > g0,
+          f"the published secrets completed filler-x's lock anyway: agent-2 got {(g1 - g0) / RAO:.6f} Gamma "
+          f"({j.get('status')})")
+    settled(s, j["order"], "the keeper-completed buy")
 
 
 def s10(s: Scenario):
@@ -606,8 +650,9 @@ SCENARIOS = {
     "S6": ("the MCP server", s6),
     "S7": ("the website: pages, a buy, a TAO sale in a tab that closes", s7),
     "S8": ("a buyer walks away after the filler locks", s8),
-    "S9": ("a filler bonds and never locks", s9),
+    "S9": ("a filler never locks", s9),
     "S10": ("the validator counts the trades and sets the weights its rules give", s10),
+    "S11": ("a filler takes the coin and never completes: the keeper does", s11),
 }
 
 

@@ -2,7 +2,7 @@
 
 Swap coins on Base, Arbitrum and BNB Chain (USDC, USDT, DAI, ETH, BNB) for TAO, a subnet's alpha, or Gamma credits on Bittensor, and back. You can trade from a shell, a script or an AI agent.
 
-No service ever holds your funds. Each side locks its own funds under the same hash, and each side posts a bond. Your secret opens both locks, and only you hold it until you reveal it. If the other side never locks, your lock refunds after its deadline and their bond pays you.
+No service ever holds your funds. Each side locks its own funds under one hash made from two secrets, yours and the filler's, and neither side can take anything without the other's. Your secret leaves your machine only once the filler's lock for you is checked and final. If the other side never locks, your lock refunds after its deadline. You need only the coin you pay with: no bond, no TAO, and for USDC on Base or Arbitrum no gas at all (one signature).
 
 > **Status: prototype.** This release trades on the network named in `nowdus/network.json` inside the package. Chain ids, contracts and limits will change between releases.
 
@@ -45,15 +45,15 @@ nowdus orders | nowdus order ID | nowdus cancel ID | nowdus trades
 - **Gamma's hotkey.** It must be the coldkey's own hotkey or a new one.
 - **Amounts.** Amounts are in whole units. `--min-out` is in Gamma, alpha or TAO. `--min-amount` is in the coin.
 
-A trade takes about a minute. Fillers, the miners of the subnet, quote on each order for about 2 seconds, and the best quote wins.
+A trade takes a few minutes: each side waits for the other's lock to be final. Fillers, the miners of the subnet, quote on each order for a few seconds, and the best quote wins.
 
 ## If something stops
 
 Before anything is locked, each trade is written with its secret to `~/.nowdus/trades`. The files there are readable only by you.
 
 - **Finish a trade.** If the tool or the machine stops, `nowdus resume ID` finishes the trade.
-- **Run the keeper.** Run `nowdus keeper` alongside your agent. It refunds this key's expired locks and collects bonds owed to it, even when nothing else is running.
-- **Keep the journal.** Keep each file until its trade has ended. Without the secret, a trade can't finish: your lock refunds after its deadline, and your bond pays the filler.
+- **Run the keeper.** Run `nowdus keeper` alongside your agent. It completes this key's trades from published secrets and refunds its expired locks, even when nothing else is running.
+- **Keep the journal.** Keep each file until its trade has ended. Without the secret, a trade can't finish, and every lock refunds after its deadline.
 
 ## Use it from an agent (MCP)
 

@@ -493,7 +493,8 @@ def main() -> None:
     # restart and with no one else's keeper running. It sends with the same locks as the fills.
     own = Keeper(f"{NAME}-keeper", key, dep, only={key.address, hx(mirror)},
                  send_locks={"bittensor": send_lock["bt"], **{c: send_lock[c] for c in OUTSIDE}})
-    threading.Thread(target=own.run, daemon=True).start()
+    if not opt.keep_both:  # the failure test: once it has the coin, nothing of it acts again
+        threading.Thread(target=own.run, daemon=True).start()
     ensure_uid()
     checked = time.time()
     while True:

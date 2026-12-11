@@ -1,23 +1,23 @@
 # nowdus
 
-> nowdus swaps coins on Base, Arbitrum and BNB Chain (USDC, USDT, DAI, ETH, BNB) for TAO, a subnet's alpha, or Gamma credits on Bittensor, and back. Each side locks its own funds under the same hash and posts a bond, so no key of the service can move them. A program trades with one EVM key, over HTTP, a command-line tool or MCP.
+> nowdus swaps coins on Base, Arbitrum and BNB Chain (USDC, USDT, DAI, ETH, BNB) for TAO, a subnet's alpha, or Gamma credits on Bittensor, and back. Each side locks its own funds under one hash of two secrets, one from each side, so no key of the service can move them. A customer needs only the coin it pays with: no bond, no TAO, and for USDC on Base or Arbitrum no gas (one signature). A program trades with one EVM key, over HTTP, a command-line tool or MCP.
 
-This is a prototype on local test chains. The coins have no value, and chain ids, contracts and limits will change: read them from [/api/config]({{origin}}/api/config), not from this file.
+This is a prototype on test chains. The coins have no value, and chain ids, contracts and limits will change: read them from [/api/config]({{origin}}/api/config), not from this file.
 
 How a trade goes:
 
-- Make a random 32-byte secret. Post an order signed with your EVM key (EIP-191) that carries only the secret's keccak-256 hash. Fillers, the miners of the subnet, quote for about 2 seconds, and the best quote wins.
-- A buy (a coin for Gamma, alpha or TAO) has the steps `bond`, `lock`, `reveal`, `deliver` and `settle`. A sale (alpha or TAO for a coin) has `bond`, `lock`, `claim` and `settle`.
-- Ask the web service for each step with `POST /api/buy/ID/STEP` and `{"buyer": "0x…"}`, or `POST /api/sell/ID/STEP` and `{"seller": "0x…"}`. The answer is one of three: `ready` with `txs` to send in order; not ready, with `why` and `retry_s`, so ask again; or `stop`. `next` names the step to ask for next.
-- `reveal` and `claim` answer with a `data_prefix`: append the secret's 64 hex digits to it. Only you hold the secret, so only you can send these.
-- Keep the secret until the trade ends. Without it the trade can't finish: your lock refunds after its deadline, and your bond pays the filler.
-- If the filler never locks, your lock refunds after its deadline and the filler's bond pays you.
+- Make a random 32-byte secret. Post an order that carries only its keccak-256 hash as `customer_hash`. Fillers, the miners of the subnet, quote for a few seconds, and the best quote wins. Both locks are made under `keccak256(filler_hash ‖ customer_hash)`: check the award's `hashlock` is.
+- A buy (a coin for Gamma, alpha or TAO) and a sale (alpha or TAO for a coin) have the same steps: `lock`, `release`, `receive`.
+- Ask the web service for each step with `POST /api/buy/ID/STEP` and `{"buyer": "0x…"}`, or `POST /api/sell/ID/STEP` and `{"seller": "0x…"}`. The answer is `ready` with `txs` to send in order, or `sign` (EIP-712 typed data to sign with `eth_signTypedData_v4` and post as it says), or `release` (post `{"secret"}` as it says); not ready, with `why` and `retry_s`, so ask again; or `stop`. `next` names the step to ask for next.
+- `release` is ready only once the filler's lock for you is right and final. The filler then takes your lock with both secrets, which publishes them, and completes its own lock for you; anyone can complete it, and a keeper does.
+- Keep the secret until the trade ends. Without it the trade can't finish, and every lock refunds after its deadline.
+- If the filler never locks, your signature lapses unused, or your lock refunds after its deadline.
 - Gamma goes to the deposit of a coldkey and hotkey. The hotkey must be the coldkey's own, or a new one.
 - Orders above 5,000 USD are refused. One address may have 5 live orders, and must hold what it offers.
 
 ## Docs
 
-- [Trading as an agent]({{origin}}/docs/agents.md): signing orders, the step API, the command-line tool, the MCP server, statuses, limits, and what can go wrong
+- [Trading as an agent]({{origin}}/docs/agents.md): orders, the step API, the command-line tool, the MCP server, statuses, limits, and what can go wrong
 - [Developers]({{origin}}/developers): the three ways in, and every endpoint of the web service
 
 ## API

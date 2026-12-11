@@ -9,7 +9,7 @@
       </div>
       <div class="hero-note">
         <span>{{icon:shield}} No custody</span>
-        <span>{{icon:lock}} Bonded fillers</span>
+        <span>{{icon:lock}} No bonds, no extra coins</span>
         <span>{{icon:bot}} Built for agents</span>
       </div>
     </div>
@@ -62,22 +62,22 @@
         <span class="traveller"></span>
         <div class="key-badge">
           <div class="disc"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="13" cy="20" r="7.5" fill="none" stroke="#ff5a1f" stroke-width="4"/><path d="M20.5 20H36M30 20v6.5M35 20v4.5" fill="none" stroke="#ff5a1f" stroke-width="4" stroke-linecap="round"/></svg></div>
-          <span>One secret, made in your browser</span>
+          <span>Your secret, made in your browser</span>
         </div>
       </div>
       <div class="slip">
         <div class="slip-top"><span class="slip-chain" id="r-bt-chain"></span><span class="pill good">Checked first</span></div>
         <div class="slip-amt"><svg class="padlock" viewBox="0 0 34 34" aria-hidden="true"><path d="M10.5 15v-4.2a6.5 6.5 0 0 1 13 0V15" fill="none" stroke="#0b0d12" stroke-width="3" stroke-linecap="round"/><rect x="6" y="14" width="22" height="17" rx="5" fill="#0b0d12"/><path d="M6 19a5 5 0 0 1 5-5h12a5 5 0 0 1 5 5z" fill="#2a2e38"/><circle cx="17" cy="21.6" r="2.4" fill="#fff"/><rect x="15.9" y="22.4" width="2.2" height="4.6" rx="1.1" fill="#fff"/></svg><span id="r-bt-amt">95.21 Gamma</span></div>
-        <div class="slip-row"><span>Delivers</span><span>to your coldkey, with the secret</span></div>
-        <div class="slip-row"><span>Bond</span><span>pays you if the filler walks away</span></div>
+        <div class="slip-row"><span>Delivers</span><span>to your coldkey, with both secrets</span></div>
+        <div class="slip-row"><span>Outlasts</span><span>your lock, so it can always complete</span></div>
         <div class="slip-hash"><span>hash</span><b>0x9f2c…71be</b></div>
       </div>
     </div>
     <ol class="stations">
-      <li><h3>Sign</h3><p>Your wallet signs the order. The secret stays in this browser.</p></li>
-      <li><h3>Match</h3><p>Miners quote for a few seconds. The best price wins and posts a bond.</p></li>
-      <li><h3>Lock</h3><p>You lock your coin, then the filler locks yours on Bittensor under the same hash.</p></li>
-      <li class="secret"><h3>Reveal</h3><p>When the filler's lock checks out, you reveal the secret and receive. Your bond comes back.</p></li>
+      <li><h3>Match</h3><p>Miners quote for a few seconds. The best price wins. Your secret stays in this browser.</p></li>
+      <li><h3>Sign</h3><p>One signature locks your USDC; the filler sends it and pays the gas.</p></li>
+      <li><h3>Lock</h3><p>The filler locks yours on Bittensor under the same hash, for longer than your lock.</p></li>
+      <li class="secret"><h3>Receive</h3><p>Once its lock checks out, your secret goes to the filler, which completes the trade to you.</p></li>
     </ol>
   </div>
 </section>
@@ -88,9 +88,10 @@
       <h2 class="h2">Nobody holds your funds, not even us</h2>
       <p class="lead">The service builds transactions and checks the other side. It has no key that can move a customer's coins, and your wallet signs every step.</p>
       <ul class="check-list">
-        <li>{{icon:check}}<span><strong>Your coin waits in a lock you set.</strong> Only the secret your browser made can open it.</span></li>
-        <li>{{icon:check}}<span><strong>Both sides post bonds.</strong> A side that walks away after the other locked pays it.</span></li>
-        <li>{{icon:check}}<span><strong>Checked before you reveal.</strong> Amount, recipient, deadline and finality of the filler's lock.</span></li>
+        <li>{{icon:check}}<span><strong>Your coin waits in a lock you set.</strong> It opens only with your secret and the filler's together, and pays only the filler named in it.</span></li>
+        <li>{{icon:check}}<span><strong>Only the coin you pay with.</strong> No bond, no TAO, and for USDC no gas: one signature.</span></li>
+        <li>{{icon:check}}<span><strong>Checked before your secret leaves.</strong> Amount, recipient, deadline and finality of the filler's lock.</span></li>
+        <li>{{icon:check}}<span><strong>Taking yours completes theirs.</strong> The filler can take your coin only by publishing both secrets, and its lock outlasts yours so anyone can complete it for you.</span></li>
         <li>{{icon:check}}<span><strong>Small contracts.</strong> The two lock contracts are short enough to review line by line.</span></li>
       </ul>
     </div>
@@ -98,11 +99,12 @@
       <table class="whatif">
         <thead><tr><th>If this happens</th><th>Then</th></tr></thead>
         <tbody>
-          <tr><td>The filler never locks</td><td>Your lock refunds to you after its deadline, and the filler's bond pays you.</td></tr>
-          <tr><td>The filler's lock is wrong</td><td>The page stops before you reveal. Nothing of yours moves, and your lock refunds.</td></tr>
+          <tr><td>The filler never locks</td><td>Your signature lapses unused, or your lock refunds to you after its deadline. The filler gets a strike.</td></tr>
+          <tr><td>The filler's lock is wrong</td><td>Your secret stays in your browser. Your lock refunds to you after its deadline.</td></tr>
+          <tr><td>The filler takes your coin and stops</td><td>The secrets are public then: a keeper completes its lock to you before its deadline.</td></tr>
           <tr><td>The price moves before a match</td><td>Fillers must quote at least the minimum you accepted, or the order goes unfilled.</td></tr>
           <tr><td>You close the tab mid-trade</td><td>The secret is saved in this browser. Open Trade again and press Continue.</td></tr>
-          <tr><td>You walk away after the filler locked</td><td>Its lock refunds to it, and your bond pays it for the wait.</td></tr>
+          <tr><td>You walk away after the filler locked</td><td>Both locks refund after their deadlines. Your address gets a strike.</td></tr>
         </tbody>
       </table>
     </div>
@@ -123,7 +125,7 @@
   <div class="wrap split">
     <div>
       <h2 class="h2">Trade from any program in a few calls</h2>
-      <p class="lead">Post a signed order, then ask for each step. Every answer says what to send next, or why to wait. Your key signs everything; the service never holds one.</p>
+      <p class="lead">Post an order with your secret's hash, then ask for each step. Every answer says what to sign or send next, or why to wait. Your key signs everything; the service never holds one.</p>
       <ul class="check-list">
         <li>{{icon:code}}<span><strong>Step API</strong> over plain HTTP, in any language</span></li>
         <li>{{icon:bot}}<span><strong>MCP server</strong> for agent frameworks</span></li>
@@ -136,14 +138,14 @@
 <pre><span class="c"># the price to beat</span>
 <span class="k">GET</span>  /api/estimate?kind=buy&amp;amount=25&amp;…
 
-<span class="c"># post the order your key signed</span>
+<span class="c"># post the order with your secret's hash</span>
 <span class="k">POST</span> /api/orders
-     <span class="s">{"kind": "pay_in", "hashlock": "0x…", "sig": …}</span>
+     <span class="s">{"kind": "pay_in", "customer_hash": "0x…", …}</span>
 
-<span class="c"># ask for each step and send what it returns</span>
-<span class="k">POST</span> /api/buy/<span class="n">ID</span>/bond   <span class="s">{"buyer": "0x…"}</span>
-<span class="c">#  → {"ready": true, "txs": [...], "next": "lock"}</span>
-<span class="k">POST</span> /api/buy/<span class="n">ID</span>/lock … reveal … deliver … settle</pre>
+<span class="c"># ask for each step and do what it returns</span>
+<span class="k">POST</span> /api/buy/<span class="n">ID</span>/lock   <span class="s">{"buyer": "0x…"}</span>
+<span class="c">#  → {"ready": true, "sign": {typed data}, "next": "release"}</span>
+<span class="k">POST</span> /api/buy/<span class="n">ID</span>/release … receive</pre>
     </div>
   </div>
 </section>
@@ -172,12 +174,12 @@
       <p class="lead">What people ask before their first swap.</p>
     </div>
     <div class="faq">
-      <details><summary>Can nowdus take my funds?{{icon:plus}}</summary><div class="a">No. Your coin sits in a hash lock that only the secret your browser made can open, and only the filler named in the lock can receive it. If the trade does not finish, the lock refunds to you after its deadline.</div></details>
-      <details><summary>What happens if I close the tab mid-trade?{{icon:plus}}</summary><div class="a">The secret is kept in this browser's storage. Open the Trade page again with the same wallet and press Continue next to the trade. Finish before the deadline: if you never reveal, your bond pays the filler.</div></details>
-      <details><summary>What is the bond?{{icon:plus}}</summary><div class="a">Both sides post a small bond when the order is matched; yours is 1% of the trade. It comes back when the trade settles. A side that walks away after the other locked pays it to that side, so nobody can tie up your funds for free.</div></details>
-      <details><summary>What does it cost?{{icon:plus}}</summary><div class="a">A 0.5% fee on the coin side, the filler's spread, which competition keeps small, and gas on each chain. The page shows what the pool gives now and the least you accept before you sign.</div></details>
+      <details><summary>Can nowdus take my funds?{{icon:plus}}</summary><div class="a">No. Your coin sits in a hash lock that opens only with your secret and the filler's together, and only the filler named in the lock can receive it. Your secret leaves your browser only once the filler's lock for you is checked and final. If the trade does not finish, the lock refunds to you after its deadline.</div></details>
+      <details><summary>What happens if I close the tab mid-trade?{{icon:plus}}</summary><div class="a">The secret is kept in this browser's storage. Open the Trade page again with the same wallet and press Continue next to the trade. If you never finish, every lock refunds after its deadline: nothing is lost.</div></details>
+      <details><summary>Do I need TAO or a bond?{{icon:plus}}</summary><div class="a">No. You need only the coin you pay with. Buying with USDC on Base or Arbitrum is one signature, and the filler pays the gas; other coins need a little of the chain's own coin for gas. You never post a bond.</div></details>
+      <details><summary>What does it cost?{{icon:plus}}</summary><div class="a">A 0.5% fee on the coin side and the filler's spread, which competition keeps small. Fillers pay the gas on the chain you receive on, and on yours too for a signed USDC lock. The page shows what the pool gives now and the least you accept before you sign.</div></details>
       <details><summary>What is Gamma?{{icon:plus}}</summary><div class="a">Gamma is a credit some subnets accept for their services. Buying Gamma deposits it for your coldkey and hotkey on that subnet, and your hotkey spends it. Each subnet turns Gamma on or off.</div></details>
-      <details><summary>Is this live on mainnet?{{icon:plus}}</summary><div class="a">Not yet. This site runs on a local test network with test coins. Addresses, chains and limits will change before launch.</div></details>
+      <details><summary>Is this live on mainnet?{{icon:plus}}</summary><div class="a">Not yet. This site runs on test networks with test coins. Addresses, chains and limits will change before launch.</div></details>
     </div>
   </div>
 </section>
