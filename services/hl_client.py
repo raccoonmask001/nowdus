@@ -106,7 +106,7 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
     _bond(rec, acct, dep, legs["counter"], a["bonds"]["customer"], p["customer_window"],
           H.bt_now() + p["lock_by"], "buyer")
     ok = H.wait(lambda: H.check_bond(dep, legs["customer"], a["bonds"]["counter"] * 9 // 10, p["counter_window"],
-                                     H.base_now(chain) + 2) is None, p["step"], 0.3)
+                                     H.base_now(chain) + 2) is None, p["step"], 1)
     if not ok:
         return {**rec, "status": "no_counter_bond",
                 "error": H.check_bond(dep, legs["customer"], 0, p["counter_window"], 0)}
@@ -134,7 +134,7 @@ def _finish_buy(acct, dep: dict, rec: dict, o: dict, s: bytes, reveal: bool = Tr
     # 4. The other side's lock, checked on Bittensor by the buyer itself, in a final block.
     bt_id = legs["counter"]["id"]
     rec["bt_lock"] = hx(bt_id)
-    if not H.wait(lambda: H.bt_lock(dep, bt_id)["state"] != "none", p["lock_by"], 0.3):
+    if not H.wait(lambda: H.bt_lock(dep, bt_id)["state"] != "none", p["lock_by"], 1):
         return {**rec, "status": "no_counter_lock"}
     err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["safe"], deadline - p["margin"]) or H.bond_binds(dep, legs["counter"])
     if not err and not H.wait_final(dep, "bittensor", bt_id, p["customer_window"]):
@@ -169,7 +169,7 @@ def _deliver(acct, dep: dict, rec: dict, bt_id: bytes) -> dict:
     _settle_own_bond(rec, acct, dep)
     # anyone may deliver: the filler or a keeper may have been first, in a block the node we ask
     # has not shown yet; look for a few blocks before calling it failed
-    d, end = H.delivery(dep, bt_id), time.time() + (0 if rc["status_ok"] else 40)
+    d, end = H.delivery(dep, bt_id), time.time() + 40
     while not d and time.time() < end:
         time.sleep(4)
         d = H.delivery(dep, bt_id)
@@ -218,7 +218,7 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
     _bond(rec, payout, dep, legs["counter"], a["bonds"]["customer"], p["customer_window"],
           H.base_now(chain) + p["lock_by"], "seller")
     ok = H.wait(lambda: H.check_bond(dep, legs["customer"], a["bonds"]["counter"] * 9 // 10, p["counter_window"],
-                                     H.bt_now() + 2) is None, p["step"], 0.3)
+                                     H.bt_now() + 2) is None, p["step"], 1)
     if not ok:
         return {**rec, "status": "no_counter_bond", "error": H.check_bond(dep, legs["customer"], 0, p["counter_window"], 0)}
 
@@ -252,7 +252,7 @@ def _finish_sell(payout, dep: dict, rec: dict, o: dict, s: bytes, claim: bool = 
     # 4. The filler's coin lock, checked by the seller itself, in a final block; then claim it.
     base_id = legs["counter"]["id"]
     rec["base_lock"] = hx(base_id)
-    if not H.wait(lambda: H.base_lock(dep, base_id, chain)["exists"], p["lock_by"], 0.3):
+    if not H.wait(lambda: H.base_lock(dep, base_id, chain)["exists"], p["lock_by"], 1):
         return {**rec, "status": "no_counter_lock"}
     err = H.check_base_lock(dep, base_id, payout.address, token, a["amount"], h, p["safe"], chain=chain)
     if not err and H.base_lock(dep, base_id, chain)["deadline"] > deadline - p["margin"]:
@@ -351,14 +351,14 @@ class MatchServer:
             rec.update(status="not_locked", error=risk)
             return
         ok = H.wait(lambda: H.check_bond(dep, legs["counter"], a["bonds"]["customer"] * 9 // 10, p["customer_window"],
-                                         H.bt_now() + p["step"]) is None, p["step"], 0.3)
+                                         H.bt_now() + p["step"]) is None, p["step"], 1)
         if not ok:
             rec.update(status="no_customer_bond", error=H.check_bond(dep, legs["counter"], 0, p["customer_window"], 0))
             return
         _bond(rec, self.payout, dep, legs["customer"], a["bonds"]["counter"], p["counter_window"],
               H.base_now(chain) + 2 * p["step"], "seller")
         base_id = legs["customer"]["id"]
-        if not H.wait(lambda: H.base_lock(dep, base_id, chain)["exists"], 2 * p["step"], 0.3):
+        if not H.wait(lambda: H.base_lock(dep, base_id, chain)["exists"], 2 * p["step"], 1):
             rec.update(status="not_locked")
             return
         err = H.check_base_lock(dep, base_id, self.payout.address, o["token"], o["amount"], h,

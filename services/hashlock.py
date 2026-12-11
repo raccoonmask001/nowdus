@@ -161,8 +161,10 @@ def bt_now() -> int:
 
 
 def base_lock(dep: dict, lid: bytes, chain: str = "base") -> dict:
-    payer, deadline, settled, payee, locked_at, token, claimed_at, amount, h = OUTSIDE[chain].call(
-        escrow(dep, chain), "locks(bytes32)", (b32(lid),), BASE_LOCK)
+    r = OUTSIDE[chain].call(escrow(dep, chain), "locks(bytes32)", (b32(lid),), BASE_LOCK)
+    if r is None:  # locks() never reverts: the node did not answer
+        raise RuntimeError(f"could not read the lock on {chain}")
+    payer, deadline, settled, payee, locked_at, token, claimed_at, amount, h = r
     return {"exists": int(payer, 16) != 0, "payer": payer.lower(), "deadline": deadline, "settled": settled,
             "payee": payee.lower(), "locked_at": locked_at, "token": symbol_of(dep, token, chain),
             "token_address": token.lower(), "claimed_at": claimed_at, "amount": amount, "hashlock": h}
@@ -170,6 +172,8 @@ def base_lock(dep: dict, lid: bytes, chain: str = "base") -> dict:
 
 def bt_lock(dep: dict, lid: bytes) -> dict:
     r = BT.call(dep["hashpayin"], "locks(bytes32)", (b32(lid),), BT_LOCK)
+    if r is None:  # locks() never reverts: the node did not answer
+        raise RuntimeError("could not read the lock on Bittensor")
     keys = ("kind", "state", "netuid", "locker", "deadline", "amount", "min_gamma", "revealed_at", "locked_at",
             "hashlock", "coldkey", "hotkey", "stake_hotkey")
     d = dict(zip(keys, r))
@@ -398,7 +402,10 @@ def want_bt(o: dict) -> dict:
 def wait(fn, timeout: float, every: float = 0.5):
     end = time.time() + timeout
     while time.time() < end:
-        r = fn()
+        try:
+            r = fn()
+        except (RuntimeError, OSError):  # a read that failed (a busy public node): not yet, ask again
+            r = None
         if r:
             return r
         time.sleep(every)
