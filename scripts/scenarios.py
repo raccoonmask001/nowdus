@@ -371,11 +371,11 @@ def s2(s: Scenario):
 def s3(s: Scenario):
     a = K[1]["acct"].address
     e0, g0 = coin("base", "ETH", a), gamma_deposit(NETUID, pub(K[1]["gamma_hk"]))["balance"]
-    code, j = agent("agent-1", "buy", "--netuid", str(NETUID), "--amount", "0.002", "--coldkey", K[1]["coldkey"],
+    code, j = agent("agent-1", "buy", "--netuid", str(NETUID), "--amount", "0.003", "--coldkey", K[1]["coldkey"],
                     "--hotkey", K[1]["gamma_hk"], "--token", "ETH", "--chain", "base", name="buy-eth")
     e1, g1 = coin("base", "ETH", a), gamma_deposit(NETUID, pub(K[1]["gamma_hk"]))["balance"]
     s.chk(j.get("status") == "delivered" and g1 > g0 and e0 - e1 >= 2 * 10**15,
-          f"agent-1 paid {(e0 - e1) / 1e18:.6f} ETH (0.002 and gas) for {(g1 - g0) / RAO:.6f} Gamma ({j.get('status')})")
+          f"agent-1 paid {(e0 - e1) / 1e18:.6f} ETH (0.003 and gas) for {(g1 - g0) / RAO:.6f} Gamma ({j.get('status')})")
     settled(s, j["order"], "ETH for Gamma")
 
 
@@ -409,7 +409,7 @@ def s4(s: Scenario):
 
 def s5(s: Scenario):
     g0 = gamma_deposit(NETUID, pub(K[1]["gamma_hk"]))["balance"]
-    code, j = agent("agent-1", "buy", "--netuid", str(NETUID), "--amount", "3", "--coldkey", K[1]["coldkey"],
+    code, j = agent("agent-1", "buy", "--netuid", str(NETUID), "--amount", "5", "--coldkey", K[1]["coldkey"],
                     "--hotkey", K[1]["gamma_hk"], "--stop-after-lock", name="buy-crash")
     s.chk(j.get("status") == "counter_locked", f"a buy stopped once the filler had locked ({j.get('status')})")
     code, r = agent("agent-1", "resume", j["order"], name="buy-resume")
@@ -448,11 +448,11 @@ def s6(s: Scenario):
         s.chk(not est["isError"] and est["structuredContent"].get("pool_out", 0) > 0,
               f"estimate: 10 USD buys {est['structuredContent'].get('pool_out')} Gamma")
         g0 = gamma_deposit(NETUID, pub(K[3]["gamma_hk"]))["balance"]
-        b = m.tool("buy", {"netuid": NETUID, "amount": "3", "coldkey": K[3]["coldkey"], "hotkey": K[3]["gamma_hk"]})
+        b = m.tool("buy", {"netuid": NETUID, "amount": "5", "coldkey": K[3]["coldkey"], "hotkey": K[3]["gamma_hk"]})
         g1 = gamma_deposit(NETUID, pub(K[3]["gamma_hk"]))["balance"]
         st = b.get("structuredContent", {})
         s.chk(not b["isError"] and st.get("status") == "delivered" and g1 > g0,
-              f"bought {(g1 - g0) / RAO:.6f} Gamma for 3 USDC through the tool ({st.get('status')})")
+              f"bought {(g1 - g0) / RAO:.6f} Gamma for 5 USDC through the tool ({st.get('status')})")
     finally:
         rest = m.close()
     secrets_ = journal_secrets()
@@ -474,11 +474,11 @@ def s7(s: Scenario):
     try:
         g0 = gamma_deposit(NETUID, pub(K[1]["gamma_hk"]))["balance"]
         r = page(signer, "buy", "buy", PARAMS=json.dumps({"netuid": NETUID, "chain": "base", "token": "USDC",
-                                                          "amount": "4", "want": "gamma", "coldkey": K[1]["coldkey"],
+                                                          "amount": "5", "want": "gamma", "coldkey": K[1]["coldkey"],
                                                           "hotkey": K[1]["gamma_hk"]}))
         g1 = gamma_deposit(NETUID, pub(K[1]["gamma_hk"]))["balance"]
         s.chk(r.get("status") == "settled" and g1 > g0,
-              f"the page bought {(g1 - g0) / RAO:.6f} Gamma for 4 USDC ({r.get('status') or r.get('error')})")
+              f"the page bought {(g1 - g0) / RAO:.6f} Gamma for 5 USDC ({r.get('status') or r.get('error')})")
         AWARDS[r["order"]] = order(r["order"])["award"]["locker"]
         a = K[1]["acct"].address
         u0 = coin("bsc", "USDC", a)
@@ -500,9 +500,9 @@ def s8(s: Scenario):
     a, cold, hk = w.address, "0x" + mapped_account(w.address).hex(), ensure_hotkey(f"{P}-agents", "walker")
     unstruck(a, "the walker")
     before = coin("arbitrum", "USDC", a)
-    code, j = agent("walker", "buy", "--netuid", str(NETUID), "--amount", "3", "--coldkey", cold, "--hotkey", hk,
+    code, j = agent("walker", "buy", "--netuid", str(NETUID), "--amount", "5", "--coldkey", cold, "--hotkey", hk,
                     "--token", "USDC", "--chain", "arbitrum", "--stop-after-lock", name="buy-walk")
-    s.chk(j.get("status") == "counter_locked" and coin("arbitrum", "USDC", a) == before - 3 * 10**6,
+    s.chk(j.get("status") == "counter_locked" and coin("arbitrum", "USDC", a) == before - 5 * 10**6,
           f"both sides locked; the walker walks away with the secret ({j.get('status')}, order {j.get('order')})")
     o = order(j["order"])
     ids, p, filler = bonds_of(o), H.plan(o), o["award"]["locker"].lower()
@@ -536,7 +536,7 @@ def s9(s: Scenario):
         time.sleep(15)  # it is heard by the gateway
         a = K[3]["acct"].address
         before = coin("base", "USDC", a)
-        code, j = agent("agent-3", "buy", "--netuid", str(NETUID), "--amount", "3", "--coldkey", K[3]["coldkey"],
+        code, j = agent("agent-3", "buy", "--netuid", str(NETUID), "--amount", "5", "--coldkey", K[3]["coldkey"],
                         "--hotkey", K[3]["gamma_hk"], name="buy-bad-filler")
     finally:
         proc.terminate()

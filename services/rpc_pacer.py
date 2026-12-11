@@ -117,13 +117,21 @@ class Pacer:
                 return
             time.sleep((1 - self.tokens) / self.rate)
 
-    def _post(self, body: list) -> list:
+    def _post(self, body: list) -> list | dict:
         data = json.dumps(body).encode()
         for i in range(8):
             try:
                 req = urllib.request.Request(self.upstream, data, HEADERS)
                 with urllib.request.urlopen(req, timeout=60) as r:
-                    return json.load(r)
+                    got = json.load(r)
+                if isinstance(got, dict):  # one answer for the whole batch: the node refused it
+                    self.stats["batch refused"] += 1
+                    log(NAME, f"the node refused a batch of {len(body)}: {json.dumps(got)[:300]}")
+                    if any(w in json.dumps(got).lower() for w in ("rate", "too many", "limit")) and i < 7:
+                        self.tokens = 0
+                        time.sleep(min(5 * 2 ** i, 60))
+                        continue
+                return got
             except urllib.error.HTTPError as e:
                 if e.code not in (429, 502, 503, 504):
                     raise
@@ -156,7 +164,8 @@ class Pacer:
             except Exception as e:  # noqa: BLE001 - every caller gets the error
                 by_id, err = {}, str(e)
             else:
-                err = "rpc pacer: the node's answer had no entry for this call"
+                err = (f"rpc pacer: the node refused the batch: {json.dumps(got.get('error', got))[:200]}"
+                       if isinstance(got, dict) else "rpc pacer: the node's answer had no entry for this call")
             self.stats["batches sent"] += 1
             self.stats["calls sent"] += len(body)
             for n, g in enumerate(groups):

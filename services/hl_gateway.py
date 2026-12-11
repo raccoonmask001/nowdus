@@ -51,7 +51,7 @@ import subnets
 from common import CONFIG, STATE_DIR, JsonServer, b32, hx, log, signer
 from eth_utils import to_checksum_address
 
-from nowdus import BT, WEI_PER_RAO, mapped_account, sim_mint_gamma_with_stake, stake_of
+from nowdus import BT, WEI_PER_RAO, mapped_account, sim_mint_gamma, sim_mint_gamma_with_stake, stake_of
 
 NAME = "hl-gateway"
 STATE_FILE = STATE_DIR / "hl-gateway-orders.json"
@@ -228,6 +228,12 @@ def create(_m, b: dict):
     risk = subnets.order_risk(o)
     if risk:
         return 400, {"error": f"{risk}; try TAO or Gamma, or later"}
+    if kind == "pay_in" and o["want"] == "gamma":
+        # the chain mints no Gamma from a few cents of TAO (AmountTooLow): no filler could fill it
+        rao = H.usd_to_rao(usd * (10_000 - CONFIG["escrow"]["fee_bps"]) // 10_000)
+        if not sim_mint_gamma(netuid, rao):
+            return 400, {"error": f"too small: {usd / 1e6:,.2f} USD is {rao / 1e9:.4f} TAO, and subnet {netuid} mints "
+                                  "no Gamma from that little now; order a bigger amount"}
     with mu:
         live = sum(1 for x in orders.values() if (x.get("buyer") or x.get("seller")) == who and x["status"] not in DONE)
     if live >= MAX_OPEN:
