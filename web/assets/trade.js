@@ -108,8 +108,8 @@ function renderRecipient() {
   $("#coldkey").placeholder = h ? `${short(h.coldkey, 6)} (your wallet's account)` : "your wallet's own Bittensor account";
   if (buying && S.want === "gamma") {
     $("#hotkey-label").textContent = "Your hotkey";
-    $("#hotkey").placeholder = "5… your registered hotkey on this subnet";
-    $("#hotkey-hint").textContent = `Needed for Gamma: your own hotkey on subnet ${S.netuid}, owned by the coldkey above. It spends the Gamma.`;
+    $("#hotkey").placeholder = "5… your hotkey (no registration needed)";
+    $("#hotkey-hint").textContent = `Needed for Gamma: a hotkey you hold, new or already the coldkey's. It need not be registered on subnet ${S.netuid}; it is the key that spends the Gamma at the subnet's services.`;
   } else if (buying && S.want === "alpha") {
     $("#hotkey-label").textContent = "Stake on hotkey";
     subnet(S.netuid).then((s) => {
