@@ -134,6 +134,7 @@ def score_now(name: str, fillers: dict) -> dict:
 
 
 def fill_by_hash(r: dict, h: str) -> dict:
+    """A trade's fill, by its lock hash (the award's, from both secrets' hashes)."""
     return next(f for f in r["fills"] if f["hashlock"] == h)
 
 
@@ -200,7 +201,7 @@ def honest(k: dict, buyer_cold: bytes, buyer_hk: bytes, buyer_hk_name: str, fill
         "buyer's Gamma")
 
     r = score_now("honest, before the buyer spends", fillers)
-    f1, f2, f3 = (fill_by_hash(r, recs[n]["secret_hash"]) for n in ("H1", "H2", "H3"))
+    f1, f2, f3 = (fill_by_hash(r, recs[n]["o"]["hashlock"]) for n in ("H1", "H2", "H3"))
     chk(f2["credit"] == 0 and f1["credit"] == f3["credit"] == score_hl.SCORING["unspent_credit"],
         "before any spend: the cash-out has no credit, the Gamma pay-ins the unspent credit")
     section("honest: the buyer spends all the Gamma from H1 and H3")
@@ -209,7 +210,7 @@ def honest(k: dict, buyer_cold: bytes, buyer_hk: bytes, buyer_hk_name: str, fill
     spend("buyer", buyer_hk_name, amount)
     chk(before - gamma_deposit(NETUID, buyer_hk)["balance"] == amount, f"the buyer spent {amount / RAO:.4f} Gamma")
     r = score_now("honest, after the buyer spends", fillers)
-    f1, f2, f3 = (fill_by_hash(r, recs[n]["secret_hash"]) for n in ("H1", "H2", "H3"))
+    f1, f2, f3 = (fill_by_hash(r, recs[n]["o"]["hashlock"]) for n in ("H1", "H2", "H3"))
     share = f3["alpha_burned"] / RAO / f2["alpha_received"]
     chk(f1["credit"] == 1 and f3["credit"] == 1, "both Gamma pay-ins now have full credit")
     chk(abs(f2["anchored_share"] - share) < 1e-6 and 0 < share < 1 and f2["credit"] == 0,
@@ -278,7 +279,7 @@ def attack(k: dict, rho: float, fillers: dict, buyer_cold: bytes, buyer_hk: byte
     settle(rec, "W1")
     T.wait_for("filler-w to record the alpha", lambda: f"took the alpha for {rec['order']}" in
                 (RUN / "filler-w.log").read_text())
-    wash["W1"] = {"hash": rec["secret_hash"], "cost_usd": step_cost("W1")}
+    wash["W1"] = {"hash": rec["o"]["hashlock"], "cost_usd": step_cost("W1")}
 
     section("W2 a real buyer's Gamma pay-in, filled from the W1 alpha; the buyer spends the Gamma")
     rec = C.buy(k["buyer3"], NETUID, 50 * USDC, buyer_cold, buyer_hk)
@@ -286,19 +287,19 @@ def attack(k: dict, rho: float, fillers: dict, buyer_cold: bytes, buyer_hk: byte
     chk(o["award"]["lock_kind"] == "alpha_to_gamma", "W2: filler-w burned the W1 alpha into the real buyer's Gamma")
     g = gamma_deposit(NETUID, buyer_hk)["balance"]
     spend("buyer", buyer_hk_name, g)
-    steps["W2"] = {"real_customer": True, "hash": rec["secret_hash"]}
+    steps["W2"] = {"real_customer": True, "hash": rec["o"]["hashlock"]}
     step_cost("W2 (a real customer's fill, not a wash)")
 
     section("W3 wash Gamma pay-in into its own deposit, then it spends that Gamma")
     rec = C.buy(w2, NETUID, 50 * USDC, k["wash_cold"], k["wash_hk"])
     settle(rec, "W3")
     spend("wash", k["wash_hk_name"], gamma_deposit(NETUID, k["wash_hk"])["balance"])
-    wash["W3"] = {"hash": rec["secret_hash"], "cost_usd": step_cost("W3")}
+    wash["W3"] = {"hash": rec["o"]["hashlock"], "cost_usd": step_cost("W3")}
 
     section(f"W4 wash alpha pay-in on subnet {plain} (no Gamma)")
     rec = C.buy(w2, plain, 50 * USDC, mapped_account(w2.address), plain_hk)
     settle(rec, "W4")
-    wash["W4"] = {"hash": rec["secret_hash"], "cost_usd": step_cost("W4")}
+    wash["W4"] = {"hash": rec["o"]["hashlock"], "cost_usd": step_cost("W4")}
 
     r = score_now("the attack (default scoring: cash-outs score nothing by themselves)", fillers)
     ra = score_hl.score(fillers, scoring={"cash_out_credit": "anchored"})
