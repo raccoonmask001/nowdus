@@ -150,6 +150,7 @@ class Evm:
         # Subtensor charges gas at the block's base fee; the receipt's effectiveGasPrice
         # shows the signed price, which is higher than what the sender pays.
         self.base_fee_only = base_fee_only
+        self.sent: dict[str, int] = {}  # the last nonce this process sent, by address
 
     def rpc(self, method: str, params: list) -> dict:
         return post_json(self.url, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
@@ -219,6 +220,9 @@ class Evm:
         for calls expected to revert: subtensor's eth_estimateGas rejects any revert)."""
         chain_id = int(self.rpc_result("eth_chainId", []), 16)
         nonce = int(self.rpc_result("eth_getTransactionCount", [acct.address, "pending"]), 16)
+        # A public RPC spreads calls over several nodes, and one may not have seen our last
+        # transaction yet: never reuse a nonce this process has sent.
+        nonce = max(nonce, self.sent.get(acct.address, -1) + 1)
         if self.base_fee_only:
             gas_price = int(self.rpc_result("eth_gasPrice", []), 16) * 2
         else:
@@ -235,16 +239,26 @@ class Evm:
             if "error" in est:
                 raise RuntimeError(f"eth_estimateGas: {est['error']}")
             gas = int(int(est["result"], 16) * 1.3)
-        unsigned = {"chainId": chain_id, "nonce": nonce, "gas": gas, "gasPrice": gas_price,
-                    "value": value_wei, "data": data}
-        if to:
-            unsigned["to"] = to_checksum_address(to)
-        signed = Account.sign_transaction(unsigned, acct.key)
-        raw = getattr(signed, "raw_transaction", None) or signed.rawTransaction
-        r = self.rpc("eth_sendRawTransaction", ["0x" + raw.hex()])
-        if "error" in r and "known" not in str(r["error"]).lower():  # known: a retried send that got there
+        for _ in range(4):
+            unsigned = {"chainId": chain_id, "nonce": nonce, "gas": gas, "gasPrice": gas_price,
+                        "value": value_wei, "data": data}
+            if to:
+                unsigned["to"] = to_checksum_address(to)
+            signed = Account.sign_transaction(unsigned, acct.key)
+            raw = getattr(signed, "raw_transaction", None) or signed.rawTransaction
+            r = self.rpc("eth_sendRawTransaction", ["0x" + raw.hex()])
+            err = str(r.get("error", "")).lower()
+            if "nonce too low" in err:  # the node that gave the nonce was behind: take the next one
+                m = re.search(r"next nonce (\d+)", err)
+                nonce = max(nonce + 1, int(m.group(1)) if m else 0)
+                continue
+            if err and "known" not in err:  # known: a retried send that got there
+                raise RuntimeError(f"eth_sendRawTransaction: {r['error']}")
+            break
+        else:
             raise RuntimeError(f"eth_sendRawTransaction: {r['error']}")
         txh = "0x" + keccak(bytes(raw)).hex()
+        self.sent[acct.address] = nonce
         end, pause = time.time() + 120, 0.25
         while time.time() < end:
             rc = self.receipt(txh)
@@ -252,6 +266,7 @@ class Evm:
                 return rc
             time.sleep(pause)
             pause = min(pause * 1.5, 2)  # a public node rate-limits a client that asks too often
+        self.sent.pop(acct.address, None)  # it may have been dropped: let the node say the nonce again
         raise RuntimeError(f"no receipt for {txh}")
 
     def tx(self, acct, to: str, sig: str, args: tuple = (), value_wei: int = 0, gas: int | None = None) -> dict:
