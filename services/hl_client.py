@@ -24,9 +24,9 @@ import hashlock as H
 import subnets
 from common import b32, gateway_url, http, hx, log, post_signed
 
-from chain import BT, OUTSIDE, STAKING, WEI_PER_RAO
+from chain import BT, OUTSIDE, STAKING, WEI_PER_RAO, calldata
 
-GAS_FOR_FAILING_DELIVER = 1_000_000  # so a deliver that would revert is sent and recorded, not refused
+GAS_FOR_FAILING_DELIVER = 3_000_000  # so a deliver that would revert is sent and recorded, not refused
 
 
 def _tx(rec: dict, chain_name: str, name: str, rc: dict) -> dict:
@@ -159,8 +159,13 @@ def _finish_buy(acct, dep: dict, rec: dict, o: dict, s: bytes, reveal: bool = Tr
 
 
 def _deliver(acct, dep: dict, rec: dict, bt_id: bytes) -> dict:
-    rc = _tx(rec, "bittensor", "deliver (buyer)", BT.tx(acct, dep["hashpayin"], "deliver(bytes32)", (bt_id,),
-                                                        gas=GAS_FOR_FAILING_DELIVER))
+    # Estimated: a Gamma mint costs about a million gas on the testnet, more than a fixed limit
+    # that was enough locally. A deliver that would revert cannot be estimated: it is sent with a
+    # high limit, so the attempt is recorded.
+    est = BT.rpc("eth_estimateGas", [{"from": acct.address, "to": dep["hashpayin"],
+                                      "data": "0x" + calldata("deliver(bytes32)", (bt_id,)).hex()}])
+    gas = int(int(est["result"], 16) * 1.3) if est.get("result") else GAS_FOR_FAILING_DELIVER
+    rc = _tx(rec, "bittensor", "deliver (buyer)", BT.tx(acct, dep["hashpayin"], "deliver(bytes32)", (bt_id,), gas=gas))
     _settle_own_bond(rec, acct, dep)
     d = H.delivery(dep, bt_id)  # anyone may deliver: the filler or a keeper may have been first
     if not d:

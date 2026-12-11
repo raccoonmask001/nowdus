@@ -117,8 +117,19 @@ def _ts(chain_name: str, block: int) -> int:
 
 
 def bt_block_at(ts: int) -> int:
-    """The last Bittensor block at or before a timestamp."""
-    lo, hi = 1, BT.block_number()
+    """The last Bittensor block at or before a timestamp. It brackets the answer around a guess at
+    12 s a block, then bisects: a few reads of recent blocks, not two dozen across the whole chain
+    (a public node limits reads of old blocks). Block times only grow, so the answer is the same."""
+    head = BT.block_number()
+    if _ts("bt", head) <= ts:
+        return head
+    guess = min(head, max(1, head - (_ts("bt", head) - ts) // 12))
+    lo, step = max(1, guess - 32), 64
+    while lo > 1 and _ts("bt", lo) > ts:
+        lo, step = max(1, lo - step), step * 2
+    hi, step = min(head, guess + 32), 64
+    while hi < head and _ts("bt", hi) <= ts:
+        hi, step = min(head, hi + step), step * 2
     while lo < hi:
         mid = (lo + hi + 1) // 2
         if _ts("bt", mid) <= ts:
