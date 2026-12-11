@@ -379,11 +379,11 @@ def s2(s: Scenario):
 def s3(s: Scenario):
     a = K[1]["acct"].address
     e0, g0 = coin("base", "ETH", a), gamma_deposit(NETUID, pub(K[1]["gamma_hk"]))["balance"]
-    code, j = agent("agent-1", "buy", "--netuid", str(NETUID), "--amount", "0.003", "--coldkey", K[1]["coldkey"],
+    code, j = agent("agent-1", "buy", "--netuid", str(NETUID), "--amount", "0.0008", "--coldkey", K[1]["coldkey"],
                     "--hotkey", K[1]["gamma_hk"], "--token", "ETH", "--chain", "base", name="buy-eth")
     e1, g1 = coin("base", "ETH", a), gamma_deposit(NETUID, pub(K[1]["gamma_hk"]))["balance"]
-    s.chk(j.get("status") == "delivered" and g1 > g0 and e0 - e1 >= 2 * 10**15,
-          f"agent-1 paid {(e0 - e1) / 1e18:.6f} ETH (0.003 and gas) for {(g1 - g0) / RAO:.6f} Gamma ({j.get('status')})")
+    s.chk(j.get("status") == "delivered" and g1 > g0 and e0 - e1 >= 8 * 10**14,
+          f"agent-1 paid {(e0 - e1) / 1e18:.6f} ETH (0.0008 and gas) for {(g1 - g0) / RAO:.6f} Gamma ({j.get('status')})")
     settled(s, j["order"], "ETH for Gamma")
 
 
