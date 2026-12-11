@@ -12,6 +12,7 @@ import json
 import os
 import re
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -126,6 +127,21 @@ def artifact(name: str) -> dict:
     return json.loads((ARTIFACTS / f"{name}.sol" / f"{name}.json").read_text())
 
 
+def post_json(url: str, body, tries: int = 8):
+    """POST a JSON-RPC body and read the answer. A public node answers 429 (or 502-504) when it
+    is busy or a client asks too often: wait, as long as it says if it says, and try again."""
+    data = json.dumps(body).encode()
+    for i in range(tries):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data, HEADERS), timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 502, 503, 504) or i == tries - 1:
+                raise
+            wait = e.headers.get("Retry-After", "")
+            time.sleep(min(float(wait), 30) if wait.replace(".", "", 1).isdigit() else min(2 ** i, 20))
+
+
 class Evm:
     """JSON-RPC access to one EVM chain: the Bittensor chain's EVM, or an outside chain."""
 
@@ -136,10 +152,7 @@ class Evm:
         self.base_fee_only = base_fee_only
 
     def rpc(self, method: str, params: list) -> dict:
-        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
-        req = urllib.request.Request(self.url, body, HEADERS)
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
+        return post_json(self.url, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 
     def rpc_result(self, method: str, params: list):
         r = self.rpc(method, params)
@@ -169,9 +182,7 @@ class Evm:
             body = [{"jsonrpc": "2.0", "id": start + i, "method": "eth_call",
                      "params": [{"to": to, "data": "0x" + calldata(sig, args).hex()}, "latest"]}
                     for i, (to, sig, args, _) in enumerate(calls[start:start + chunk])]
-            req = urllib.request.Request(self.url, json.dumps(body).encode(), HEADERS)
-            with urllib.request.urlopen(req, timeout=30) as r:
-                got.update({x["id"]: x for x in json.load(r)})
+            got.update({x["id"]: x for x in post_json(self.url, body)})
         res = []
         for i, (*_, out) in enumerate(calls):
             r = got.get(i, {})
@@ -230,12 +241,17 @@ class Evm:
             unsigned["to"] = to_checksum_address(to)
         signed = Account.sign_transaction(unsigned, acct.key)
         raw = getattr(signed, "raw_transaction", None) or signed.rawTransaction
-        txh = self.rpc_result("eth_sendRawTransaction", ["0x" + raw.hex()])
-        for _ in range(240):
+        r = self.rpc("eth_sendRawTransaction", ["0x" + raw.hex()])
+        if "error" in r and "known" not in str(r["error"]).lower():  # known: a retried send that got there
+            raise RuntimeError(f"eth_sendRawTransaction: {r['error']}")
+        txh = "0x" + keccak(bytes(raw)).hex()
+        end, pause = time.time() + 120, 0.25
+        while time.time() < end:
             rc = self.receipt(txh)
             if rc:
                 return rc
-            time.sleep(0.25)
+            time.sleep(pause)
+            pause = min(pause * 1.5, 2)  # a public node rate-limits a client that asks too often
         raise RuntimeError(f"no receipt for {txh}")
 
     def tx(self, acct, to: str, sig: str, args: tuple = (), value_wei: int = 0, gas: int | None = None) -> dict:
