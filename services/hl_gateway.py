@@ -236,6 +236,7 @@ def create(_m, b: dict):
     if short:
         return 400, {"error": short}
     with mu:
+        o["created"] = time.time()  # the quote window starts once fillers can see it, not before the checks
         orders[o["id"]] = o
         set_status(o, "open")
         save()

@@ -542,9 +542,11 @@ def s9(s: Scenario):
         proc.terminate()
         proc.wait(30)
     o = order(j["order"]) if j.get("order") else {}
-    s.chk(o.get("award", {}).get("by") == f"{P}-filler-x" and j.get("status") == "no_counter_lock",
-          f"filler-x won and bonded, and never locked; agent-3 had locked ({j.get('status')}, "
-          f"won by {o.get('award', {}).get('by')})")
+    won = (o.get("award") or {}).get("by")  # an unfilled order has no award
+    s.chk(won == f"{P}-filler-x" and j.get("status") == "no_counter_lock",
+          f"filler-x won and bonded, and never locked; agent-3 had locked ({j.get('status')}, won by {won})")
+    if not won:
+        return
     ids, p = bonds_of(o), H.plan(o)
 
     def finish():
