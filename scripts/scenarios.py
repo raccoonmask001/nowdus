@@ -45,6 +45,9 @@ os.environ.setdefault("NOWDUS_CONFIG", str(ROOT / "config" / "testnet.json"))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 sys.path.insert(0, str(ROOT / "services"))
 
+import rpc_pacer  # noqa: E402
+
+rpc_pacer.ensure_running()  # a public node: every call goes through the pacer
 import hashlock as H  # noqa: E402
 import identity  # noqa: E402
 from common import CONFIG, STATE_DIR, gateway_url, http, hx  # noqa: E402

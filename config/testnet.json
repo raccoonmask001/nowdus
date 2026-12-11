@@ -1,8 +1,10 @@
 {
   "note": "Public testnets: Bittensor testnet, Base Sepolia, Arbitrum Sepolia, BSC Testnet. Test money only. USDC, USDT and DAI are our own TestTokens (anyone can mint); ETH and BNB prices come from Chainlink's testnet feeds. Keys are tn-* in .wallets/; state in runs/testnet/ (scripts/testnet.py).",
   "keys_prefix": "tn",
-  "bittensor_rpc": "https://test.chain.opentensor.ai",
+  "bittensor_rpc": "http://127.0.0.1:38945",
   "bittensor_ws": "wss://test.chain.opentensor.ai:443",
+  "rpc_pacer_note": "the public node lets one address make about 100 HTTP requests a minute and counts a batch as one: every service reads through services/rpc_pacer.py, which batches its calls; the SDK (weights, btcli) uses the websocket directly",
+  "rpc_pacer": {"listen": "127.0.0.1:38945", "upstream": "https://test.chain.opentensor.ai", "per_minute": 80},
   "gateway": {
     "host": "127.0.0.1",
     "port": 38090,

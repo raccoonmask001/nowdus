@@ -56,7 +56,7 @@ from common import CONFIG, USDC, b32, hx
 from eth_abi import decode
 
 from bittensor.evm.addresses import ss58_to_pubkey
-from chain import ALPHA, BT, GAMMA, OUTSIDE, RAO, WS, eth_call, mapped_account
+from chain import ALPHA, BT, GAMMA, OUTSIDE, RAO, WS, eth_call, mapped_account, twox128
 from nowdus import evm_key
 
 SCORING = {"speed_bonus": 0.5, "speed_window_s": 120, "unspent_credit": 0.25, "unanchored_credit": 0.0,
@@ -84,7 +84,16 @@ def rao_to_usdc(rao: int, price: int) -> int:
 
 
 def services(netuid: int) -> list[bytes]:
-    return [b32(ss58_to_pubkey(str(k))) for k, _ in native().query_map(("SubtensorModule", "Services"), [netuid])]
+    """The subnet's services (SubtensorModule.Services: Identity netuid, then Blake2_128Concat
+    hotkey), read over HTTP: the SDK's query_map costs a websocket and its metadata."""
+    prefix = "0x" + (twox128(b"SubtensorModule") + twox128(b"Services") + netuid.to_bytes(2, "little")).hex()
+    out, start = [], None
+    while True:
+        keys = BT.rpc_result("state_getKeysPaged", [prefix, 1000, start]) or []
+        out += [bytes.fromhex(k[-64:]) for k in keys]
+        if len(keys) < 1000:
+            return out
+        start = keys[-1]
 
 
 def spent_total(netuid: int, hotkey: bytes, block: int | None, svcs: list[bytes]) -> int:
