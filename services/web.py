@@ -63,7 +63,8 @@ import subnets
 from common import CONFIG, MAX_BODY, ROOT, b32, gateway_url, http, hx, log
 
 from bittensor.evm.addresses import ss58_to_pubkey
-from chain import BT, STAKING, WEI_PER_RAO, WS, calldata, selector, subnet_gamma_on
+from chain import BT, GAMMA, STAKING, SUBNET, WEI_PER_RAO, _compact, calldata, netuids, selector, ss58_encode, \
+    storage, storage_many, subnet_gamma_on
 
 NAME = "web"
 WEB = ROOT / "web"
@@ -148,14 +149,12 @@ def miners(_m, _b):
 
 
 def subnet(m, _b):
-    import bittensor as bt
     n = int(m.group(1))
-    s = bt.Subtensor(WS)
-    if not s.query(("SubtensorModule", "NetworksAdded"), [n]):
+    if not storage("SubtensorModule", "NetworksAdded", n.to_bytes(2, "little")):
         return 404, {"error": f"no subnet {n}"}
-    hk = str(s.query(("SubtensorModule", "SubnetOwnerHotkey"), [n]))
-    return 200, {"netuid": n, "gamma": subnet_gamma_on(n), "owner_hotkey": hk,
-                 "owner_hotkey_hex": "0x" + ss58_to_pubkey(hk)[2:], "ours": n == identity.NETUID,
+    hk = storage("SubtensorModule", "SubnetOwnerHotkey", n.to_bytes(2, "little")) or bytes(32)
+    return 200, {"netuid": n, "gamma": subnet_gamma_on(n), "owner_hotkey": ss58_encode(hk),
+                 "owner_hotkey_hex": "0x" + hk.hex(), "ours": n == identity.NETUID,
                  "risk": subnets.alpha_risk(n)}
 
 
@@ -261,19 +260,21 @@ _subnets: dict = {"t": 0, "subnets": []}
 
 
 def subnet_list(_m, _b):
-    """Every subnet but the root, with its symbol and whether Gamma is on (cached for a minute)."""
+    """Every subnet but the root, with its symbol and whether Gamma is on (cached for a minute).
+    Read in a few batched requests: a test chain has hundreds of subnets, and a public node
+    rate-limits a client that asks for each one."""
     if time.time() - _subnets["t"] > 60:
-        import bittensor as bt
-        s = bt.Subtensor(WS)
-        n = int(str(s.query(("SubtensorModule", "TotalNetworks"))))
+        ids = [n for n in netuids() if n]
+        syms = storage_many("SubtensorModule", "TokenSymbol", [n.to_bytes(2, "little") for n in ids])
+        gamma = bool(BT.call(GAMMA, "getGammaEnabled()", (), ("bool",)))
+        on = BT.call_many([(SUBNET, "getSubnetGammaEnabled(uint16)", (n,), ("bool",)) for n in ids]) if gamma else []
+        risks = subnets.alpha_risks(ids)
         rows = []
-        for i in range(1, n):
-            if not s.query(("SubtensorModule", "NetworksAdded"), [i]):
-                continue
-            sym = s.query(("SubtensorModule", "TokenSymbol"), [i])
-            sym = bytes(sym).decode("utf-8", "replace") if isinstance(sym, (bytes, list, tuple)) else str(sym or "")
-            rows.append({"netuid": i, "symbol": sym, "gamma": subnet_gamma_on(i), "ours": i == identity.NETUID,
-                         "risk": subnets.alpha_risk(i)})
+        for i, n in enumerate(ids):
+            raw = syms[i] or b"\0"
+            size, at = _compact(raw)
+            rows.append({"netuid": n, "symbol": raw[at:at + size].decode("utf-8", "replace"),
+                         "gamma": gamma and bool(on[i]), "ours": n == identity.NETUID, "risk": risks[n]})
         _subnets.update(t=time.time(), subnets=rows)
     return 200, {"subnets": _subnets["subnets"], "service_netuid": H.deployment().get("netuid"), "our_netuid": identity.NETUID}
 
@@ -307,15 +308,14 @@ def score_loop() -> None:
     while True:
         try:
             head = BT.block_number()
-            s = validator.chain()
-            last = validator.epoch_window(s)
+            last = validator.epoch_window()
             now = (last[1] + 1, head)
             recent = scoring.score(None, bt_from=max(0, head - trades_blocks), bt_to=head)
             fills = recent["fills"]
             trades = [{k: f.get(k) for k in ("kind", "lock_kind", "netuid", "chain", "token", "usd", "filler_name",
                                               "improvement_pct", "seconds", "credit", "score", "delivery_block")}
                       for f in fills[-50:]]
-            tempo = int(str(s.query(("SubtensorModule", "Tempo"), [identity.NETUID])))
+            tempo = validator.tempo()
             _heads.append((time.time(), head))
             del _heads[1:-1]
             (t0, h0), (t1, h1) = _heads[0], _heads[-1]

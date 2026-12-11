@@ -76,6 +76,24 @@ def alpha_risk(netuid: int) -> str | None:
     return None
 
 
+def alpha_risks(netuids: list[int]) -> dict[int, str | None]:
+    """alpha_risk for many subnets, in a few batched requests."""
+    if not netuids:
+        return {}
+    got = BT.call_many([c for n in netuids for c in (
+        (ALPHA, "getSubnetMechanism(uint16)", (n,), ("uint16",)),
+        (SUBNET, "isSubnetDissolving(uint16)", (n,), ("bool",)),
+        (SUBNET, "getSubnetCapacityConfig(uint16)", (n,), CAPACITY))])
+    watch, out = prune_watch(), {}
+    for i, n in enumerate(netuids):
+        mech, dissolving, cap = got[3 * i:3 * i + 3]
+        out[n] = (f"subnet {n} has no alpha pool" if not mech else
+                  f"subnet {n} is being dissolved" if dissolving else
+                  f"subnet {n} has stake transfers off: alpha could not leave the contract" if cap is None or not cap[9] else
+                  f"subnet {n} could be dissolved by the next subnet registration" if n in watch else None)
+    return out
+
+
 def uses_alpha(o: dict) -> bool:
     """Whether an order locks alpha: a cash-out of alpha, or a pay-in of alpha or of Gamma made
     from alpha (a filler's inventory, or a matched seller)."""

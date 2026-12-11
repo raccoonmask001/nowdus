@@ -23,6 +23,7 @@ Usage: validator.py [--name NAME] [--wallet W --hotkey H] [--once] [--every S] [
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 import traceback
@@ -31,43 +32,55 @@ import identity
 import scoring
 from common import CONFIG, STATE_DIR, log
 
-from chain import BT, WALLETS, WS
+from chain import BT, WALLETS, WS, storage
 
 VAL = {"wallet": "validator", "hotkey": "default", "every_s": 12, "idle": "owner", **CONFIG.get("validator", {})}
 NETUID = identity.NETUID
 
 
 def chain():
+    """An SDK connection, for callers that want one; this module reads the chain over HTTP."""
     import bittensor as bt
     return bt.Subtensor(WS)
 
 
-def owner_uid(s) -> int | None:
-    hk = s.query(("SubtensorModule", "SubnetOwnerHotkey"), [NETUID])
-    uid = s.query(("SubtensorModule", "Uids"), [NETUID, str(hk)])
-    return None if uid is None else int(str(uid))
+# The reads below go over HTTP (chain.storage), not the SDK: a public node rate-limits websocket
+# connections, and each new SDK connection downloads the chain's metadata. The `s` arguments are
+# kept for callers that pass an SDK connection; they are not used.
+def _nk() -> bytes:
+    return NETUID.to_bytes(2, "little")  # NetUid-keyed maps hash with Identity
 
 
-def last_epoch(s) -> int:
+def owner_uid(s=None) -> int | None:
+    hk = storage("SubtensorModule", "SubnetOwnerHotkey", _nk())
+    if not hk:
+        return None
+    uid = storage("SubtensorModule", "Uids", _nk() + hashlib.blake2b(hk, digest_size=16).digest() + hk)
+    return None if uid is None else int.from_bytes(uid, "little")
+
+
+def last_epoch(s=None) -> int:
     """The block at which our subnet's last epoch ran."""
-    return int(str(s.query(("SubtensorModule", "LastMechansimStepBlock"), [NETUID])))
+    return int.from_bytes(storage("SubtensorModule", "LastMechansimStepBlock", _nk()) or bytes(8), "little")
 
 
-def epoch_window(s, end: int | None = None) -> tuple[int, int]:
+def tempo(s=None) -> int:
+    return int.from_bytes(storage("SubtensorModule", "Tempo", _nk()) or bytes(2), "little")
+
+
+def epoch_window(s=None, end: int | None = None) -> tuple[int, int]:
     """The blocks of the epoch that ended at block `end` (default: the last one): from the block of
     the epoch before it to the block before `end`. An epoch runs as its block starts, so a trade
     in that block belongs to the next epoch."""
-    end = last_epoch(s) if end is None else end
-    tempo = int(str(s.query(("SubtensorModule", "Tempo"), [NETUID])))
-    return max(0, end - tempo - 1), max(0, end - 1)
+    end = last_epoch() if end is None else end
+    return max(0, end - tempo() - 1), max(0, end - 1)
 
 
 def round_weights(window: tuple[int, int] | None = None) -> dict:
     """The scores and weights for a window of blocks (default: the last finished epoch): {uid:
     weight}, the window, and what was scored."""
-    s = chain()
     head = BT.block_number()
-    lo, to = window or epoch_window(s)
+    lo, to = window or epoch_window()
     r = scoring.score(None, bt_to=to, bt_from=lo)
     scores: dict[int, float] = {}
     for e in r["weights"].values():
@@ -77,7 +90,7 @@ def round_weights(window: tuple[int, int] | None = None) -> dict:
     weights = {uid: sc / total for uid, sc in scores.items()} if total else {}
     idle = None
     if not weights and VAL["idle"] == "owner":
-        idle = owner_uid(s)
+        idle = owner_uid()
         if idle is not None:
             weights = {idle: 1.0}
     return {"head": head, "from": lo, "to": to, "fills": len(r["fills"]),
@@ -129,7 +142,7 @@ def main() -> None:
     done = None  # the window whose weights are set
     while True:
         try:
-            window = epoch_window(chain(), a.epoch_end)
+            window = epoch_window(None, a.epoch_end)
             if window != done:
                 st = run_round(a.name, window)
                 if st["set"]["ok"] or not st["weights"]:

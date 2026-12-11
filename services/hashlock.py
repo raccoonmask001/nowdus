@@ -245,8 +245,16 @@ def start_block(dep: dict, chain: str) -> int:
 
 
 def _get_logs(chain: str, address: str, topics: list, lo: int, hi: int) -> list:
-    return evm(chain).rpc_result("eth_getLogs", [{"address": address, "fromBlock": hex(lo), "toBlock": hex(hi),
-                                                  "topics": topics}])
+    q = [{"address": address, "fromBlock": hex(lo), "toBlock": hex(hi), "topics": topics}]
+    for i in range(6):
+        r = evm(chain).rpc("eth_getLogs", q)
+        if "error" not in r:
+            return r["result"]
+        # A public RPC spreads calls over nodes, and the one answering may be a block or two behind
+        # the one that gave the head: it refuses the range, so ask again once it has caught up.
+        if "beyond current head" not in str(r["error"]) or i == 5:
+            raise RuntimeError(f"eth_getLogs: {r['error']}")
+        time.sleep(1)
 
 
 def logs(dep: dict, chain: str, topics: list, from_block: int | None = None, to_block: int | None = None) -> list:
