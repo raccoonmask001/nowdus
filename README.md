@@ -35,6 +35,8 @@ python services/agent.py buy --netuid 2 --want gamma --amount 50 --coldkey 5F…
 
 The website does the same in a browser: connect a wallet, pick a subnet, and sign once. It runs from `services/web.py`, with pages in `web/`.
 
+![A settled buy on the trade page: 10 USDC on Base for 1.5303 alpha on subnet 703, with one signature and no gas](docs/images/trade.png)
+
 ## How it settles
 
 The buyer and a filler each lock their own funds under one hash, made from two secrets, one each. The buyer reveals its secret only after the filler's lock is final. Any lock that is never completed refunds after its deadline.
