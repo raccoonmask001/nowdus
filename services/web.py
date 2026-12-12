@@ -24,7 +24,7 @@ can use services/agent.py (or its MCP server), which checks everything itself.
                                them when it ends) and in the last epoch, and recent trades (cached)
   GET  /api/subnet/N           a subnet: Gamma on or off, its owner's hotkey
   GET  /api/subnet/N/validators  its validators by what their stakers earn, best first (where alpha goes by default)
-  GET  /api/subnets            every subnet: its symbol, Gamma on or off, ours or not (cached)
+  GET  /api/subnets            every subnet: its symbol, Gamma on or off, ours or not (kept fresh in the background)
   GET  /api/stats              recent volume, trades, miners, price improvement, settle time,
                                the epoch, and live orders
   GET  /api/estimate?...       what the pool gives now: kind=buy&netuid&chain&token&amount&want, or
@@ -68,7 +68,7 @@ import identity
 import markdown
 import subnets
 import validators
-from common import CONFIG, MAX_BODY, ROOT, b32, gateway_url, http, hx, log
+from common import CONFIG, MAX_BODY, ROOT, STATE_DIR, b32, gateway_url, http, hx, log
 
 from bittensor.evm.addresses import ss58_to_pubkey
 from chain import BT, GAMMA, STAKING, SUBNET, WEI_PER_RAO, _compact, calldata, netuids, ss58_encode, \
@@ -284,26 +284,58 @@ def not_found() -> bytes:
     return layout("", "Not found · nowdus", "Page not found", content)
 
 
-_subnets: dict = {"t": 0, "subnets": []}
+SUBNETS_EVERY_S = CONFIG.get("web", {}).get("subnets_every_s", 600)
+SUBNETS_FILE = STATE_DIR / "web-subnets.json"
+_subnets: dict = {"t": 0.0, "subnets": []}
+_subnets_ready = threading.Event()
+
+
+def read_subnets() -> list[dict]:
+    """Every subnet but the root, with its symbol, whether Gamma is on, and whether its alpha is
+    safe to lock. Read in a few batched requests: a test chain has hundreds of subnets, and a
+    public node rate-limits a client that asks for each one."""
+    ids = [n for n in netuids() if n]
+    syms = storage_many("SubtensorModule", "TokenSymbol", [n.to_bytes(2, "little") for n in ids])
+    gamma = bool(BT.call(GAMMA, "getGammaEnabled()", (), ("bool",)))
+    on = BT.call_many([(SUBNET, "getSubnetGammaEnabled(uint16)", (n,), ("bool",)) for n in ids]) if gamma else []
+    risks = subnets.alpha_risks(ids)
+    rows = []
+    for i, n in enumerate(ids):
+        raw = syms[i] or b"\0"
+        size, at = _compact(raw)
+        rows.append({"netuid": n, "symbol": raw[at:at + size].decode("utf-8", "replace"),
+                     "gamma": gamma and bool(on[i]), "ours": n == identity.NETUID, "risk": risks[n]})
+    return rows
+
+
+def subnets_loop() -> None:
+    """Keeps the subnet list fresh in the background, so no visitor waits for the chain. It starts
+    from the list saved on disk and reads the chain again at once, then every SUBNETS_EVERY_S.
+    The list only guides the page: the gateway checks each order's subnet when the order is made."""
+    try:
+        saved = json.loads(SUBNETS_FILE.read_text())
+        _subnets["subnets"] = saved["subnets"]
+        _subnets_ready.set()
+    except (OSError, ValueError, KeyError):
+        pass
+    while True:
+        try:
+            rows = read_subnets()
+            _subnets.update(t=time.time(), subnets=rows)
+            _subnets_ready.set()
+            tmp = SUBNETS_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"t": _subnets["t"], "subnets": rows}))
+            tmp.replace(SUBNETS_FILE)
+            time.sleep(SUBNETS_EVERY_S)
+        except Exception as e:  # keep the list we have and try again soon
+            log(NAME, f"subnet list failed: {e!r}")
+            time.sleep(30)
 
 
 def subnet_list(_m, _b):
-    """Every subnet but the root, with its symbol and whether Gamma is on (cached for a minute).
-    Read in a few batched requests: a test chain has hundreds of subnets, and a public node
-    rate-limits a client that asks for each one."""
-    if time.time() - _subnets["t"] > 60:
-        ids = [n for n in netuids() if n]
-        syms = storage_many("SubtensorModule", "TokenSymbol", [n.to_bytes(2, "little") for n in ids])
-        gamma = bool(BT.call(GAMMA, "getGammaEnabled()", (), ("bool",)))
-        on = BT.call_many([(SUBNET, "getSubnetGammaEnabled(uint16)", (n,), ("bool",)) for n in ids]) if gamma else []
-        risks = subnets.alpha_risks(ids)
-        rows = []
-        for i, n in enumerate(ids):
-            raw = syms[i] or b"\0"
-            size, at = _compact(raw)
-            rows.append({"netuid": n, "symbol": raw[at:at + size].decode("utf-8", "replace"),
-                         "gamma": gamma and bool(on[i]), "ours": n == identity.NETUID, "risk": risks[n]})
-        _subnets.update(t=time.time(), subnets=rows)
+    """The list subnets_loop keeps. Only a first start, with no list saved yet, waits for the chain."""
+    if not _subnets_ready.wait(timeout=60):
+        return 503, {"error": "the subnet list is still loading from the chain: try again in a minute"}
     return 200, {"subnets": _subnets["subnets"], "service_netuid": H.deployment().get("netuid"), "our_netuid": identity.NETUID}
 
 
@@ -666,6 +698,7 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=CONFIG.get("web", {}).get("port", 18100))
     a = ap.parse_args()
     threading.Thread(target=score_loop, daemon=True).start()
+    threading.Thread(target=subnets_loop, daemon=True).start()
     httpd = ThreadingHTTPServer((a.host, a.port), Handler)
     log(NAME, f"listening on http://{a.host}:{a.port}")
     httpd.serve_forever()
