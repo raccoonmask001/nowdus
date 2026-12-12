@@ -57,7 +57,7 @@ import identity
 import subnets
 import validators
 from common import CONFIG, STATE_DIR, JsonServer, b32, hx, log, signer
-from eth_utils import to_checksum_address
+from eth_utils import keccak, to_checksum_address
 
 from nowdus import BT, WEI_PER_RAO, mapped_account, sim_mint_gamma, sim_mint_gamma_with_stake, stake_of
 
@@ -441,12 +441,24 @@ def match_candidate(o: dict) -> dict | None:
     return best
 
 
+def ranked(o: dict, quotes: list[dict], amount: str) -> list[dict]:
+    """Quotes, best price first. Equal prices are drawn by lot, not by who quoted first, so a tie
+    is no speed race. Tied quotes rank by keccak(draw ‖ filler_hash), where the draw is keccak of the
+    order id and every tied filler_hash. Quotes are sealed, so no filler knows the others' hashes
+    and none can pick a secret that wins; anyone can check the draw once the quotes are shown."""
+    def key(q: dict):
+        tied = sorted(b32(x["filler_hash"]) for x in quotes if x[amount] == q[amount])
+        draw = keccak(o["id"].encode() + b"".join(tied))
+        return -q[amount], keccak(draw + b32(q["filler_hash"]))
+    return sorted(quotes, key=key)
+
+
 def award_pay_in(o: dict) -> None:
     quotes = o["quotes"]
     alpha_risk = subnets.alpha_risk(o["netuid"]) if o["want"] == "gamma" else None
     if alpha_risk:  # Gamma only from TAO: no alpha lock on a subnet where alpha could get stuck
         quotes = [q for q in quotes if q.get("via") != "alpha_to_gamma"]
-    fillers = sorted(quotes, key=lambda q: -q["out"])
+    fillers = ranked(o, quotes, "out")
     best_filler = fillers[0] if fillers else None
     m = None if alpha_risk else match_candidate(o)
     use_match = bool(m) and (not best_filler or m["out"] >= best_filler["out"])
@@ -481,7 +493,7 @@ def award_pay_in(o: dict) -> None:
 
 
 def award_cash_out(o: dict) -> None:
-    fillers = sorted(o["quotes"], key=lambda q: -q["amount_out"])
+    fillers = ranked(o, o["quotes"], "amount_out")
     best = fillers[0] if fillers else None
     if o["rest"] or not best or best["amount_out"] < o["min_amount"]:
         set_status(o, "resting" if o["asset"] == "alpha" else "unfilled",
