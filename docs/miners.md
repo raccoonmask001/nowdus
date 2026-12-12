@@ -1,6 +1,6 @@
 # Running a miner (a filler)
 
-A miner of our subnet is a **filler**. It quotes every order at the gateway, fills the orders it wins with its own money, and settles through hash locks. Validators read the chains and weight its UID by the trades it filled (see [validators.md](validators.md)).
+A miner of our subnet is a **filler**. It quotes every order at the gateway, fills the orders it wins with its own money, and settles through hash locks. Quotes are sealed: no filler sees another's quote until the auction ends, so send your best price the first time. All quotes are shown after the award. Validators read the chains and weight its UID by the trades it filled (see [validators.md](validators.md)).
 
 > Prototype: this runs on local chains and on public testnets, with test coins.
 

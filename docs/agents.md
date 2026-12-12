@@ -125,7 +125,7 @@ The gateway holds no funds and no key; it only matches. It runs on port 28090 on
 |---|---|---|---|
 | POST | `/orders` | — | a new order, with `customer_hash` |
 | GET | `/orders` | — | live orders, and those that ended in the last minute |
-| GET | `/orders/{id}` | — | one order, with its quotes, award and history |
+| GET | `/orders/{id}` | — | one order, with its award and history, and its quotes once the auction ends (they are sealed while it runs) |
 | POST | `/orders/{id}/authorize` | (the signature inside) | a buyer's signed lock: `{v, r, s, deadline, valid_before}` |
 | POST | `/orders/{id}/release` | — | the customer's secret `{"secret"}`, taken only once the filler's lock is right and final |
 | POST | `/orders/{id}/cancel` | the order's owner | withdraw an open or resting order |

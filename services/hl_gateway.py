@@ -1,5 +1,6 @@
 """Gateway for hash-lock settlement: takes orders, collects filler quotes, picks the best one,
-and matches buyers with resting sellers on the same subnet. Works for every subnet.
+and matches buyers with resting sellers on the same subnet. Works for every subnet. Quotes are
+sealed until the auction ends: no one sees another filler's quote while it can still quote.
 
 It holds no funds, signs nothing and has no key: it reads both chains to follow each trade.
 The money moves only through the parties' own hash locks (HashEscrow on Base, HashPayIn on
@@ -257,21 +258,28 @@ def create(_m, b: dict):
         orders[o["id"]] = o
         set_status(o, "open")
         save()
-    return 200, o
+        return 200, sealed(o)
 
 
 def list_orders(_m, _b):
     """Live orders, and those that finished in the last LIST_DONE_S."""
     now = time.time()
     with mu:
-        return 200, {"orders": [o for o in orders.values()
+        return 200, {"orders": [sealed(o) for o in orders.values()
                                 if o["status"] not in DONE or now - o["history"][-1]["t"] < LIST_DONE_S]}
+
+
+def sealed(o: dict) -> dict:
+    """An order as anyone sees it. Quotes stay sealed while the auction runs, so each filler sends
+    its own best price without seeing the others' (no copying a rival's quote by a hair, no
+    last-second race, no signalling a price to hold). Once the auction ends, every quote is shown."""
+    return {**o, "quotes": []} if o["status"] == "open" else o
 
 
 def get_order(m, _b):
     with mu:
         o = orders.get(m.group(1))
-    return (200, o) if o else (404, {"error": "no such order"})
+        return (200, sealed(o)) if o else (404, {"error": "no such order"})
 
 
 def quote(m, b: dict):
