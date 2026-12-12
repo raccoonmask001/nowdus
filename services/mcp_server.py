@@ -47,7 +47,7 @@ TOOLS = {
             "record; status 'delivered' or 'settled' is done. The secret is journaled first, so 'resume' can finish it.",
             obj({"netuid": NETUID, "amount": {**AMOUNT, "description": "of the coin, in whole units"},
                  "coldkey": {**KEY, "description": "who receives: an ss58 address or a 0x public key"},
-                 "hotkey": {**KEY, "description": "the Gamma deposit's hotkey, or the hotkey to stake alpha on"},
+                 "hotkey": {**KEY, "description": "the Gamma deposit's hotkey, or the hotkey to stake alpha on (for alpha, leave out to stake with the subnet's best-paying validator)"},
                  "want": {"enum": ["gamma", "alpha", "tao"]}, "token": TOKEN, "chain": CHAIN,
                  "min_out": {**AMOUNT, "description": "the least Gamma, alpha or TAO to accept"}},
                 ("netuid", "amount", "coldkey")), "buy", ()),

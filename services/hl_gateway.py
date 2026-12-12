@@ -54,6 +54,7 @@ import time
 import hashlock as H
 import identity
 import subnets
+import validators
 from common import CONFIG, STATE_DIR, JsonServer, b32, hx, log, signer
 from eth_utils import to_checksum_address
 
@@ -206,8 +207,13 @@ def create(_m, b: dict):
                  coldkey=hx(_key32(b["coldkey"], "coldkey")),
                  hotkey=hx(_key32(b["hotkey"], "hotkey")) if b.get("hotkey") else None, want=want,
                  min_out=_amount(b.get("min_out", 0), "min_out", zero_ok=True))
-        if want != "tao" and not o["hotkey"]:
-            return 400, {"error": "hotkey needed: the deposit (gamma) or the hotkey to stake on (alpha)"}
+        if want == "alpha" and not o["hotkey"]:  # staked with the validator that pays its stakers the most now
+            v = validators.best(netuid)
+            if not v:
+                return 400, {"error": f"no validator on subnet {netuid} pays its stakers now: name the hotkey to stake on"}
+            o["hotkey"] = hx(b32(v["hotkey_hex"]))
+        if want == "gamma" and not o["hotkey"]:
+            return 400, {"error": "hotkey needed: the hotkey of the Gamma deposit"}
         err = H.delivery_error(want, netuid, b32(o["coldkey"]), b32(o["hotkey"]) if o["hotkey"] else None)
         if err:
             return 400, {"error": err}

@@ -41,6 +41,57 @@ function subnet(n) {
   return subnetInfo[n];
 }
 
+// A subnet's validators by what their stakers earn, best first. Bought alpha is staked with the
+// one picked here: the best by default, another listed one, or any hotkey typed in.
+const valInfo = {};
+function validatorsOf(n) {
+  if (!(n in valInfo)) valInfo[n] = api.get(`/api/subnet/${n}/validators`).then((r) => r.validators || []).catch(() => []);
+  return valInfo[n];
+}
+const valLabel = (v, best) => `${v.name || short(v.hotkey, 6)} · ≈${(v.apy * 100).toFixed(1)}% a year${best ? " · best now" : ""}`;
+
+function drawValidators(vs) {
+  const sel = $("#validator"), saved = S.alphaHotkeys?.[S.netuid] || "";
+  sel.innerHTML = vs.map((v, i) => `<option value="${esc(v.hotkey)}">${esc(valLabel(v, i === 0))}</option>`).join("")
+    + '<option value="other">Another hotkey…</option>';
+  sel.value = saved ? (vs.some((v) => v.hotkey === saved) ? saved : "other") : vs.length ? vs[0].hotkey : "other";
+  sel.dataset.netuid = S.netuid;
+  sel.dataset.listed = vs.length;
+  sel.dataset.best = vs[0]?.hotkey || "";
+  if (sel.value === "other" && saved && !$("#hotkey").value) $("#hotkey").value = saved;
+}
+
+function showStakeChoice() {
+  const alpha = S.mode === "buy" && S.want === "alpha";
+  const sel = $("#validator"), loaded = Number(sel.dataset.netuid) === S.netuid;
+  const other = !loaded || sel.value === "other";
+  sel.hidden = !alpha || !loaded;
+  $("#hotkey").hidden = alpha && !other;
+  if (!alpha) return;
+  $("#hotkey-hint").textContent = !loaded ? "Finding the validators that pay their stakers the most…"
+    : !other ? "The alpha is staked with this validator for your coldkey; you can unstake or move it any time. "
+      + "The yield is an estimate from the last epoch, after the validator's take."
+    : Number(sel.dataset.listed) ? "The alpha is staked on this hotkey for your coldkey. It must be registered on the subnet."
+    : `No validator on subnet ${S.netuid} pays its stakers now: name a hotkey registered there.`;
+}
+
+// The recipient line's hotkey part: the validator's name, or the hotkey typed in.
+function recipientKey() {
+  if (S.want === "tao") return "";
+  const sel = $("#validator"), hk = S.want === "alpha" ? stakeHotkey() : $("#hotkey").value.trim();
+  if (S.want === "alpha" && hk && sel.value !== "other" && sel.selectedIndex >= 0) {
+    return ` · with ${sel.options[sel.selectedIndex].textContent.split(" · ")[0]}`;
+  }
+  return hk ? ` · hotkey ${short(hk, 4)}` : "";
+}
+
+// The hotkey the alpha goes to: the validator picked, a typed one, or "" (the gateway's best).
+function stakeHotkey() {
+  const sel = $("#validator");
+  if (sel.options.length && sel.value !== "other" && Number(sel.dataset.netuid) === S.netuid) return sel.value;
+  return $("#hotkey").value.trim();
+}
+
 // ---------- what is being swapped ----------
 function payAsset() {
   if (S.mode === "buy") return { sym: S.coin.token, chain: S.coin.chain, name: S.coin.token, sub: chainName(S.coin.chain) };
@@ -119,17 +170,20 @@ function renderRecipient() {
     $("#hotkey").placeholder = "5… your hotkey (no registration needed)";
     $("#hotkey-hint").textContent = `Needed for Gamma: a hotkey you hold, new or already the coldkey's. It need not be registered on subnet ${S.netuid}; it is the key that spends the Gamma at the subnet's services.`;
   } else if (buying && S.want === "alpha") {
-    $("#hotkey-label").textContent = "Stake on hotkey";
-    subnet(S.netuid).then((s) => {
-      $("#hotkey").placeholder = s ? `${short(s.owner_hotkey, 6)} (the subnet owner's)` : "5… a hotkey on this subnet";
-    });
-    $("#hotkey-hint").textContent = "The alpha is staked on this hotkey for your coldkey. Leave empty for the subnet owner's hotkey.";
+    $("#hotkey-label").textContent = "Stake with";
+    $("#hotkey").placeholder = "5… a hotkey registered on this subnet";
+    const n = S.netuid;
+    if (Number($("#validator").dataset.netuid) !== n) {
+      $("#validator").innerHTML = "";
+      validatorsOf(n).then((vs) => { if (S.want === "alpha" && S.netuid === n) { drawValidators(vs); renderRecipient(); renderCta(); } });
+    }
   }
+  showStakeChoice();
   if (hotkeyShown !== hotkeySlot()) { hotkeyShown = hotkeySlot(); $("#hotkey").value = savedHotkey(); }
   $("#payout").textContent = session.account ? `${short(session.account, 6)} on ${chainName(S.coin.chain)}` : "your wallet";
   const ck = $("#coldkey").value.trim();
   $("#recipient-sum").textContent = buying
-    ? `to ${ck ? short(ck, 5) : h ? short(h.coldkey, 5) : "your account"}${S.want !== "tao" && $("#hotkey").value.trim() ? ` · hotkey ${short($("#hotkey").value.trim(), 4)}` : ""}`
+    ? `to ${ck ? short(ck, 5) : h ? short(h.coldkey, 5) : "your account"}${recipientKey()}`
     : `to ${session.account ? short(session.account, 4) : "your wallet"} on ${chainName(S.coin.chain)}`;
 }
 
@@ -197,6 +251,9 @@ function renderCta() {
   }
   if (S.mode === "buy" && S.want === "gamma" && !$("#hotkey").value.trim()) {
     return set("Add your hotkey", () => { $("#recipient").open = true; $("#hotkey").focus(); }, false);
+  }
+  if (S.mode === "buy" && S.want === "alpha" && Number($("#validator").dataset.netuid) === S.netuid && !stakeHotkey()) {
+    return set("Add the hotkey to stake on", () => { $("#recipient").open = true; $("#hotkey").focus(); }, false);
   }
   if (S.estLoading || !S.est) return set("Getting a price…");
   const label = S.mode === "buy" ? `Buy ${ASSET_NAME[S.want]}` : `Sell ${payAsset().name}`;
@@ -500,10 +557,9 @@ async function start() {
   const x = amountText(), got = expected();
   if (!session.held) await refreshHoldings();
   if (S.mode === "buy") {
-    const s = await subnet(S.netuid);
-    const hk = S.want === "tao" ? "" : $("#hotkey").value.trim() || (S.want === "alpha" ? s?.owner_hotkey || "" : "");
-    if (S.want === "gamma") S.hotkey = $("#hotkey").value.trim();
-    if (S.want === "alpha") S.alphaHotkeys = { ...S.alphaHotkeys, [S.netuid]: $("#hotkey").value.trim() };
+    const hk = S.want === "tao" ? "" : S.want === "alpha" ? stakeHotkey() : $("#hotkey").value.trim();
+    if (S.want === "gamma") S.hotkey = hk;
+    if (S.want === "alpha") S.alphaHotkeys = { ...S.alphaHotkeys, [S.netuid]: hk === $("#validator").dataset.best ? "" : hk };
     save();
     const p = { netuid: S.netuid, chain: S.coin.chain, token: S.coin.token, amount: x, want: S.want,
       coldkey: $("#coldkey").value.trim() || session.held?.coldkey || "", hotkey: hk, minOut: floorTo(got * (1 - S.slip / 100), 9) };
@@ -623,6 +679,7 @@ async function init() {
   $("#settings-btn").onclick = settings;
   $("#cta").onclick = () => ctaAction && ctaAction();
   for (const id of ["coldkey", "hotkey"]) $(`#${id}`).addEventListener("input", () => { renderRecipient(); renderCta(); });
+  $("#validator").addEventListener("change", () => { renderRecipient(); renderCta(); if ($("#validator").value === "other") $("#hotkey").focus(); });
   $("#mine-body").addEventListener("click", (e) => {
     const b = e.target.closest("[data-resume]");
     if (b) resume(store.all()[b.dataset.resume]);

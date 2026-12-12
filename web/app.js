@@ -198,7 +198,7 @@ export async function buy(p, ctx) {
     amount: units(p.amount, decimals), buyer, coldkey: await key32(p.coldkey), customer_hash: hash,
     min_out: units(p.minOut || "0", 9) };
   if (p.hotkey) body.hotkey = await key32(p.hotkey);
-  else if (p.want !== "tao") throw new Error(p.want === "alpha" ? "which hotkey to stake the alpha on?" : "your hotkey for the Gamma deposit?");
+  else if (p.want === "gamma") throw new Error("your hotkey for the Gamma deposit?"); // alpha: the gateway picks the best-paying validator
   if (p.want) body.want = p.want;
   const rec = { kind: "buy", hash, secret: toHex(secret), buyer, order: null, status: "posting", done: {}, t: Date.now(),
     what: `${p.amount} ${p.token} on ${p.chain} for ${ASSET[p.want] || "Gamma"} on subnet ${p.netuid}` };

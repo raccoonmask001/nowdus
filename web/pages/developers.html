@@ -87,6 +87,7 @@ agent.py resume <span class="n">ID</span></pre></div>
             <tr><td><span class="method get">GET</span></td><td class="mono">/api/holdings/0xADDRESS</td><td class="wrapok">Coins on each chain, TAO, and alpha by subnet and hotkey</td></tr>
             <tr><td><span class="method get">GET</span></td><td class="mono">/api/subnets</td><td class="wrapok">Every subnet: its symbol, and whether Gamma is on</td></tr>
             <tr><td><span class="method get">GET</span></td><td class="mono">/api/subnet/N</td><td class="wrapok">One subnet: Gamma on or off, the owner's hotkey</td></tr>
+            <tr><td><span class="method get">GET</span></td><td class="mono">/api/subnet/N/validators</td><td class="wrapok">Its validators by estimated yield for stakers, best first; alpha goes to the first unless a buy names a hotkey</td></tr>
             <tr><td><span class="method post">POST</span></td><td class="mono">/api/orders</td><td class="wrapok">A new order, with the hash of your secret (<code class="mono">customer_hash</code>)</td></tr>
             <tr><td><span class="method post">POST</span></td><td class="mono">/api/orders/ID/authorize</td><td class="wrapok">A buyer's signed lock (EIP-3009): <code class="mono">{v, r, s, deadline, valid_before}</code></td></tr>
             <tr><td><span class="method post">POST</span></td><td class="mono">/api/orders/ID/release</td><td class="wrapok">Your secret, taken only once the filler's lock is right and final</td></tr>

@@ -22,7 +22,8 @@ can use services/agent.py (or its MCP server), which checks everything itself.
   GET  /api/ss58/ADDRESS       an ss58 address as a 0x public key (checksum checked)
   GET  /api/miners             the miners' scores and weights in this epoch so far (validators set
                                them when it ends) and in the last epoch, and recent trades (cached)
-  GET  /api/subnet/N           a subnet: Gamma on or off, its owner's hotkey (a default hotkey)
+  GET  /api/subnet/N           a subnet: Gamma on or off, its owner's hotkey
+  GET  /api/subnet/N/validators  its validators by what their stakers earn, best first (where alpha goes by default)
   GET  /api/subnets            every subnet: its symbol, Gamma on or off, ours or not (cached)
   GET  /api/stats              recent volume, trades, miners, price improvement, settle time,
                                the epoch, and live orders
@@ -66,6 +67,7 @@ import hashlock as H
 import identity
 import markdown
 import subnets
+import validators
 from common import CONFIG, MAX_BODY, ROOT, b32, gateway_url, http, hx, log
 
 from bittensor.evm.addresses import ss58_to_pubkey
@@ -172,6 +174,16 @@ def subnet(m, _b):
     return 200, {"netuid": n, "gamma": subnet_gamma_on(n), "owner_hotkey": ss58_encode(hk),
                  "owner_hotkey_hex": "0x" + hk.hex(), "ours": n == identity.NETUID,
                  "risk": subnets.alpha_risk(n)}
+
+
+def subnet_validators(m, _b):
+    """The subnet's validators by what their stakers earn, best first: where a buyer's alpha goes."""
+    n = int(m.group(1))
+    try:
+        return 200, {"netuid": n, "validators": validators.validators(n)}
+    except Exception as e:
+        log(NAME, f"validators of subnet {n}: {e!r}")
+        return 503, {"error": "could not read the subnet's validators now", "validators": []}
 
 
 def _units(text: str, decimals: int) -> int:
@@ -554,6 +566,7 @@ ROUTES = [
     ("GET", r"/api/ss58/(\w+)", ss58),
     ("GET", r"/api/miners", miners),
     ("GET", r"/api/subnet/(\d+)", subnet),
+    ("GET", r"/api/subnet/(\d+)/validators", subnet_validators),
     ("GET", r"/api/subnets", subnet_list),
     ("GET", r"/api/stats", stats),
     ("GET", r"/api/estimate", estimate),
