@@ -1,6 +1,6 @@
 """Step 6h: validator scoring on hash locks (score_hl.py), and the wash-trading attack again.
 
-Step 4 (REPORT.md) found that a filler trading with itself through a cash-out earned more score than the
+An earlier step found that a filler trading with itself through a cash-out earned more score than the
 fee it paid. In score_hl.py a cash-out scores nothing by itself (its worth to a filler is alpha
 to fill Gamma pay-ins with), and alpha or TAO pay-ins (liquid tokens, nothing spent) score
 nothing by default. Only Gamma pay-ins score, more as their Gamma is spent at a service.
