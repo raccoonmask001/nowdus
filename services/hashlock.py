@@ -309,7 +309,7 @@ def delivery_error(want: str, netuid: int, coldkey: bytes, hotkey: bytes | None)
         return None
     registered, owner = hotkey_owner(b32(hotkey))
     if want == "alpha":
-        return None if registered else "the hotkey to stake on is not registered"
+        return None if registered else "the hotkey to stake on is not registered on Bittensor; leave it empty to stake on the subnet owner's hotkey"
     if registered and owner != b32(coldkey):
         return "the hotkey belongs to another coldkey: a Gamma deposit's hotkey must be yours, or a new one"
     d = gamma_deposit(netuid, b32(hotkey))

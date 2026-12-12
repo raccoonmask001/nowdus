@@ -13,7 +13,7 @@ const keyOf = (r) => r.hash || r.hashlock; // records from before two secrets ha
 const signed = (chain, token) => !!cfg.chains[chain]?.tokens?.[token]?.signed;
 const S = {
   mode: "buy", coin: { chain: "base", token: "USDC" }, want: "gamma", netuid: null, sellAsset: "alpha", stake: null,
-  slip: 3, hotkey: "", est: null, estErr: null, estLoading: false, running: false,
+  slip: 3, hotkey: "", alphaHotkeys: {}, est: null, estErr: null, estLoading: false, running: false,
   ...JSON.parse(localStorage.getItem(PREFS) || "{}"),
 };
 S.running = false; S.est = null; S.estErr = null;
@@ -23,7 +23,12 @@ let subnetList = [];
 let estSeq = 0;
 
 const save = () => localStorage.setItem(PREFS, JSON.stringify({ mode: S.mode, coin: S.coin, want: S.want, netuid: S.netuid,
-  sellAsset: S.sellAsset, slip: S.slip, hotkey: S.hotkey }));
+  sellAsset: S.sellAsset, slip: S.slip, hotkey: S.hotkey, alphaHotkeys: S.alphaHotkeys }));
+// The hotkey field: Gamma's hotkey is the buyer's own and serves every subnet; alpha's must be
+// registered, and is kept per subnet (empty: the subnet owner's). One never fills in for the other.
+const hotkeySlot = () => (S.want === "gamma" ? "gamma" : S.want === "alpha" ? `alpha:${S.netuid}` : "");
+const savedHotkey = () => (S.want === "gamma" ? S.hotkey : S.want === "alpha" ? S.alphaHotkeys?.[S.netuid] || "" : "");
+let hotkeyShown = null;
 const amountText = () => $("#pay-amount").value.trim();
 const amountNum = () => { const x = Number(amountText()); return Number.isFinite(x) ? x : NaN; };
 const feeRate = () => (cfg?.fee_bps ?? 50) / 10000;
@@ -120,7 +125,7 @@ function renderRecipient() {
     });
     $("#hotkey-hint").textContent = "The alpha is staked on this hotkey for your coldkey. Leave empty for the subnet owner's hotkey.";
   }
-  if (!$("#hotkey").value && S.hotkey) $("#hotkey").value = S.hotkey;
+  if (hotkeyShown !== hotkeySlot()) { hotkeyShown = hotkeySlot(); $("#hotkey").value = savedHotkey(); }
   $("#payout").textContent = session.account ? `${short(session.account, 6)} on ${chainName(S.coin.chain)}` : "your wallet";
   const ck = $("#coldkey").value.trim();
   $("#recipient-sum").textContent = buying
@@ -497,7 +502,9 @@ async function start() {
   if (S.mode === "buy") {
     const s = await subnet(S.netuid);
     const hk = S.want === "tao" ? "" : $("#hotkey").value.trim() || (S.want === "alpha" ? s?.owner_hotkey || "" : "");
-    S.hotkey = $("#hotkey").value.trim(); save();
+    if (S.want === "gamma") S.hotkey = $("#hotkey").value.trim();
+    if (S.want === "alpha") S.alphaHotkeys = { ...S.alphaHotkeys, [S.netuid]: $("#hotkey").value.trim() };
+    save();
     const p = { netuid: S.netuid, chain: S.coin.chain, token: S.coin.token, amount: x, want: S.want,
       coldkey: $("#coldkey").value.trim() || session.held?.coldkey || "", hotkey: hk, minOut: floorTo(got * (1 - S.slip / 100), 9) };
     const rec = { what: `${x} ${S.coin.token} on ${S.coin.chain} for ${ASSET_NAME[S.want]} on subnet ${S.netuid}`, kind: "buy" };
