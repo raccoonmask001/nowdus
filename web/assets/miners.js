@@ -6,7 +6,8 @@ let data = null;
 
 function board() {
   if (!data) return;
-  const v = view === "now" ? { window: data.window, miners: data.miners || [] } : data.last || { miners: [] };
+  const v = view === "now" ? { window: data.window, miners: data.miners || [], paid_share: data.paid_share,
+    emission_per_scored_usd: data.emission_per_scored_usd } : data.last || { miners: [] };
   const rows = v.miners || [];
   const top = Math.max(...rows.map((r) => r.weight), 0) || 1;
   $("#board").innerHTML = rows.length ? rows.map((r, i) => `<tr>
@@ -16,7 +17,10 @@ function board() {
       <td class="r"><div class="wbar"><div class="bar"><i style="width:${(100 * r.weight / top).toFixed(1)}%"></i></div><span class="tnum">${(100 * r.weight).toFixed(2)}%</span></div></td>
     </tr>`).join("")
     : `<tr><td colspan="6"><div class="empty">${icon("trophy")}<div>${view === "now" ? "No scored fills in this epoch yet." : "No scored fills last epoch, so its weight went to the owner and was burned."}</div></div></td></tr>`;
-  $("#board-note").textContent = v.window ? `Blocks ${v.window[0].toLocaleString("en-US")} to ${v.window[1].toLocaleString("en-US")} on subnet ${data.netuid}. ${view === "now" ? "Validators set these weights when the epoch ends." : "Validators set these weights at the end of that epoch."}` : "";
+  const burned = rows.length && v.paid_share < 1
+    ? ` Miners earned ${(100 * v.paid_share).toFixed(2)}% of the epoch's emission: at most ${usd(v.emission_per_scored_usd)} per scored dollar. The rest is burned.`
+    : "";
+  $("#board-note").textContent = v.window ? `Blocks ${v.window[0].toLocaleString("en-US")} to ${v.window[1].toLocaleString("en-US")} on subnet ${data.netuid}. ${view === "now" ? "Validators set these weights when the epoch ends." : "Validators set these weights at the end of that epoch."}${burned}` : "";
 }
 
 async function epoch() {

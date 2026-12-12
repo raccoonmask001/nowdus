@@ -47,7 +47,9 @@ score = size in USD x max(price improvement vs the pool, 0) x speed x credit   (
 - **Speed** gives up to +50% for locking soon after the customer.
 - **Credit** ties a fill to real demand. A Gamma pay-in counts 0.25 until its Gamma is spent at a service, and 1.0 once it all is. Alpha and TAO pay-ins and cash-outs count 0 by default, because a filler could trade with itself for them (scripts/step6h.py tests this).
 
-Your weight is your share of all miners' scores in one epoch of our subnet: validators score each epoch once it ends and set weights then. In an epoch with no scored trade, all the weight goes to the subnet owner's UID, and the chain burns it: no miner is paid for an idle epoch.
+Your weight is your share of all miners' scores in one epoch of our subnet: validators score each epoch once it ends and set weights then. Miners earn at most 2 dollars of emission for each scored dollar (`scoring.emission_per_scored_usd`). When the epoch's scores are worth less than that, the rest of its miner emission goes to the subnet owner's UID, and the chain burns it. So one small trade can't take a quiet epoch, and buying Gamma from yourself costs more than it earns. In an epoch with no scored trade, all the weight goes to the owner's UID: no miner is paid for an idle epoch.
+
+Equal quotes are drawn by lot, not by who quoted first, so there is no speed race to the gateway. Beat a tie by a better price.
 
 ## What costs you
 

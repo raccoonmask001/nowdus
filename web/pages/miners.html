@@ -33,7 +33,7 @@
     <div>
       <h2 class="h2">How a fill earns weight</h2>
       <p class="lead">Validators read only the chains. A trade is a pair of locks under one hash that both completed, and each one scores:</p>
-      <div class="formula" style="margin-top:22px">score = size × improvement × speed × credit<br>weight = your score ÷ all scores</div>
+      <div class="formula" style="margin-top:22px">score = size × improvement × speed × credit<br>weight = your score ÷ all scores, at most $2 of emission per scored dollar</div>
       <div class="formula-list">
         <div><b>size</b><span>USD value of the coin locked on the outside chain.</span></div>
         <div><b>improvement</b><span>What the customer got against the subnet's pool at that moment. Below the pool scores zero.</span></div>
@@ -45,7 +45,7 @@
       <h2 class="h2">Run a filler</h2>
       <p class="lead">One EVM key, a UID on the subnet, TAO to fill buys and coins to fill sales. The filler quotes, locks, completes and settles on its own.</p>
       <div class="ctas-row"><a class="btn btn-primary" href="/docs/miners">Miner guide {{icon:right}}</a><a class="btn btn-secondary" href="/docs/validators">Validator guide</a></div>
-      <div class="burn">{{icon:flame}}<div><strong>No trades, no emission.</strong> An epoch with no scored fill sets all weight on the subnet owner's UID, and the chain burns the miners' share.</div></div>
+      <div class="burn">{{icon:flame}}<div><strong>Emission follows real trades.</strong> Miners earn at most $2 of emission for each dollar they scored, so one small trade can't take a quiet epoch. The rest of the epoch's emission goes to the subnet owner's UID, and the chain burns it. An epoch with no scored fill burns it all.</div></div>
     </div>
   </div>
 </section>

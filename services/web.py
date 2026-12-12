@@ -360,11 +360,18 @@ def score_loop() -> None:
     import validator
     trades_blocks = CONFIG.get("web", {}).get("trades_blocks", 7200)
 
-    def rows(lo: int, hi: int) -> list[dict]:
+    def rows(lo: int, hi: int) -> dict:
+        """The miners' rows for blocks lo-hi, with the weights validators set: each miner's share
+        of the scores, times the share of the miners' emission the scores earned (the rest burns)."""
         r = scoring.score(None, bt_from=lo, bt_to=hi)
-        return sorted(({"name": e["name"], "uid": e.get("uid"), "fills": e["fills"], "usd": round(e["usd"], 2),
-                        "score": e["score"], "weight": e["weight"]} for e in r["weights"].values()),
-                      key=lambda x: -x["weight"])
+        total, paid = sum(e["score"] for e in r["weights"].values()), 1.0
+        if total > 0:
+            emission = validator.miner_emission_usd(hi)
+            paid = min(1.0, validator.EMISSION_PER_USD * total / emission) if emission > 0 else 1.0
+        return {"window": [lo, hi], "paid_share": paid, "emission_per_scored_usd": validator.EMISSION_PER_USD,
+                "miners": sorted(({"name": e["name"], "uid": e.get("uid"), "fills": e["fills"],
+                                   "usd": round(e["usd"], 2), "score": e["score"], "weight": e["weight"] * paid}
+                                  for e in r["weights"].values()), key=lambda x: -x["weight"])}
     while True:
         try:
             head = BT.block_number()
@@ -389,8 +396,8 @@ def score_loop() -> None:
                     "epoch": {"netuid": identity.NETUID, "start": now[0], "next": now[0] + tempo + 1, "tempo": tempo,
                               "head": head}}
             _miners.clear()
-            _miners.update(t=time.time(), netuid=identity.NETUID, window=list(now), miners=rows(*now),
-                           last={"window": list(last), "miners": rows(*last)}, trades=trades[::-1], stats=stat)
+            _miners.update(t=time.time(), netuid=identity.NETUID, **rows(*now), last=rows(*last),
+                           trades=trades[::-1], stats=stat)
         except Exception as e:
             _miners.update(error=f"{type(e).__name__}: {e}")
             log(NAME, f"scoring failed: {e}")

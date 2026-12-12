@@ -140,7 +140,7 @@ def post_json(url: str, body, tries: int = 8):
                 raise
             wait = e.headers.get("Retry-After", "")
             time.sleep(min(float(wait), 30) if wait.replace(".", "", 1).isdigit() else min(2 ** i, 20))
-        except (urllib.error.URLError, ConnectionError) as e:  # a node (or the local pacer) restarting
+        except (urllib.error.URLError, ConnectionError):  # a node (or the local pacer) restarting
             if i >= 3:
                 raise
             time.sleep(1 + i)
@@ -392,10 +392,12 @@ def twox128(data: bytes) -> bytes:
     return _xxh64(data, 0).to_bytes(8, "little") + _xxh64(data, 1).to_bytes(8, "little")
 
 
-def storage(pallet: str, item: str, key: bytes = b"") -> bytes | None:
-    """A storage value of the Bittensor chain, SCALE-encoded; `key` is a map's hashed key."""
+def storage(pallet: str, item: str, key: bytes = b"", block: int | None = None) -> bytes | None:
+    """A storage value of the Bittensor chain, SCALE-encoded; `key` is a map's hashed key. At
+    `block` if given, else now."""
     k = twox128(pallet.encode()) + twox128(item.encode()) + key
-    r = BT.rpc_result("state_getStorage", ["0x" + k.hex()])
+    params = ["0x" + k.hex()] + ([BT.rpc_result("chain_getBlockHash", [block])] if block is not None else [])
+    r = BT.rpc_result("state_getStorage", params)
     return None if r is None else bytes.fromhex(r[2:])
 
 

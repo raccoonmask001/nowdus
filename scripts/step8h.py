@@ -7,7 +7,11 @@
       buyer's Gamma is spent at the service
   V3  once that epoch ends, two validators, the validator wallet's hotkey and the subnet owner's,
       score it (services/validator.py --once): each miner UID's weight is its share of the
-      scores, the same at both; both rows are revealed on chain (commit-reveal) and read back
+      scores, the same at both; both rows are revealed on chain (commit-reveal) and read back.
+      The local pools price alpha at thousands of TAO, so the emission cap would burn nearly all
+      of it here: these validators run with the cap off, and the cap is checked on the same
+      epoch without setting it (each scored dollar earns at most 2 dollars; the owner's UID gets
+      the rest)
   V4  after an epoch, filler-a's and filler-c's UIDs earn incentive in proportion to the weights
   V5  idle: an epoch with no trade puts the weight on the subnet owner's UID; both validators set
       it, and the chain burns the miners' incentive (MinerBurned 1, RecycleOrBurn Burn)
@@ -168,8 +172,10 @@ def v1_v2(k: dict) -> dict:
 # ---------- V3, V4 ----------
 
 def run_validator(name: str, wallet: str, hotkey: str, *extra: str) -> dict:
+    # The cap off: local alpha is priced so high that the cap would leave the miners nothing to earn.
     p = subprocess.run([PY, "services/validator.py", "--name", name, "--wallet", wallet, "--hotkey", hotkey,
-                        "--once", *extra], cwd=ROOT, capture_output=True, text=True, timeout=300)
+                        "--once", "--emission-per-scored-usd", "1e30", *extra], cwd=ROOT, capture_output=True,
+                       text=True, timeout=300)
     (RUN / f"{name}.log").write_text(p.stdout + p.stderr)
     for line in p.stdout.splitlines():
         say(f"  {line}")
@@ -183,9 +189,8 @@ def v3_v4(k: dict, uids: dict) -> None:
     chk(all(u is not None for u in vuids.values()), f"both validators have UIDs on subnet {OURS}: {vuids}")
     import validator as V
     start, last = k["epoch_start"], k["last_trade_block"]  # every trade's Bittensor lock is in [start, last]
-    tempo = int(str(s.query(("SubtensorModule", "Tempo"), [OURS])))
-    end = start + tempo + 1  # the epoch after the one the trades are in
-    T.wait_for("the epoch of the trades to end", lambda: V.last_epoch(chain()) >= end, epoch_s() * 1.5)
+    T.wait_for("the epoch of the trades to end", lambda: V.last_epoch(chain()) > last, epoch_s() * 1.5)
+    end = min(V.epochs_since(last))  # the first epoch after the last trade: the trades' epoch ends there
     lo, hi = V.epoch_window(chain(), end)
     chk(lo <= start and last <= hi, f"every trade is in the epoch of blocks {lo}-{hi} (trades in blocks {start}-{last})")
     states = {}
@@ -210,6 +215,19 @@ def v3_v4(k: dict, uids: dict) -> None:
     wo = {int(u): x for u, x in states["validator-owner"]["weights"].items()}
     chk(close(wv, wo, 1e-9) and states["validator"]["to"] == states["validator-owner"]["to"] == hi,
         f"both validators set the same weights (same chains, same epoch: blocks {lo}-{hi})")
+    # The cap, on the same epoch: each scored dollar earns at most 2 dollars; the owner's UID gets the rest.
+    V.EMISSION_PER_USD = 2.0
+    capped, owner = V.round_weights((lo, hi)), V.owner_uid()
+    total, emission = sum(capped["scores"].values()), V.miner_emission_usd(hi)
+    paid = min(1.0, 2.0 * total / emission) if emission > 0 else 1.0
+    cw = {int(u): x for u, x in capped["weights"].items()}
+    want = {u: x * paid for u, x in wv.items()}
+    if paid < 1:
+        want[owner] = want.get(owner, 0.0) + 1 - paid
+    chk(abs(capped["paid_share"] - paid) < 1e-12 and close(cw, want, 1e-9),
+        f"with the cap, the scores ({total:.4f} USD) earn {paid:.3g} of the epoch's miner emission "
+        f"({emission:,.2f} USD at the local pool's price): miners keep their shares of that, and the owner's "
+        f"UID {owner} gets {1 - paid:.6f}, burned")
     # The weights again, by hand from each fill's parts: size x improvement x speed x credit.
     import scoring
     r = scoring.score(None, bt_to=states["validator"]["to"], bt_from=states["validator"]["from"])

@@ -44,8 +44,10 @@ def _cached(key, read):
     return v
 
 
-def tao_usd(block: int | None = None) -> int:
-    """USD per TAO, x 1e9 (Gamma's units), as the chain accepted it at `block` (default: now)."""
+def tao_usd(block: int | None = None, fresh: bool = True) -> int:
+    """USD per TAO, x 1e9 (Gamma's units), as the chain accepted it at `block` (default: now).
+    fresh=False takes the last accepted price however old it is: for valuing an epoch's emission,
+    where any price the chain agreed on beats none; never for pricing a trade."""
     def read() -> int:
         params = [TAO_USD_KEY]
         if block is not None:
@@ -55,10 +57,10 @@ def tao_usd(block: int | None = None) -> int:
             raise StalePrice("TAO/USD was never fed")
         accepted, _feed, fed_at = struct.unpack("<QQQ", bytes.fromhex(raw[2:]))
         now = block if block is not None else BT.block_number()
-        if now - fed_at > TAO_MAX_AGE_BLOCKS or not accepted:
+        if not accepted or (fresh and now - fed_at > TAO_MAX_AGE_BLOCKS):
             raise StalePrice(f"TAO/USD was last fed {now - fed_at} blocks ago")
         return accepted
-    return read() if block is not None else _cached("TAO", read)
+    return read() if block is not None else _cached(("TAO", fresh), read)
 
 
 def feed_of(dep: dict, chain: str, coin: str) -> str | None:

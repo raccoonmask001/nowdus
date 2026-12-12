@@ -621,7 +621,7 @@ def s10(s: Scenario):
         # always exactly tempo + 1 blocks apart
         s.chk(wait_for(lambda: V.last_epoch(sub) > last, (end - block() + 30) * 12 + 600, 15),
               f"the trades' epoch ended (block {V.last_epoch(sub)})")
-        ends = list(range(V.last_epoch(sub), START["block"], -(t + 1)))
+        ends = V.epochs_since(START["block"])  # as the chain recorded them
         rounds = [V.round_weights(V.epoch_window(sub, e)) for e in ends]
         fills, scored = sum(r["fills"] for r in rounds), sum(r["scored"] for r in rounds)
         s.chk(fills >= len(AWARDS), f"its rules count {fills} trades ({scored} scored) in the {len(ends)} epochs "
@@ -636,7 +636,9 @@ def s10(s: Scenario):
             s.chk(seen is not None, f"blocks {r['from']}-{r['to']}: the rules give "
                   + ", ".join(f"UID {u} {x:.4f}" for u, x in sorted(want.items()))
                   + (" (nothing beat the pool: all to the owner, a burn)" if r["idle_to_owner"] else
-                     " (" + ", ".join(f"{n} score {m['score']:.4g}" for n, m in r["miners"].items() if m["score"] > 0) + ")")
+                     " (" + ", ".join(f"{n} score {m['score']:.4g}" for n, m in r["miners"].items() if m["score"] > 0)
+                     + (f"; miners earned {r['paid_share']:.2%} of ${r['miner_emission_usd']:,.2f}, the rest burned"
+                        if r["paid_share"] < 1 else "") + ")")
                   + (f"; on chain from block {seen}" if seen else "; never on chain"))
     return finish
 

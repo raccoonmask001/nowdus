@@ -25,12 +25,16 @@ The defaults come from `validator` in `config/nowdus.json`:
 The scoring window is **one epoch** of our subnet: `tempo + 1` blocks (tempo 360, about 72 minutes at 12-second blocks). Once an epoch ends, the validator:
 
 1. Scores the trades whose Bittensor lock is in that epoch (`services/scoring.py`). A filler is any EVM address whose mapped account is the coldkey of a miner UID.
-2. Sets each UID's weight to its share of the scores.
+2. Sets each UID's weight to its share of the scores, capped so miners earn at most `scoring.emission_per_scored_usd` (default 2) dollars of emission per scored dollar. The rest goes to the subnet owner's UID, burned.
 3. Submits the weights with the SDK, which conforms them to the subnet's limits and uses commit-reveal when the subnet has it on.
 
 So it sets weights once per epoch, and a miner is paid for what it filled in the epoch before (two with commit-reveal). The epoch must outlast the weights rate limit (100 blocks). `--epoch-end BLOCK` scores the epoch that ended at that block instead of the last one.
 
 It writes the epoch's window, scores and weights to `<state_dir>/<name>-state.json`. A refused set (the rate limit, no permit yet) is tried again on the next check, until the next epoch ends.
+
+## Emission follows real volume
+
+Without a cap, one small trade in a quiet epoch would take all of the miners' emission, and the cheapest way for a miner to win would be to buy Gamma from itself. So the validator reads what the epoch pays its miners: the miner slot's alpha pending at the epoch's last block (`PendingServerEmission`), at the pool's price and the chain's TAO/USD at that block. If the scores times `emission_per_scored_usd` are worth less, the miners' weights shrink to that share, and the owner's UID gets the rest, which the chain burns. Every validator reads the same block, so all of them set the same weights.
 
 ## Idle epochs burn
 

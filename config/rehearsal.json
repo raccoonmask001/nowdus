@@ -101,7 +101,8 @@
     "speed_window_s": 120,
     "unspent_credit": 0.25,
     "unanchored_credit": 0.0,
-    "cash_out_credit": "none"
+    "cash_out_credit": "none",
+    "emission_per_scored_usd": 2.0
   },
   "fillers": [
     {
