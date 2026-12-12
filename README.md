@@ -1,15 +1,21 @@
 # nowdus
 
-**Buy Gamma on any Bittensor subnet with the coins you already have.**
+**Buy Gamma, alpha or TAO on any Bittensor subnet with the coins you already have.**
 
-Gamma is the credit a subnet takes for its service. nowdus lets people and AI agents outside Bittensor buy it directly. Pay USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain. The Gamma lands in your deposit on the subnet you pick, ready for your hotkey to spend.
+nowdus lets people and AI agents outside Bittensor use any subnet directly. Pay USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain, and get:
 
-- **No TAO needed.** You don't need an exchange, a bridge or a Bittensor account to fund first.
+- **Gamma**, the credit a subnet takes for its service. It lands in your deposit on that subnet, ready for your hotkey to spend.
+- **Alpha**, the subnet's token. It's staked with the subnet's best-paying validator, or one you pick.
+- **TAO**, sent to your coldkey.
+
+Why it's easy:
+
+- **No TAO to start.** You don't need an exchange, a bridge or a Bittensor account to fund first.
 - **One signature.** USDC on Base or Arbitrum takes one signature and no gas.
-- **Any subnet.** Pick it by number. Every subnet that turns Gamma on is open.
+- **Any subnet.** Pick it by number. Gamma works on every subnet that turns it on.
 - **Nobody holds your money.** Each trade settles with two hash locks ([how](#how-it-settles)).
 
-The same route also buys a subnet's alpha, staked with its best-paying validator, or TAO. It sells alpha or TAO back for coins too.
+You can sell alpha or TAO back for coins the same way.
 
 ## For agents
 
