@@ -399,12 +399,23 @@ function renderWallet() {
     if ($("#connect-btn")) $("#connect-btn").onclick = connect;
     return;
   }
-  slot.innerHTML = `<button class="chip" id="chip" type="button" aria-haspopup="menu" aria-expanded="false">${avatar(W.account)}<span>${short(W.account)}</span>${icon("chev", "chev")}</button>`;
+  if ($("#chip")?.dataset.account === W.account) { fillMenu(); return; }  // same account: keep an open menu open
+  slot.innerHTML = `<button class="chip" id="chip" type="button" aria-haspopup="menu" aria-expanded="false" data-account="${esc(W.account)}">${avatar(W.account)}<span>${short(W.account)}</span>${icon("chev", "chev")}</button>`;
   $("#chip").onclick = (e) => {
     e.stopPropagation();
     if ($("#wallet-dd")) return closeMenu();
     openMenu(slot);
   };
+}
+
+// The menu's balances, drawn again whenever they change.
+function fillMenu() {
+  if (!$("#wallet-dd")) return;
+  const h = W.held, wait = '<span class="skeleton">00000</span>';
+  $("#dd-ck").innerHTML = h ? esc(short(h.coldkey, 5)) : wait;
+  $("#dd-tao").innerHTML = h ? esc(num(h.tao)) : wait;
+  $("#dd-alpha").innerHTML = h ? esc(String(h.alpha.length)) : wait;
+  $("#dd-copyck").disabled = !h;
 }
 
 function closeMenu() {
@@ -414,18 +425,17 @@ function closeMenu() {
 
 async function openMenu(slot) {
   const cfg = await config();
-  const h = W.held;
   const many = wallets().length > 1;
   const dd = el(`<div class="dropdown" id="wallet-dd" role="menu">
     <div class="dd-head">
       <div class="dd-addr">${avatar(W.account)}<div><div class="mono">${short(W.account, 6)}</div>
         <div class="mute small dd-wallet">${W.entry ? walletIcon(W.entry.info, "w-icon xs") : ""}${esc(session.name || "Wallet")} · every EVM chain</div></div></div>
-      <div class="dd-row"><span>Bittensor coldkey</span><span class="mono">${h ? short(h.coldkey, 5) : "…"}</span></div>
-      <div class="dd-row"><span>TAO</span><span class="tnum">${h ? num(h.tao) : "…"}</span></div>
-      <div class="dd-row"><span>Alpha positions</span><span class="tnum">${h ? h.alpha.length : "…"}</span></div>
+      <div class="dd-row"><span>Bittensor coldkey</span><span class="mono" id="dd-ck"></span></div>
+      <div class="dd-row"><span>TAO</span><span class="tnum" id="dd-tao"></span></div>
+      <div class="dd-row"><span>Alpha positions</span><span class="tnum" id="dd-alpha"></span></div>
     </div>
     <button class="dd-item" role="menuitem" data-act="copy">${icon("copy")}Copy address</button>
-    <button class="dd-item" role="menuitem" data-act="copyck"${h ? "" : " disabled"}>${icon("key")}Copy Bittensor coldkey</button>
+    <button class="dd-item" role="menuitem" data-act="copyck" id="dd-copyck">${icon("key")}Copy Bittensor coldkey</button>
     ${cfg.faucet ? `<button class="dd-item" role="menuitem" data-act="faucet">${icon("drop")}Get test coins</button>` : ""}
     <a class="dd-item" role="menuitem" href="/trade#mine">${icon("activity")}My trades</a>
     ${many ? `<button class="dd-item" role="menuitem" data-act="switch">${icon("wallet")}Switch wallet</button>` : ""}
@@ -434,7 +444,7 @@ async function openMenu(slot) {
   dd.addEventListener("click", (ev) => {
     const act = ev.target.closest("[data-act]")?.dataset.act;
     if (act === "copy") copy(W.account, "Address copied");
-    if (act === "copyck" && h) copy(h.coldkey, "Coldkey copied");
+    if (act === "copyck" && W.held) copy(W.held.coldkey, "Coldkey copied");
     if (act === "faucet") faucet();
     if (act === "switch") pickWallet(wallets());
     if (act === "off") { disconnect(); toast("Disconnected", "info", 2500); }
@@ -442,6 +452,7 @@ async function openMenu(slot) {
   });
   closeMenu();
   slot.appendChild(dd);
+  fillMenu();
   $("#chip")?.setAttribute("aria-expanded", "true");
   $(".dd-item", dd)?.focus({ preventScroll: true });
 }
