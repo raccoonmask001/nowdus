@@ -646,11 +646,11 @@ body[data-page="trade"] main { background: var(--soft); }
 /* ---------- docs ---------- */
 .docs { display: grid; grid-template-columns: 220px minmax(0, 1fr) 220px; gap: 48px; padding: 40px 0 88px; align-items: start; }
 .docs-nav, .docs-toc { position: sticky; top: calc(var(--header) + 24px); font-size: 14.5px; }
-.docs-nav h4, .docs-toc h4 { font-size: 13px; color: var(--mute); font-weight: 550; margin-bottom: 8px; letter-spacing: 0; }
+.side-h { font-size: 13px; color: var(--mute); font-weight: 550; margin-bottom: 8px; letter-spacing: 0; }
 .docs-nav a { display: block; padding: 6px 10px; border-radius: 8px; color: var(--ink-2); }
 .docs-nav a:hover { color: var(--ink); background: var(--soft); }
 .docs-nav a.on { color: var(--blue); background: var(--blue-soft); font-weight: 550; }
-.docs-nav a + h4 { margin-top: 24px; }
+.docs-nav a + .side-h { margin-top: 24px; }
 .docs-toc a { display: block; padding: 4px 0 4px 12px; color: var(--mute); font-size: 13.5px; border-left: 1px solid var(--line); }
 .docs-toc a.sub { padding-left: 24px; }
 .docs-toc a:hover { color: var(--ink); border-color: var(--ink); }
@@ -674,7 +674,7 @@ body[data-page="trade"] main { background: var(--soft); }
 .doc-turn.next { grid-column: 2; text-align: right; }
 @media (max-width: 560px) { .doc-turns { grid-template-columns: 1fr; } .doc-turn.next { grid-column: 1; } }
 @media (max-width: 1100px) { .docs { grid-template-columns: 200px minmax(0, 1fr); } .docs-toc { display: none; } }
-@media (max-width: 760px) { .docs { grid-template-columns: 1fr; gap: 24px; } .docs-nav { position: static; display: flex; gap: 6px; flex-wrap: wrap; } .docs-nav h4 { display: none; } .docs-nav a + h4 { margin: 0; } }
+@media (max-width: 760px) { .docs { grid-template-columns: 1fr; gap: 24px; } .docs-nav { position: static; display: flex; gap: 6px; flex-wrap: wrap; } .docs-nav .side-h { display: none; } }
 .prose { color: var(--ink-2); font-size: 16.5px; line-height: 1.7; max-width: 760px; }
 .prose h1 { color: var(--ink); font-size: clamp(32px, 4vw, 42px); margin: 0 0 20px; }
 .prose h2 { color: var(--ink); font-size: 26px; margin: 52px 0 14px; scroll-margin-top: calc(var(--header) + 16px); }
