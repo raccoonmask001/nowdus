@@ -53,6 +53,7 @@ Usage: web.py [--port 18100]
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import html
 import json
@@ -312,13 +313,13 @@ def doc_page(name: str, origin: str = "") -> bytes:
     turn = "".join(f'<a class="doc-turn {side}" href="/docs/{k}"><span>{label}</span><b>{html.escape(DOCS[k][0])}</b></a>'
                    for side, label, k in (("prev", "Previous", keys[at - 1] if at else None),
                                           ("next", "Next", keys[at + 1] if at + 1 < len(keys) else None)) if k)
-    content = (f'<div class="wrap"><div class="docs"><aside class="docs-nav"><h4>Guides</h4><a href="/docs">Overview</a>{nav}'
-               '<h4>Reference</h4><a href="/developers">Developers</a><a href="/api">API index (JSON)</a>'
+    content = (f'<div class="wrap"><div class="docs"><aside class="docs-nav" aria-label="Guides"><h2 class="side-h">Guides</h2><a href="/docs">Overview</a>{nav}'
+               '<h2 class="side-h">Reference</h2><a href="/developers">Developers</a><a href="/api">API index (JSON)</a>'
                f'<a href="/llms.txt">llms.txt</a></aside><div class="docs-main"><div class="doc-tools">'
                f'<nav class="crumbs" aria-label="Breadcrumb"><a href="/docs">Docs</a><span>/</span><span>{html.escape(title)}</span></nav>'
                f'<a class="btn btn-ghost btn-sm" href="/docs/{name}.md">{{{{icon:book}}}}Markdown</a></div>'
                f'<article class="prose">{body}</article><nav class="doc-turns" aria-label="More guides">{turn}</nav></div>'
-               f'<aside class="docs-toc"><h4>On this page</h4>{links}</aside></div></div>')
+               f'<aside class="docs-toc" aria-label="On this page"><h2 class="side-h">On this page</h2>{links}</aside></div></div>')
     return layout("docs", f"{title} · nowdus docs", description, content, "docs", origin=origin, path=f"/docs/{name}")
 
 
@@ -697,11 +698,29 @@ ROUTES = [
 ]
 
 
+_gz: dict[str, bytes] = {}  # compressed bodies by tag: pages and files repeat
+
+
+def gzipped(tag: str, data: bytes) -> bytes:
+    if tag not in _gz:
+        if len(_gz) > 256:
+            _gz.clear()
+        _gz[tag] = gzip.compress(data, 6, mtime=0)
+    return _gz[tag]
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, status: int, data: bytes, ctype: str) -> None:
         # Every answer is checked again before use (no-cache); an unchanged page or file answers 304,
         # with no body, so a page that loads again downloads nothing it already has.
-        tag = '"' + hashlib.blake2b(data, digest_size=12).hexdigest() + '"'
+        tag = hashlib.blake2b(data, digest_size=12).hexdigest()
+        if (len(data) > 1024 and "gzip" in (self.headers.get("Accept-Encoding") or "")
+                and ctype.split(";")[0] in ("text/html", "text/css", "text/javascript", "application/json", "image/svg+xml",
+                                            "text/plain", "text/markdown", "application/xml", "application/manifest+json")):
+            data, enc, tag = gzipped(tag, data), "gzip", tag + "-gz"
+        else:
+            enc = None
+        tag = f'"{tag}"'
         get = self.command in ("GET", "HEAD")
         if status == 200 and get and tag in (self.headers.get("If-None-Match") or ""):
             self.send_response(304)
@@ -712,6 +731,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("Vary", "Accept-Encoding")
+        if enc:
+            self.send_header("Content-Encoding", enc)
         if status == 200 and get:
             self.send_header("ETag", tag)
         self.send_header("Content-Length", str(len(data)))
