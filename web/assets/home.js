@@ -1,40 +1,75 @@
 // The home page: an editable live quote, live figures, the route picture and the coins matrix.
-import { $, api, chainBadge, chainName, config, duration, esc, num, stats, tok, tokenName, usd } from "/assets/site.js";
+import { $, $$, api, chainBadge, chainName, config, duration, esc, num, stats, tok, tokenName, usd } from "/assets/site.js";
 
+const NAME = { gamma: "Gamma", alpha: "Alpha", tao: "TAO" };
+const SYMBOL = { gamma: "gamma", alpha: "alpha", tao: "TAO" };
 const badge = (inner, label) => `${inner}<span>${esc(label)}</span>`;
 let netuid = 2, want = "gamma", seq = 0;
 
+function amountText() { return $("#q-pay").value.replace(",", ".").trim(); }
+
 async function quote(cfg) {
-  const amount = $("#q-pay").value.replace(",", ".").trim();
+  const amount = amountText();
   const mine = ++seq;
   $("#q-go").href = `/trade?want=${want}&netuid=${netuid}${Number(amount) > 0 ? `&amount=${encodeURIComponent(amount)}` : ""}`;
+  $("#q-go").textContent = `Buy ${NAME[want]}`;
   if (!(Number(amount) > 0)) { $("#q-get").textContent = "0"; $("#q-rate").textContent = "—"; return; }
+  if (cfg.max_usd && Number(amount) > cfg.max_usd) {
+    $("#q-get").textContent = "—";
+    $("#q-rate").innerHTML = `<span class="warn">Up to ${usd(cfg.max_usd)} a trade for now</span>`;
+    return;
+  }
+  $("#q-get").classList.add("loading");
   try {
     const e = await api.get(`/api/estimate?kind=buy&netuid=${netuid}&chain=base&token=USDC&amount=${encodeURIComponent(amount)}&want=${want}`);
     if (mine !== seq) return;
     const got = e.pool_out * (1 - cfg.fee_bps / 10000);
     $("#q-get").textContent = num(got, 4);
-    $("#q-rate").textContent = `1 ${want === "gamma" ? "Gamma" : "alpha"} ≈ ${num(Number(amount) / got, 4)} USDC`;
-    $("#r-bt-amt").textContent = `${num(got, 2)} ${want === "gamma" ? "Gamma" : "alpha"}`;
+    $("#q-rate").textContent = `1 ${NAME[want]} ≈ ${num(Number(amount) / got, 4)} USDC`;
+    $("#r-bt-amt").textContent = `${num(got, 2)} ${NAME[want]}`;
     $(".slip-amt span").textContent = `${Number(amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC`;
   } catch {
-    if (mine === seq) $("#q-get").textContent = "—";
+    if (mine === seq) { $("#q-get").textContent = "—"; $("#q-rate").textContent = "No price right now"; }
+  } finally {
+    if (mine === seq) $("#q-get").classList.remove("loading");
   }
 }
 
-async function setup(cfg) {
+function choose(w, cfg) {
+  want = w;
+  for (const b of $$("#q-want button")) {
+    const on = b.dataset.want === w;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", String(on));
+  }
+  $("#q-get-tok").innerHTML = badge(tok(SYMBOL[w]), NAME[w]);
+  $("#q-subnet").textContent = w === "tao" ? "Bittensor, any coldkey" : `Bittensor, subnet ${netuid}`;
+  quote(cfg);
+}
+
+function setup(cfg) {
   netuid = cfg.service_netuid ?? 2;
-  try { if (!(await api.get(`/api/subnet/${netuid}`)).gamma) want = "alpha"; } catch { /* keep Gamma */ }
   $("#q-pay-tok").innerHTML = badge(tok("USDC", "base"), "USDC");
-  $("#q-get-tok").innerHTML = badge(tok(want), want === "gamma" ? "Gamma" : "Alpha");
-  $("#q-subnet").textContent = `Bittensor, subnet ${netuid}`;
   $("#q-fee").textContent = `${(cfg.fee_bps / 100).toFixed(1)}%`;
   $("#r-coin-chain").innerHTML = `${chainBadge("base", "tok-sm")}Base`;
   $("#r-bt-chain").innerHTML = `${chainBadge("bittensor", "tok-sm")}Bittensor`;
   let t;
   $("#q-pay").addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => quote(cfg), 300); });
-  quote(cfg);
+  $("#q-want").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-want]");
+    if (!b || b.disabled) return;
+    choose(b.dataset.want, cfg);
+  });
+  choose(want, cfg);
   matrix(cfg);
+  // Gamma may be off on this subnet: then offer alpha first. The quote does not wait for this.
+  api.get(`/api/subnet/${netuid}`).then((sn) => {
+    if (sn.gamma) return;
+    const g = $('#q-want button[data-want="gamma"]');
+    g.disabled = true;
+    g.title = `Gamma is off on subnet ${netuid}`;
+    if (want === "gamma") choose("alpha", cfg);
+  }).catch(() => { /* keep Gamma */ });
 }
 
 function matrix(cfg) {
@@ -49,14 +84,16 @@ function matrix(cfg) {
 async function figures() {
   const s = await stats(true);
   if (!s) return;
+  $("#s-live").textContent = s.live_orders ?? "—";
+  if (!s.t) return;  // the service is still counting after a start: keep the placeholders
+  const hours = s.blocks && s.epoch ? s.blocks * (s.block_s || 12) / 3600 : null;
   $("#s-volume").textContent = usd(s.volume_usd, true);
-  $("#s-volume-sub").textContent = `last ${Number(s.blocks).toLocaleString("en-US")} blocks`;
+  $("#s-volume-sub").textContent = hours ? `last ${hours >= 20 ? `${Math.round(hours / 24) || 1} day${Math.round(hours / 24) > 1 ? "s" : ""}` : `${Math.round(hours)} h`}` : "recently";
   $("#s-trades").textContent = num(s.trades);
   $("#s-miners").textContent = num(s.miners);
-  $("#s-speed").textContent = duration(s.median_s);
-  $("#s-live").textContent = s.live_orders ?? "—";
+  $("#s-speed").textContent = s.median_s == null ? "—" : duration(s.median_s);
 }
 
 config().then(setup);
 figures();
-setInterval(figures, 15000);
+setInterval(() => { if (!document.hidden) figures(); }, 15000);

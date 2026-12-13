@@ -1,31 +1,36 @@
 <section class="hero">
   <div class="wrap hero-grid">
     <div>
-      <h1>Swap into Bittensor without handing over your coins</h1>
-      <p class="lede">Buy TAO, alpha or Gamma with USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain, and sell back the same way. Miners compete for every order, and two hash locks settle it.</p>
+      <div class="eyebrow"><span class="pill info plain">For people and agents</span><span>Any Bittensor subnet</span></div>
+      <h1>Buy <span class="hl">Gamma</span>, alpha or TAO on any Bittensor subnet</h1>
+      <p class="lede">Pay with the coins you already have: USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain. Trade from your wallet in a few clicks, or from code through the same API. Miners compete for every order, and two hash locks settle it.</p>
       <div class="ctas">
         <a class="btn btn-primary btn-lg" href="/trade">Start trading {{icon:right}}</a>
-        <a class="btn btn-secondary btn-lg" href="/developers">Build with the API</a>
+        <a class="btn btn-secondary btn-lg" href="/developers">{{icon:bot}}Trade from code</a>
       </div>
       <div class="hero-note">
-        <span>{{icon:shield}} No custody</span>
-        <span>{{icon:lock}} No bonds, no extra coins</span>
+        <span>{{icon:shield}} Nobody holds your coins</span>
+        <span>{{icon:lock}} Only the coin you pay with</span>
         <span>{{icon:bot}} Built for agents</span>
       </div>
     </div>
     <div class="quote-card" id="quote-card">
-      <div class="qc-head"><span>Live quote</span><span class="live"><span class="dot"></span>Pool price now</span></div>
+      <div class="qc-head"><div class="seg seg-sm" id="q-want" role="tablist" aria-label="What to buy">
+          <button class="on" type="button" role="tab" aria-selected="true" data-want="gamma">Gamma</button>
+          <button type="button" role="tab" aria-selected="false" data-want="alpha">Alpha</button>
+          <button type="button" role="tab" aria-selected="false" data-want="tao">TAO</button>
+        </div><span class="live"><span class="dot"></span>Pool price now</span></div>
       <div class="qc-box">
         <div class="qc-lbl">You pay</div>
-        <div class="qc-row"><input class="qc-amt" id="q-pay" value="100" inputmode="decimal" autocomplete="off" aria-label="Amount to pay"><span class="badge" id="q-pay-tok"></span></div>
+        <div class="qc-row"><input class="qc-amt" id="q-pay" value="100" inputmode="decimal" autocomplete="off" aria-label="Amount to pay"><span class="badge" id="q-pay-tok"><span class="tok tok-sm"><span class="c skeleton"></span></span><span>USDC</span></span></div>
       </div>
       <div class="qc-arrow">{{icon:down}}</div>
       <div class="qc-box">
         <div class="qc-lbl">You receive about</div>
-        <div class="qc-row"><span class="qc-amt" id="q-get"><span class="skeleton">00.0000</span></span><span class="badge" id="q-get-tok"></span></div>
+        <div class="qc-row"><span class="qc-amt" id="q-get"><span class="skeleton">00.0000</span></span><span class="badge" id="q-get-tok"><span class="tok tok-sm"><span class="c skeleton"></span></span><span>Gamma</span></span></div>
       </div>
       <div class="qc-rows">
-        <div class="drow"><span>Rate</span><span id="q-rate">—</span></div>
+        <div class="drow"><span>Rate</span><span id="q-rate"><span class="skeleton">1 Gamma ≈ 0.0000 USDC</span></span></div>
         <div class="drow"><span>Network fee</span><span id="q-fee">0.5%</span></div>
         <div class="drow"><span>Delivered on</span><span id="q-subnet">Bittensor</span></div>
       </div>
@@ -37,11 +42,11 @@
 <section>
   <div class="wrap">
     <div class="figures" id="stats">
-      <div class="figure"><div class="label">Recent volume</div><div class="value" id="s-volume">—</div><div class="sub" id="s-volume-sub">recent blocks</div></div>
-      <div class="figure"><div class="label">Trades settled</div><div class="value" id="s-trades">—</div><div class="sub">same window</div></div>
-      <div class="figure"><div class="label">Median fill time</div><div class="value" id="s-speed">—</div><div class="sub">filler's lock after yours</div></div>
-      <div class="figure"><div class="label">Miners filling</div><div class="value" id="s-miners">—</div><div class="sub">same window</div></div>
-      <div class="figure"><div class="label">Live orders</div><div class="value" id="s-live">—</div><div class="sub"><a class="link" href="/activity">Order book</a></div></div>
+      <div class="figure"><div class="label">Recent volume</div><div class="value" id="s-volume"><span class="skeleton">000</span></div><div class="sub" id="s-volume-sub">about the last day</div></div>
+      <div class="figure"><div class="label">Trades settled</div><div class="value" id="s-trades"><span class="skeleton">000</span></div><div class="sub">same window</div></div>
+      <div class="figure"><div class="label">Median fill time</div><div class="value" id="s-speed"><span class="skeleton">000</span></div><div class="sub">filler's lock after yours</div></div>
+      <div class="figure"><div class="label">Miners filling</div><div class="value" id="s-miners"><span class="skeleton">000</span></div><div class="sub">same window</div></div>
+      <div class="figure"><div class="label">Live orders</div><div class="value" id="s-live"><span class="skeleton">000</span></div><div class="sub"><a class="link" href="/activity">Order book</a></div></div>
     </div>
   </div>
 </section>
