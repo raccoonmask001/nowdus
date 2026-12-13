@@ -33,8 +33,8 @@ async function epoch() {
   const e = s.epoch, len = e.next - e.start;
   const done = Math.min(len, Math.max(0, e.head - e.start));
   const left = Math.max(0, e.next - e.head);
-  $("#e-label").textContent = `Next epoch on subnet ${e.netuid} in`;
-  $("#e-next").textContent = s.block_s ? duration(left * s.block_s) : `${left} blocks`;
+  $("#e-label").textContent = left ? `Next epoch on subnet ${e.netuid} in` : `Epoch on subnet ${e.netuid}`;
+  $("#e-next").textContent = !left ? "closing now" : s.block_s ? duration(left * s.block_s) : `${left} blocks`;
   $("#e-bar").style.width = `${(100 * done / len).toFixed(1)}%`;
   $("#e-range").textContent = `Blocks ${e.start.toLocaleString("en-US")} to ${(e.next - 1).toLocaleString("en-US")}`;
   $("#e-meta-a").textContent = `${done} of ${len} blocks done`;
