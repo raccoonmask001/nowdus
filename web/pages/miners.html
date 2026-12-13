@@ -5,9 +5,9 @@
       <p>Miners quote each order and fill it with their own money. Each epoch, validators read the chains, score every miner's fills and set weights.</p>
     </div>
     <div class="epoch">
-      <div class="epoch-top"><span class="mute small" id="e-label">Epoch</span><span class="big" id="e-next">—</span></div>
+      <div class="epoch-top"><span class="mute small" id="e-label">Epoch</span><span class="big" id="e-next"><span class="skeleton">00 min</span></span></div>
       <div class="epoch-bar"><i id="e-bar" style="width:0%"></i></div>
-      <div class="epoch-meta"><span id="e-range">—</span><span id="e-meta-a">—</span></div>
+      <div class="epoch-meta"><span id="e-range"><span class="skeleton">Blocks 0,000,000 to 0,000,000</span></span><span id="e-meta-a"><span class="skeleton">000 of 360 done</span></span></div>
     </div>
   </div>
 </section>
@@ -19,9 +19,9 @@
         <div class="seg" id="view-seg"><button class="on" type="button" data-view="now">This epoch</button><button type="button" data-view="last">Last epoch</button></div>
       </div>
       <div class="table-wrap">
-        <table class="tbl">
+        <table class="tbl stack board-tbl">
           <thead><tr><th>Rank</th><th>Miner</th><th class="r">Fills</th><th class="r">Volume</th><th class="r">Score</th><th class="r">Weight</th></tr></thead>
-          <tbody id="board"><tr><td colspan="6"><div class="empty">Loading…</div></td></tr></tbody>
+          <tbody id="board"><tr class="sk-row"><td colspan="6"><span class="skeleton">loading the leaderboard</span></td></tr><tr class="sk-row"><td colspan="6"><span class="skeleton">loading the leaderboard</span></td></tr><tr class="sk-row"><td colspan="6"><span class="skeleton">loading the leaderboard</span></td></tr></tbody>
         </table>
       </div>
       <div class="card-body mute small" id="board-note" style="border-top:1px solid var(--line)"></div>
@@ -33,7 +33,7 @@
     <div>
       <h2 class="h2">How a fill earns weight</h2>
       <p class="lead">Validators read only the chains. A trade is a pair of locks under one hash that both completed, and each one scores:</p>
-      <div class="formula" style="margin-top:22px">score = size × improvement × speed × credit<br>weight = your score ÷ all scores, at most $2 of emission per scored dollar</div>
+      <div class="formula" style="margin-top:22px"><div>score = size × improvement × speed × credit</div><div>weight = your score ÷ all scores</div><div class="mute">at most $2 of emission per scored dollar</div></div>
       <div class="formula-list">
         <div><b>size</b><span>USD value of the coin locked on the outside chain.</span></div>
         <div><b>improvement</b><span>What the customer got against the subnet's pool at that moment. Below the pool scores zero.</span></div>

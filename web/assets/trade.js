@@ -674,8 +674,13 @@ async function init() {
   if (q.get("want") in ASSET_NAME) S.want = q.get("want");
   if (q.get("netuid")) S.netuid = Number(q.get("netuid"));
   if (/^\d+(\.\d+)?$/.test(q.get("amount") || "")) { S.mode = "buy"; $("#pay-amount").value = q.get("amount"); }
-  const sn = await subnet(S.netuid);
-  if (sn && !sn.gamma && S.want === "gamma") S.want = "alpha";
+  // Gamma may be off on this subnet: then buy alpha instead. The card does not wait for the answer.
+  const first = S.netuid;
+  subnet(first).then((sn) => {
+    if (!sn || sn.gamma || S.want !== "gamma" || S.netuid !== first || S.running) return;
+    S.want = "alpha"; S.est = null;
+    render(); estimate();
+  });
 
   $$(".seg button[data-mode]").forEach((b) => { b.onclick = () => { S.mode = b.dataset.mode; S.est = null; save(); render(); estimate(); }; });
   $("#flip").onclick = () => { S.mode = S.mode === "buy" ? "sell" : "buy"; S.est = null; save(); render(); estimate(); };

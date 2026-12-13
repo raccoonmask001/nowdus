@@ -480,6 +480,23 @@ function codeCopy() {
   }
 }
 
+// ---------- tables that stack on a phone ----------
+// A table.stack shows each row as a small card on a narrow screen; each cell is labelled with its
+// column's heading, kept up to date as rows are redrawn.
+function stackTables() {
+  for (const t of $$("table.tbl.stack")) {
+    const heads = $$("thead th", t).map((th) => th.textContent.trim());
+    const body = $("tbody", t);
+    const label = () => {
+      for (const tr of $$("tr", body)) {
+        [...tr.children].forEach((td, i) => { if (!td.hasAttribute("colspan") && heads[i]) td.dataset.label = heads[i]; });
+      }
+    };
+    label();
+    new MutationObserver(label).observe(body, { childList: true });
+  }
+}
+
 // ---------- the menu on small screens ----------
 function menu() {
   const nav = $("#nav"), btn = $("#menu-btn");
@@ -511,6 +528,7 @@ renderWallet();
 restore();
 pulse();
 toTop();
+stackTables();
 setInterval(pulse, 15000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { pulse(); if (W.account) refreshHoldings(); } });
 setInterval(() => { if (W.account && !document.hidden) refreshHoldings(); }, 20000);

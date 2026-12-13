@@ -15,7 +15,7 @@
             <div class="lbl"><span id="pay-label">You pay</span><span id="pay-bal" class="tnum"></span></div>
             <div class="row">
               <input class="amount" id="pay-amount" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount to pay">
-              <button class="asset-btn" id="pay-asset" type="button"></button>
+              <button class="asset-btn" id="pay-asset" type="button"><span class="tok"><span class="c skeleton"></span></span><span class="ab-text"><span class="skeleton">USDC</span><span class="sub skeleton">Base chain</span></span></button>
             </div>
             <div class="foot"><span id="pay-usd"></span><span id="pay-note"></span></div>
           </div>
@@ -25,7 +25,7 @@
             <div class="lbl"><span>You receive</span><span id="get-bal" class="tnum"></span></div>
             <div class="row">
               <input class="amount" id="get-amount" readonly tabindex="-1" placeholder="0" aria-label="Estimated amount to receive">
-              <button class="asset-btn" id="get-asset" type="button"></button>
+              <button class="asset-btn" id="get-asset" type="button"><span class="tok"><span class="c skeleton"></span></span><span class="ab-text"><span class="skeleton">USDC</span><span class="sub skeleton">Base chain</span></span></button>
             </div>
             <div class="foot"><span id="get-usd"></span><span id="get-note"></span></div>
           </div>
@@ -61,7 +61,7 @@
           </details>
 
           <div id="form-notice"></div>
-          <button class="btn btn-primary btn-lg btn-block cta" id="cta" type="button">Connect wallet</button>
+          <button class="btn btn-primary btn-lg btn-block cta" id="cta" type="button" disabled>Loading…</button>
         </div>
         <div id="progress" hidden></div>
       </div>
@@ -71,11 +71,11 @@
     <aside class="side">
       <div class="card" id="wallet-card">
         <div class="card-head"><h3>Wallet</h3><div id="wallet-actions"></div></div>
-        <div class="card-body" id="wallet-body"></div>
+        <div class="card-body" id="wallet-body"><div class="bal-row"><span class="skeleton">Loading balances</span><span class="skeleton">0.00</span></div><div class="bal-row"><span class="skeleton">Loading balances</span><span class="skeleton">0.00</span></div><div class="bal-row"><span class="skeleton">Loading balances</span><span class="skeleton">0.00</span></div></div>
       </div>
       <div class="card" id="mine">
         <div class="card-head"><h3>Your trades</h3><span class="mute small">in this browser</span></div>
-        <div class="card-body" id="mine-body"></div>
+        <div class="card-body" id="mine-body"><div class="trade-item"><span class="skeleton">Buy 100 USDC → Gamma</span><span class="skeleton">Settled</span></div></div>
       </div>
     </aside>
   </div>

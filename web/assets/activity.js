@@ -28,6 +28,7 @@ async function orders() {
 async function trades() {
   try {
     const m = await api.get("/api/miners");
+    if (!m.t) return;  // still scoring after a start: keep the placeholders
     const list = m.trades || [];
     if (!list.length) { $("#trades").innerHTML = empty(9, "No trades settled in this window yet."); return; }
     $("#trades").innerHTML = list.map((t) => {
@@ -47,12 +48,13 @@ async function head() {
   const s = await stats(true);
   if (!s) return;
   $("#a-live").textContent = s.live_orders ?? "—";
+  if (!s.t) return;
   $("#a-volume").textContent = usd(s.volume_usd, true);
   $("#a-blocks").textContent = `settled on chain in the last ${Number(s.blocks).toLocaleString("en-US")} blocks`;
   $("#a-trades").textContent = num(s.trades);
-  $("#a-speed").textContent = duration(s.median_s);
+  $("#a-speed").textContent = s.median_s == null ? "—" : duration(s.median_s);
 }
 
 config().then((c) => { cfg = c; orders(); trades(); head(); });
-setInterval(() => cfg && orders(), 3000);
-setInterval(() => { trades(); head(); }, 15000);
+setInterval(() => { if (cfg && !document.hidden) orders(); }, 3000);
+setInterval(() => { if (!document.hidden) { trades(); head(); } }, 15000);

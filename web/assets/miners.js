@@ -4,8 +4,12 @@ import { $, $$, api, duration, esc, icon, num, stats, usd } from "/assets/site.j
 let view = "now";
 let data = null;
 
+const opened = Date.now();
 function board() {
-  if (!data) return;
+  if (!data?.t) {  // the service is still scoring after a start
+    if (Date.now() - opened > 8000) $("#board").innerHTML = `<tr><td colspan="6"><div class="empty">${icon("clock")}<div>Scoring this epoch's fills from the chains. The board appears here in a few minutes.</div></div></td></tr>`;
+    return;
+  }
   const v = view === "now" ? { window: data.window, miners: data.miners || [], paid_share: data.paid_share,
     emission_per_scored_usd: data.emission_per_scored_usd } : data.last || { miners: [] };
   const rows = v.miners || [];
@@ -26,14 +30,14 @@ function board() {
 async function epoch() {
   const s = await stats(true);
   if (!s?.epoch) return;
-  const e = s.epoch, len = e.tempo + 1;
+  const e = s.epoch, len = e.next - e.start;
   const done = Math.min(len, Math.max(0, e.head - e.start));
   const left = Math.max(0, e.next - e.head);
   $("#e-label").textContent = `Next epoch on subnet ${e.netuid} in`;
   $("#e-next").textContent = s.block_s ? duration(left * s.block_s) : `${left} blocks`;
   $("#e-bar").style.width = `${(100 * done / len).toFixed(1)}%`;
   $("#e-range").textContent = `Blocks ${e.start.toLocaleString("en-US")} to ${(e.next - 1).toLocaleString("en-US")}`;
-  $("#e-meta-a").textContent = `${done} of ${len} done`;
+  $("#e-meta-a").textContent = `${done} of ${len} blocks done`;
 }
 
 async function load() {
@@ -45,5 +49,5 @@ $$("#view-seg button").forEach((b) => {
 });
 load();
 epoch();
-setInterval(load, 15000);
-setInterval(epoch, 6000);
+setInterval(() => { if (!document.hidden) load(); }, 15000);
+setInterval(() => { if (!document.hidden) epoch(); }, 6000);
