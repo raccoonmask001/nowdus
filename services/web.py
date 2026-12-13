@@ -174,14 +174,44 @@ def miners(_m, _b):
     return 200, _miners
 
 
-def subnet(m, _b):
-    n = int(m.group(1))
+SUBNET_FRESH_S, SUBNET_STALE_S = 60, 600
+_subnet_info: dict[int, tuple[float, tuple[int, dict]]] = {}
+_subnet_busy: set[int] = set()
+
+
+def read_subnet(n: int) -> tuple[int, dict]:
     if not storage("SubtensorModule", "NetworksAdded", n.to_bytes(2, "little")):
-        return 404, {"error": f"no subnet {n}"}
-    hk = storage("SubtensorModule", "SubnetOwnerHotkey", n.to_bytes(2, "little")) or bytes(32)
-    return 200, {"netuid": n, "gamma": subnet_gamma_on(n), "owner_hotkey": ss58_encode(hk),
-                 "owner_hotkey_hex": "0x" + hk.hex(), "ours": n == identity.NETUID,
-                 "risk": subnets.alpha_risk(n)}
+        out = 404, {"error": f"no subnet {n}"}
+    else:
+        hk = storage("SubtensorModule", "SubnetOwnerHotkey", n.to_bytes(2, "little")) or bytes(32)
+        out = 200, {"netuid": n, "gamma": subnet_gamma_on(n), "owner_hotkey": ss58_encode(hk),
+                    "owner_hotkey_hex": "0x" + hk.hex(), "ours": n == identity.NETUID,
+                    "risk": subnets.alpha_risk(n)}
+    _subnet_info[n] = (time.time(), out)
+    return out
+
+
+def _refresh_subnet(n: int) -> None:
+    try:
+        read_subnet(n)
+    except Exception as e:  # the chain may be busy: keep the last answer
+        log(NAME, f"subnet {n} refresh failed: {e}")
+    finally:
+        _subnet_busy.discard(n)
+
+
+def subnet(m, _b):
+    """A subnet's answer is read from the chain at most once a minute; up to ten minutes old, it is
+    answered at once and read again in the background. Orders check the subnet again themselves."""
+    n = int(m.group(1))
+    t, out = _subnet_info.get(n, (0.0, None))
+    age = time.time() - t
+    if out is None or age > SUBNET_STALE_S:
+        return read_subnet(n)
+    if age > SUBNET_FRESH_S and n not in _subnet_busy:
+        _subnet_busy.add(n)
+        threading.Thread(target=_refresh_subnet, args=(n,), daemon=True).start()
+    return out
 
 
 def subnet_validators(m, _b):
@@ -773,6 +803,8 @@ def main() -> None:
     a = ap.parse_args()
     threading.Thread(target=score_loop, daemon=True).start()
     threading.Thread(target=subnets_loop, daemon=True).start()
+    if H.deployment().get("netuid") is not None:  # the subnet the pages open on, read before anyone asks
+        threading.Thread(target=_refresh_subnet, args=(H.deployment()["netuid"],), daemon=True).start()
     httpd = ThreadingHTTPServer((a.host, a.port), Handler)
     log(NAME, f"listening on http://{a.host}:{a.port}")
     httpd.serve_forever()
