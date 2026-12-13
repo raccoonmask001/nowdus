@@ -420,12 +420,28 @@ def subnet_list(_m, _b):
     return 200, {"subnets": _subnets["subnets"], "service_netuid": H.deployment().get("netuid"), "our_netuid": identity.NETUID}
 
 
+_head: dict = {"n": None}
+
+
+def head_loop() -> None:
+    """Bittensor's latest block, read once a block for the header; scoring reads it far less often."""
+    while True:
+        try:
+            _head["n"] = BT.block_number()
+        except Exception:  # the node may be busy: keep the last one
+            pass
+        time.sleep(12)
+
+
 def stats(_m, _b):
     st, j = http("GET", gateway_url("/orders"))
     live = None
     if st == 200:
         live = sum(1 for o in j.get("orders", []) if o["status"] not in END_STATUSES)
-    return 200, {**_miners.get("stats", {}), "live_orders": live, "t": _miners.get("t")}
+    out = {**_miners.get("stats", {}), "live_orders": live, "t": _miners.get("t")}
+    if out.get("epoch") and _head["n"]:
+        out["epoch"] = {**out["epoch"], "head": max(_head["n"], out["epoch"]["head"])}
+    return 200, out
 
 
 END_STATUSES = ("settled", "unfilled", "expired", "no_counter_lock", "bad_lock", "bad_counter_lock", "refunded",
@@ -738,10 +754,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("ETag", tag)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; connect-src *; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
+        # A page that asks a wallet to sign must not be framed by another site
+        self.send_header("Content-Security-Policy", "default-src 'self'; connect-src *; style-src 'self' 'unsafe-inline'; "
+                                                    "img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(data)
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the reader left before the answer: nothing to do
 
     def _do(self, method: str) -> None:
         path, _, query = self.path.partition("?")
@@ -773,12 +797,13 @@ class Handler(BaseHTTPRequestHandler):
             mt = re.fullmatch(rx, path)
             if m == method and mt:
                 try:
-                    return self._json(*fn(mt, body))
+                    out = fn(mt, body)
                 except (KeyError, ValueError, TypeError) as e:
-                    return self._json(400, {"error": f"bad request: {type(e).__name__}: {e}"})
+                    out = 400, {"error": f"bad request: {type(e).__name__}: {e}"}
                 except Exception as e:
                     log(NAME, f"error on {method} {path}: {e}\n{traceback.format_exc()}")
-                    return self._json(500, {"error": "internal error"})
+                    out = 500, {"error": "internal error"}
+                return self._json(*out)
         return self._json(404, {"error": "not found"})
 
     def _get_site(self, path: str) -> None:
@@ -813,6 +838,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         self._do("GET")
 
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True  # the reader left: not an error of ours
+
     def do_HEAD(self):  # noqa: N802
         self._do("GET")
 
@@ -830,6 +861,7 @@ def main() -> None:
     a = ap.parse_args()
     threading.Thread(target=score_loop, daemon=True).start()
     threading.Thread(target=subnets_loop, daemon=True).start()
+    threading.Thread(target=head_loop, daemon=True).start()
     if H.deployment().get("netuid") is not None:  # the subnet the pages open on, read before anyone asks
         threading.Thread(target=_refresh_subnet, args=(H.deployment()["netuid"],), daemon=True).start()
     httpd = ThreadingHTTPServer((a.host, a.port), Handler)
