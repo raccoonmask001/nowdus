@@ -330,7 +330,10 @@ function pickCoin() {
 
 async function pickWant() {
   const body = el(`<div><div class="pick-label">Asset</div><div class="opt-list" id="pk-assets"></div>
-    <div class="pick-label" id="pk-sn-label">Subnet</div><div class="opt-list" id="pk-subnets"></div></div>`);
+    <div class="pick-label" id="pk-sn-label">Subnet</div>
+    <div class="search" id="pk-search-box">${icon("search")}<input class="input" id="pk-search" type="search" inputmode="search" autocomplete="off"
+      placeholder="Search by number or symbol" aria-label="Search subnets"></div>
+    <div class="opt-list" id="pk-subnets"></div></div>`);
   const m = modal("Receive on Bittensor", body);
   let want = S.want;
   const ASSETS = [
@@ -343,16 +346,29 @@ async function pickWant() {
       ${tok(k === "tao" ? "TAO" : k, "bittensor", "tok-lg")}<span class="main"><span class="name">${n}</span><span class="desc">${d}</span></span>
       ${k === want ? `<span class="right">${icon("check", "ok")}</span>` : ""}</button>`).join("");
     $("#pk-sn-label", body).hidden = want === "tao";
+    $("#pk-search-box", body).hidden = want === "tao";
     $("#pk-subnets", body).hidden = want === "tao";
-    $("#pk-subnets", body).innerHTML = subnetList.length ? subnetList.map((s) => {
+    drawSubnets();
+  };
+  // Subnets matching the search; for Gamma, the ones that have it on come first, and the chosen one leads.
+  const drawSubnets = () => {
+    const q = $("#pk-search", body).value.trim().toLowerCase().replace(/^(sn|subnet)\s*/, "");
+    const usable = (s) => !((want === "gamma" && !s.gamma) || (want === "alpha" && s.risk));
+    const list = subnetList.filter((s) => !q || String(s.netuid) === q || String(s.netuid).startsWith(q) || (s.symbol || "").toLowerCase().includes(q))
+      .sort((a, b) => (b.netuid === S.netuid) - (a.netuid === S.netuid) || usable(b) - usable(a) || a.netuid - b.netuid);
+    const shown = list.slice(0, 80);
+    $("#pk-subnets", body).innerHTML = !subnetList.length ? `<div class="empty small">Loading subnets…</div>`
+      : !list.length ? `<div class="empty small">No subnet matches “${esc(q)}”.</div>`
+      : shown.map((s) => {
       const off = (want === "gamma" && !s.gamma) || (want === "alpha" && s.risk);
       const tags = [s.gamma ? '<span class="pill good">Gamma on</span>' : '<span class="pill plain">Gamma off</span>',
         s.ours ? '<span class="pill info plain">nowdus</span>' : "", s.risk ? '<span class="pill warn">Alpha paused</span>' : ""].join(" ");
       return `<button type="button" class="opt${s.netuid === S.netuid && want === S.want ? " on" : ""}" data-netuid="${s.netuid}" ${off ? "disabled" : ""}>
         <span class="sn-sym">${esc(s.symbol || s.netuid)}</span><span class="main"><span class="name">Subnet ${s.netuid}</span>
         <span class="desc">${tags}</span></span></button>`;
-    }).join("") : `<div class="empty small">Loading subnets…</div>`;
+    }).join("") + (list.length > shown.length ? `<div class="empty small">${list.length - shown.length} more: search by number or symbol.</div>` : "");
   };
+  $("#pk-search", body).addEventListener("input", drawSubnets);
   body.addEventListener("click", (e) => {
     const w = e.target.closest("[data-want]");
     if (w) {
