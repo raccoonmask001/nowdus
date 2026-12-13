@@ -107,14 +107,18 @@ export function makeApi(base = "") {
 }
 
 // ---------- the wallet ----------
-export function makeWallet(provider, cfg) {
-  let account = null;
+export function makeWallet(provider, cfg, known = null) {
+  // known: an account the wallet already shares with this site (from eth_accounts), so a page
+  // that reloads takes it back without asking the wallet again
+  let account = known;
   const byId = Object.fromEntries(Object.entries(cfg.chains).map(([name, c]) => ["0x" + c.chain_id.toString(16), [name, c]]));
   const w = {
+    provider,
     async connect() {
       [account] = await provider.request({ method: "eth_requestAccounts" });
       return account;
     },
+    use(a) { account = a; return account; },
     account: () => account,
     async switchTo(chainId) {
       const now = await provider.request({ method: "eth_chainId" });

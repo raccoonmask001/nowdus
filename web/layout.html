@@ -2,17 +2,40 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{{title}}</title>
 <meta name="description" content="{{description}}">
+{{meta}}
 <meta name="theme-color" content="#ffffff">
+<meta name="color-scheme" content="light">
+<meta name="format-detection" content="telephone=no">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="nowdus">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:url" content="{{url}}">
+<meta property="og:image" content="{{origin}}/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="nowdus: buy Gamma, alpha or TAO on any Bittensor subnet with the coins you already have">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{title}}">
+<meta name="twitter:description" content="{{description}}">
+<meta name="twitter:image" content="{{origin}}/assets/og.png">
+<meta name="apple-mobile-web-app-title" content="nowdus">
+<meta name="mobile-web-app-capable" content="yes">
 <link rel="preload" href="/assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="alternate" type="text/plain" href="/llms.txt" title="nowdus for agents">
+<link rel="modulepreload" href="/assets/site.js">
+<link rel="modulepreload" href="/app.js">
 </head>
-<body data-page="{{page}}">
-<div class="banner-test">Local test network: test coins only, nothing here has real value.</div>
+<body data-page="{{page}}" data-network="{{network}}">
+<a class="skip" href="#main">Skip to content</a>
+{{banner}}
 <header class="site-header">
   <div class="wrap">
     <a class="brand" href="/" aria-label="nowdus home">{{logo}}<span>nowdus</span></a>
@@ -22,27 +45,34 @@
       <a href="/miners"{{on:miners}}>Miners</a>
       <a href="/developers"{{on:developers}}>Developers</a>
       <a href="/docs"{{on:docs}}>Docs</a>
+      <div class="nav-foot"><span class="dot"></span><span class="net-text">{{network}}</span></div>
     </nav>
     <div class="header-right">
-      <span class="net-pill" id="net-pill" title="The chains this site reads"><span class="dot"></span><span id="net-text">Local network</span></span>
-      <div class="wallet" id="wallet-slot"><button class="btn btn-primary" id="connect-btn" type="button">Connect wallet</button></div>
-      <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="Menu">{{icon:menu}}</button>
+      <span class="net-pill" id="net-pill" title="The network this site runs on, and Bittensor's latest block"><span class="dot"></span><span class="net-text">{{network}}</span></span>
+      <div class="wallet" id="wallet-slot"><span class="chip restoring" aria-busy="true"><span class="skeleton">0x0000…0000</span></span></div>
+      <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="Menu" aria-controls="nav" aria-expanded="false">{{icon:menu}}</button>
     </div>
   </div>
 </header>
-<main>
+<main id="main" tabindex="-1">
 {{content}}
 </main>
 <footer class="site-footer">
   <div class="wrap">
     <div class="foot-grid">
-      <div>
+      <div class="foot-about">
         <a class="brand" href="/">{{logo}}<span>nowdus</span></a>
-        <p class="foot-note">Swaps between coins on Base, Arbitrum and BNB Chain and TAO, alpha or Gamma on Bittensor. Each side locks its own funds; nobody else can move them.</p>
+        <p class="foot-note">Buy Gamma, alpha or TAO on any Bittensor subnet with USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain, and sell back the same way. Each side locks its own funds; nobody else can move them.</p>
+        <div class="foot-social">
+          <a class="icon-btn" href="https://github.com/raccoonmask001/nowdus" target="_blank" rel="noopener" aria-label="Source code on GitHub" title="Source code">{{icon:github}}</a>
+          <a class="icon-btn" href="/llms.txt" aria-label="llms.txt for agents" title="llms.txt for agents">{{icon:bot}}</a>
+          <a class="icon-btn" href="/api" aria-label="API index" title="API index (JSON)">{{icon:code}}</a>
+        </div>
       </div>
       <div>
         <h4>Product</h4>
         <a href="/trade">Trade</a>
+        <a href="/trade?want=gamma">Buy Gamma</a>
         <a href="/activity">Activity</a>
         <a href="/miners">Miners</a>
       </div>
@@ -58,14 +88,16 @@
         <a href="/docs/agents">Trading as an agent</a>
         <a href="/docs/miners">Running a miner</a>
         <a href="/docs/validators">Running a validator</a>
+        <a href="/#faq">Questions</a>
       </div>
     </div>
     <div class="foot-base">
-      <span>nowdus, the Clearing Subnet. Prototype on a local network.</span>
+      <span>nowdus, the Clearing Subnet. Running on {{network_where}}.</span>
       <span>Hash-locked settlement · no custody</span>
     </div>
   </div>
 </footer>
+<button class="to-top icon-btn" id="to-top" type="button" aria-label="Back to top" hidden>{{icon:up}}</button>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <script type="module" src="/assets/site.js"></script>
 {{scripts}}

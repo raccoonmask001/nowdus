@@ -3,7 +3,7 @@
 import { buy, finish, sell } from "/app.js";
 import {
   $, $$, ASSET_NAME, ago, api, chainName, config, connect, el, esc, faucet, icon, modal, num, refreshHoldings,
-  session, short, statusPill, store, tok, tokenName, usd,
+  session, short, statusPill, store, tok, tokenName, txLink, usd,
 } from "/assets/site.js";
 
 const PREFS = "nowdus.trade";
@@ -230,7 +230,7 @@ function renderCta() {
   const set = (label, action = null, disabled = !action) => { b.textContent = label; b.disabled = disabled; ctaAction = action; };
   notice("", "");
   if (S.running) return set("Trade in progress…");
-  if (!session.account) return set("Connect wallet", connect, false);
+  if (!session.account) return session.restoring ? set("Connecting your wallet…") : set("Connect wallet", connect, false);
   const x = amountNum();
   if (S.mode === "sell" && S.sellAsset === "alpha" && !S.stake) return set("Choose the alpha to sell", pickSell, false);
   if (!amountText()) return set("Enter an amount");
@@ -506,7 +506,7 @@ function progressView(rec, resumed) {
     }
     if (ev.phase === "tx" && ev.hash) {
       $(".txs", li(ev.step)).insertAdjacentHTML("beforeend",
-        `<div class="tx"><span class="tag">${esc(ev.what)}</span><span>${esc(chainName(ev.chain))}</span><span class="mono" title="${esc(ev.hash)}">${esc(short(ev.hash, 6))}</span></div>`);
+        `<div class="tx"><span class="tag">${esc(ev.what)}</span><span>${esc(chainName(ev.chain))}</span>${txLink(cfg, ev.chain, ev.hash)}</div>`);
     }
   };
   return { log, progress, kind, r };
@@ -586,8 +586,14 @@ async function resume(rec) {
 }
 
 // ---------- side panels ----------
+const SKELETON_ROWS = `<div class="bal-row"><span class="skeleton">Loading balances</span><span class="skeleton">0.00</span></div>`.repeat(3);
 function renderWallet() {
   const body = $("#wallet-body"), actions = $("#wallet-actions");
+  if (!session.account && session.restoring) {
+    actions.innerHTML = "";
+    body.innerHTML = SKELETON_ROWS;
+    return;
+  }
   if (!session.account) {
     actions.innerHTML = "";
     body.innerHTML = `<div class="empty">${icon("wallet")}<div>Connect a wallet to see your balances.</div>
@@ -598,7 +604,7 @@ function renderWallet() {
   actions.innerHTML = cfg?.faucet ? `<button class="btn btn-secondary btn-sm" id="w-faucet" type="button">${icon("drop")}Get test coins</button>` : "";
   if ($("#w-faucet")) $("#w-faucet").onclick = async (e) => { e.currentTarget.disabled = true; await faucet(); render(); renderWallet(); };
   const h = session.held;
-  if (!h) { body.innerHTML = `<div class="bal-row"><span class="skeleton">Loading balances</span><span class="skeleton">0.00</span></div>`.repeat(3); return; }
+  if (!h) { body.innerHTML = SKELETON_ROWS; return; }
   const row = (t, name, sub, v, d = 4) => `<div class="bal-row"><span class="cell">${t}<span><div>${esc(name)}</div><div class="mute small">${esc(sub)}</div></span></span><span class="tnum">${num(v, d)}</span></div>`;
   const rows = [row(tok("TAO", "bittensor"), "TAO", "Bittensor", h.tao)];
   for (const a of h.alpha) rows.push(row(tok("alpha", "bittensor"), `Alpha · subnet ${a.netuid}`, `on ${short(a.hotkey, 5)}`, a.alpha, 6));
