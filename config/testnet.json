@@ -116,18 +116,21 @@
     "speed_bonus": 0.5,
     "speed_window_s": 120,
     "unspent_credit": 0.25,
-    "unanchored_credit": 0.0,
-    "cash_out_credit": "none",
+    "liquid_credit": 1.0,
+    "liquid_improvement_cap": 0.001,
+    "cash_out_credit": "liquid",
     "emission_per_scored_usd": 2.0
   },
   "fillers": [
     {
       "name": "tn-filler-a",
-      "spread_bps": -100
+      "spread_bps": -100,
+      "liquid_spread_bps": -10
     },
     {
       "name": "tn-filler-b",
-      "spread_bps": 300
+      "spread_bps": 300,
+      "liquid_spread_bps": 30
     }
   ],
   "subnet": {
@@ -168,5 +171,5 @@
     }
   },
   "state_dir": "runs/testnet",
-  "fillers_note": "filler-a quotes 1% better than the price, so it beats the pool and earns weight; filler-b quotes 3% worse and mostly loses"
+  "fillers_note": "on Gamma, filler-a quotes 1% better than the price, so it beats the pool and earns weight; filler-b quotes 3% worse and mostly loses. On alpha, TAO and sales (liquid_spread_bps), filler-a gives 0.1% more than the pool after the fee, the most that scores; filler-b charges 0.3%"
 }

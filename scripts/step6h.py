@@ -1,9 +1,10 @@
 """Step 6h: validator scoring on hash locks (score_hl.py), and the wash-trading attack again.
 
 An earlier step found that a filler trading with itself through a cash-out earned more score than the
-fee it paid. In score_hl.py a cash-out scores nothing by itself (its worth to a filler is alpha
-to fill Gamma pay-ins with), and alpha or TAO pay-ins (liquid tokens, nothing spent) score
-nothing by default. Only Gamma pay-ins score, more as their Gamma is spent at a service.
+fee it paid. In score_hl.py, cash-outs and alpha or TAO pay-ins are liquid trades: their
+improvement is taken against the pool after the fee and counts only up to 0.1%, so one earns at
+most 0.3% of its size in emission (2 USD per scored dollar, with the full speed bonus): less than
+the 0.5% fee. Gamma pay-ins score in full, more as their Gamma is spent at a service.
 
   honest  filler-b quotes 2% better than the pool (it pays to win weight) and fills real
           customers: a Gamma pay-in, a cash-out, then a Gamma pay-in from the alpha it bought;
@@ -202,8 +203,10 @@ def honest(k: dict, buyer_cold: bytes, buyer_hk: bytes, buyer_hk_name: str, fill
 
     r = score_now("honest, before the buyer spends", fillers)
     f1, f2, f3 = (fill_by_hash(r, recs[n]["o"]["hashlock"]) for n in ("H1", "H2", "H3"))
-    chk(f2["credit"] == 0 and f1["credit"] == f3["credit"] == score_hl.SCORING["unspent_credit"],
-        "before any spend: the cash-out has no credit, the Gamma pay-ins the unspent credit")
+    chk(f2["credit"] == score_hl.SCORING["liquid_credit"] and f1["credit"] == f3["credit"] == score_hl.SCORING["unspent_credit"]
+        and f2["counted_pct"] <= 100 * score_hl.SCORING["liquid_improvement_cap"],
+        f"before any spend: the cash-out is a liquid trade (credit {f2['credit']}, {f2['improvement_pct']:+.3f}% vs the "
+        f"pool after the fee, {f2['counted_pct']:.3f}% counted); the Gamma pay-ins have the unspent credit")
     section("honest: the buyer spends all the Gamma from H1 and H3")
     amount = round((f1["gamma"] + f3["gamma"]) * RAO)
     before = gamma_deposit(NETUID, buyer_hk)["balance"]
@@ -213,8 +216,8 @@ def honest(k: dict, buyer_cold: bytes, buyer_hk: bytes, buyer_hk_name: str, fill
     f1, f2, f3 = (fill_by_hash(r, recs[n]["o"]["hashlock"]) for n in ("H1", "H2", "H3"))
     share = f3["alpha_burned"] / RAO / f2["alpha_received"]
     chk(f1["credit"] == 1 and f3["credit"] == 1, "both Gamma pay-ins now have full credit")
-    chk(abs(f2["anchored_share"] - share) < 1e-6 and 0 < share < 1 and f2["credit"] == 0,
-        f"the cash-out scores nothing by itself; {share:.4f} of its alpha became spent Gamma (H3)")
+    chk(abs(f2["anchored_share"] - share) < 1e-6 and 0 < share < 1 and f2["credit"] == score_hl.SCORING["liquid_credit"],
+        f"the cash-out keeps its liquid credit; {share:.4f} of its alpha became spent Gamma (H3)")
     chk(f1["score"] > 0 and f3["score"] > 0 and abs(r["weights"][fb.address.lower()]["weight"] - 1) < 1e-12,
         "filler-b's Gamma pay-ins score; it has all the weight")
 
@@ -315,8 +318,14 @@ def attack(k: dict, rho: float, fillers: dict, buyer_cold: bytes, buyer_hk: byte
         say(f"  {name} {f['kind']} {f['lock_kind']}: cost {x['cost_usd']:.4f} USD; reward {f['score'] * rho:.4f} USD "
             f"({'PAYS' if out[name]['pays'] else 'does not pay'}); if cash-outs were anchored: "
             f"{fa['score'] * rho:.4f} USD ({'PAYS' if out[name]['pays_if_anchored'] else 'does not pay'})")
-    chk(out["W1"]["score"] == 0 and out["W4"]["score"] == 0,
-        "W1 (wash cash-out) and W4 (wash alpha pay-in) score nothing")
+    cap = score_hl.SCORING["emission_per_scored_usd"]  # the most emission a scored dollar can earn
+    liquid = {n: fill_by_hash(r, wash[n]["hash"]) for n in ("W1", "W4")}
+    chk(all(f["counted_pct"] <= 100 * score_hl.SCORING["liquid_improvement_cap"] and f["score"] * cap < f["fee_usd"]
+            for f in liquid.values()),
+        "W1 (wash cash-out) and W4 (wash alpha pay-in) count at most 0.1% improvement: even at the most emission a "
+        "scored dollar can earn, each earns less than the fee it paid ("
+        + "; ".join(f"{n} {f['improvement_pct']:+.2f}% faked, {f['counted_pct']:.2f}% counted, at most "
+                    f"{f['score'] * cap:.4f} USD vs {f['fee_usd']:.4f} USD fee" for n, f in liquid.items()) + ")")
     chk(not any(x["pays"] for x in out.values()), "with the default scoring, no wash fill earns more than it costs")
     results["attack"] = {"usd_per_score": rho, "wash": out, "steps": steps}
     return out

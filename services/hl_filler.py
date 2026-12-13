@@ -61,7 +61,10 @@ MIN_STAKE_RAO = 2_100_000  # the chain refuses a stake under 0.002 TAO (AmountTo
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--name", required=True)
-ap.add_argument("--spread-bps", type=int, required=True)
+ap.add_argument("--spread-bps", type=int, required=True, help="on Gamma buys: below 0 gives the buyer more than the pool")
+ap.add_argument("--liquid-spread-bps", type=int,
+                help="on alpha and TAO buys and on sales, against the pool after the fee: these earn at most a "
+                     "little emission, so most miners charge a small spread (default: --spread-bps)")
 ap.add_argument("--never-lock", action="store_true")
 ap.add_argument("--exit-after-lock", action="store_true")
 ap.add_argument("--keep-both", action="store_true", help="failure test: claim, then never complete its own lock")
@@ -73,6 +76,7 @@ ap.add_argument("--register", action="store_true",
 ap.add_argument("--hotkey", help="the hotkey to register: ss58, 0x pubkey, or WALLET/HOTKEY of a local wallet")
 opt = ap.parse_args()
 NAME, SPREAD = opt.name, opt.spread_bps
+LIQUID_SPREAD = SPREAD if opt.liquid_spread_bps is None else opt.liquid_spread_bps
 
 key = evm_key(NAME)
 dep = H.deployment()
@@ -166,7 +170,8 @@ def alpha_worth(netuid: int, rao: int) -> int:
 
 def quote_pay_in(o: dict) -> dict | None:
     netuid, want = o["netuid"], o["want"]
-    rao = usdc_to_rao(H.usd6(o["token"], o["amount"], o["chain"]) * (10_000 - FEE_BPS) * (10_000 - SPREAD) // 10_000**2)
+    spread = SPREAD if want == "gamma" else LIQUID_SPREAD
+    rao = usdc_to_rao(H.usd6(o["token"], o["amount"], o["chain"]) * (10_000 - FEE_BPS) * (10_000 - spread) // 10_000**2)
     body = {"filler": NAME, "uid": UID, "payee": key.address, "locker": key.address}
     if want == "tao":
         return {**body, "out": rao}
@@ -226,7 +231,7 @@ def quote(o: dict) -> None:
         body = quote_pay_in(o)
     else:
         tao = o["tao"] if o.get("asset") == "tao" else sim_sell_alpha(o["netuid"], o["alpha"])
-        out = H.from_usd6(o["token"], rao_to_usdc(tao) * (10_000 - SPREAD) // 10_000, o["chain"]) if tao else 0
+        out = H.from_usd6(o["token"], rao_to_usdc(tao) * (10_000 - LIQUID_SPREAD) // 10_000, o["chain"]) if tao else 0
         body = None
         if out and out <= H.balance(dep, o["token"], key.address, o["chain"]):
             body = {"filler": NAME, "uid": UID, "amount_out": out, "payer": key.address, "deliver_to": hx(mirror)}
@@ -488,7 +493,7 @@ def run(job, o: dict) -> None:
 def main() -> None:
     mode = "NEVER LOCKS (failure test)" if opt.never_lock else "fills"
     log(NAME, f"EVM {key.address}, mirror coldkey {hx(mirror)}, miner UID {UID} on subnet {identity.NETUID}, "
-              f"spread {SPREAD} bps, {mode}, hash locks")
+              f"spread {SPREAD} bps on Gamma, {LIQUID_SPREAD} bps on alpha, TAO and sales, {mode}, hash locks")
     # Its own keeper, for its own trades: completes locks with public secrets, refunds, even after a
     # restart and with no one else's keeper running. It sends with the same locks as the fills.
     own = Keeper(f"{NAME}-keeper", key, dep, only={key.address, hx(mirror)},

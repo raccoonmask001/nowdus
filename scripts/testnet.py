@@ -54,7 +54,7 @@ SUB = CONFIG.get("subnet", {})
 # filler-x and walker: the filler and the buyer of scripts/scenarios.py that fail on purpose (S9, S8)
 EVM_NAMES = ("funder", "treasury", "keeper", "filler-a", "filler-b", "filler-x", "validator", "agent-1", "agent-2",
              "agent-3", "walker")
-FILLERS = {f["name"]: f["spread_bps"] for f in CONFIG["fillers"]}
+FILLERS = {f["name"]: (f["spread_bps"], f.get("liquid_spread_bps", f["spread_bps"])) for f in CONFIG["fillers"]}
 SUBNET_FILE = ROOT / CONFIG["identity"]["subnet_file"]
 PY = str(ROOT / ".venv" / "bin" / "python")
 TRANSFER = "0x0000000000000000000000000000000000000800"  # TAO from an EVM key to any Bittensor account
@@ -369,8 +369,9 @@ def up() -> int:
         start("gateway", "services/hl_gateway.py")
         wait_for("the gateway", lambda: http("GET", gateway_url("/orders"))[0] == 200)
         start("keeper", "services/keeper.py", "--name", f"{P}-keeper")
-        for name, spread in FILLERS.items():
-            start(name, "services/hl_filler.py", "--name", name, "--spread-bps", str(spread), "--register",
+        for name, (spread, liquid) in FILLERS.items():
+            start(name, "services/hl_filler.py", "--name", name, "--spread-bps", str(spread),
+                  "--liquid-spread-bps", str(liquid), "--register",
                   "--hotkey", f"{P}-miners/{name.removeprefix(P + '-')}")
         start("validator", "services/validator.py", "--name", f"{P}-validator")
         start("web", "services/web.py")
