@@ -36,7 +36,7 @@ async function trades() {
       const asset = buy ? ({ tao_to_gamma: "gamma", alpha_to_gamma: "gamma", alpha: "alpha", tao: "tao" }[t.lock_kind] || "gamma") : (t.lock_kind === "tao" ? "tao" : "alpha");
       const imp = t.improvement_pct;
       return `<tr><td><span class="side-chip ${buy ? "buy" : "sell"}">${buy ? "BUY" : "SELL"}</span></td>
-        <td>${btCell(asset, null)}</td><td>${coinCell(t.token, t.chain)}</td><td>${t.netuid}</td>
+        <td>${btCell(asset, null)}</td><td>${coinCell(t.token, t.chain)}</td><td>${asset === "tao" ? '<span class="mute">—</span>' : t.netuid}</td>
         <td class="r tnum">${usd(t.usd)}</td><td>${esc((t.filler_name || "—").replace(/^uid (\d+)$/, "UID $1"))}</td>
         <td class="r tnum ${imp >= 0 ? "good" : "mute"}">${pct(imp)}</td><td class="r tnum">${duration(t.seconds)}</td>
         <td class="r mono mute">${t.delivery_block ?? ""}</td></tr>`;
