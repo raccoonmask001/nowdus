@@ -88,6 +88,7 @@ ASSET_TYPES = {"css": "text/css; charset=utf-8", "js": "text/javascript; charset
 NETWORK = {"name": "Local network", "where": "a local network",
            "banner": "Local test network: test coins only, nothing here has real value.",
            **CONFIG.get("web", {}).get("network", {})}
+NETWORK.setdefault("banner_short", f"{NETWORK['name']}: test coins only, nothing here has real value.")
 # path: (page file, title, description, script)
 PAGES = {
     "/": ("home", "nowdus · Swap into Bittensor without giving up custody",
@@ -100,6 +101,7 @@ PAGES = {
     "/developers": ("developers", "Developers · nowdus", ("Trade from any program: the step API, an MCP server and a "
                                                          "command-line tool."), "developers"),
     "/docs": ("docs", "Docs · nowdus", "Guides for traders, agents, miners and validators.", None),
+    "/privacy": ("privacy", "Privacy · nowdus", "What this site keeps, where, and why: no accounts, no cookies, no trackers.", None),
 }
 DOCS = {"agents": ("Trading as an agent", "Orders, signatures, the step API, the CLI and the MCP server.", "bot"),
         "miners": ("Running a miner", "Fill orders with your own money and earn weight.", "server"),
@@ -281,7 +283,8 @@ def layout(page: str, title: str, description: str, content: str, script: str | 
             f'<link rel="canonical" href="{html.escape(origin + path)}">' if origin else "")
     return (t.replace("{{logo}}", logo).replace("{{title}}", html.escape(title))
             .replace("{{description}}", html.escape(description)).replace("{{page}}", page)
-            .replace("{{banner}}", f'<div class="banner-test" role="note">{html.escape(banner)}</div>' if banner else "")
+            .replace("{{banner}}", f'<div class="banner-test" role="note"><span class="b-long">{html.escape(banner)}</span>'
+                     f'<span class="b-short">{html.escape(NETWORK["banner_short"])}</span></div>' if banner else "")
             .replace("{{network}}", html.escape(NETWORK["name"])).replace("{{network_where}}", html.escape(NETWORK["where"]))
             .replace("{{origin}}", html.escape(origin)).replace("{{url}}", html.escape(origin + path))
             .replace("{{meta}}", meta).encode())
@@ -329,11 +332,13 @@ def llms(origin: str, full: bool = False) -> bytes:
 
 
 def not_found(origin: str = "") -> bytes:
-    content = ('<section class="page-head" style="padding:96px 0 120px"><div class="wrap"><div>'
-               '<h1>This page is not here</h1>'
-               '<p>The link may be old, or the address may have a typo. Error 404.</p>'
-               '<div class="ctas-row"><a class="btn btn-primary btn-lg" href="/">Go home</a>'
-               '<a class="btn btn-secondary btn-lg" href="/trade">Trade</a></div>'
+    links = (("/trade", "Trade", "Buy Gamma, alpha or TAO, or sell back"), ("/activity", "Activity", "Live orders and recent trades"),
+             ("/miners", "Miners", "The leaderboard and how fills earn weight"), ("/docs", "Docs", "Guides for agents, miners and validators"))
+    content = ('<section class="page-head" style="padding:88px 0 120px"><div class="wrap"><div>'
+               '<span class="pill plain">Error 404</span><h1 style="margin-top:16px">This page is not here</h1>'
+               '<p>The link may be old, or the address may have a typo. One of these may be what you were after:</p>'
+               '<div class="lost">' + "".join(f'<a class="card" href="{u}"><b>{t}</b><span>{d}</span>{{{{icon:right}}}}</a>'
+                                              for u, t, d in links) + '</div>'
                '</div></div></section>')
     return layout("", "Not found · nowdus", "Page not found", content, origin=origin, index=False)
 
