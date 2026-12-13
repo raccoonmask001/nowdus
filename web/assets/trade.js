@@ -22,8 +22,19 @@ const subnetInfo = {};
 let subnetList = [];
 let estSeq = 0;
 
-const save = () => localStorage.setItem(PREFS, JSON.stringify({ mode: S.mode, coin: S.coin, want: S.want, netuid: S.netuid,
-  sellAsset: S.sellAsset, slip: S.slip, hotkey: S.hotkey, alphaHotkeys: S.alphaHotkeys }));
+const save = () => {
+  localStorage.setItem(PREFS, JSON.stringify({ mode: S.mode, coin: S.coin, want: S.want, netuid: S.netuid,
+    sellAsset: S.sellAsset, slip: S.slip, hotkey: S.hotkey, alphaHotkeys: S.alphaHotkeys }));
+  shareable();
+};
+// The address bar names what is on the card, so a link or a reload opens the same swap.
+function shareable() {
+  const q = new URLSearchParams({ mode: S.mode });
+  if (S.mode === "buy") { q.set("want", S.want); if (S.want !== "tao" && S.netuid != null) q.set("netuid", S.netuid); }
+  const a = amountText();
+  if (S.mode === "buy" && /^\d+(\.\d+)?$/.test(a)) q.set("amount", a);
+  history.replaceState(null, "", `${location.pathname}?${q}${location.hash}`);
+}
 // The hotkey field: Gamma's hotkey is the buyer's own and serves every subnet; alpha's must be
 // registered, and is kept per subnet (empty: the subnet owner's). One never fills in for the other.
 const hotkeySlot = () => (S.want === "gamma" ? "gamma" : S.want === "alpha" ? `alpha:${S.netuid}` : "");
@@ -287,6 +298,7 @@ function onAmount() {
   if (v !== $("#pay-amount").value) $("#pay-amount").value = v;
   S.est = null; S.estLoading = !!v; renderEstimate(); renderCta();
   estimateSoon();
+  shareable();
 }
 
 // ---------- pickers ----------
@@ -689,6 +701,10 @@ async function init() {
   $("#get-asset").onclick = () => (S.mode === "buy" ? pickWant() : pickCoin());
   $("#settings-btn").onclick = settings;
   $("#cta").onclick = () => ctaAction && ctaAction();
+  $("#pay-amount").addEventListener("keydown", (e) => { if (e.key === "Enter" && !$("#cta").disabled) { e.preventDefault(); $("#cta").click(); } });
+  $$("[data-quote-s]").forEach((x) => { x.textContent = quoteSeconds(); });
+  // a price goes stale: ask again every 20 s while an amount waits on the card
+  setInterval(() => { if (amountText() && !S.running && !S.estLoading && !document.hidden && !$(".modal-bg")) estimate(); }, 20000);
   for (const id of ["coldkey", "hotkey"]) $(`#${id}`).addEventListener("input", () => { renderRecipient(); renderCta(); });
   $("#validator").addEventListener("change", () => { renderRecipient(); renderCta(); if ($("#validator").value === "other") $("#hotkey").focus(); });
   $("#mine-body").addEventListener("click", (e) => {
