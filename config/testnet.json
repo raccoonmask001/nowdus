@@ -16,7 +16,17 @@
   },
   "web": {
     "host": "127.0.0.1",
-    "port": 38100
+    "port": 38100,
+    "network": {
+      "name": "Testnet",
+      "where": "public testnets",
+      "banner": "Testnet: Bittensor testnet, Base Sepolia, Arbitrum Sepolia and BSC Testnet. Test coins only, nothing here has real value."
+    },
+    "explorers": {
+      "base": "https://sepolia.basescan.org",
+      "arbitrum": "https://sepolia.arbiscan.io",
+      "bsc": "https://testnet.bscscan.com"
+    }
   },
   "escrow": {
     "fee_bps": 50

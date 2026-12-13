@@ -41,6 +41,8 @@ can use services/agent.py (or its MCP server), which checks everything itself.
                                its "post" path. receive is done once the trade has paid out.
   POST /api/faucet             {"address"}: local test coins, where the stack runs a faucet
   GET  /api                    every route, as JSON
+  GET  /robots.txt, /sitemap.xml, /manifest.webmanifest   for search engines and for adding the site
+                               to a phone's home screen
   GET  /llms.txt, /llms-full.txt   a map of the site for language models, and the same with every
                                guide after it; links are absolute, on web.public_url or the Host
   GET  /agents.md, /docs/NAME.md   the guides as Markdown
@@ -51,6 +53,7 @@ Usage: web.py [--port 18100]
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import re
@@ -80,7 +83,11 @@ STATIC = {"/app.js": (WEB / "app.js", "text/javascript; charset=utf-8"),
           "/agents.md": (ROOT / "docs" / "agents.md", "text/markdown; charset=utf-8")}
 HOST_RX = re.compile(r"[A-Za-z0-9.-]+(:\d{1,5})?|\[[0-9A-Fa-f:.]+\](:\d{1,5})?")
 ASSET_TYPES = {"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "svg": "image/svg+xml",
-               "json": "application/json", "woff2": "font/woff2", "txt": "text/plain; charset=utf-8"}
+               "json": "application/json", "woff2": "font/woff2", "txt": "text/plain; charset=utf-8", "png": "image/png"}
+# Which network this site runs on, for the banner, the header and the footer. An empty banner shows none.
+NETWORK = {"name": "Local network", "where": "a local network",
+           "banner": "Local test network: test coins only, nothing here has real value.",
+           **CONFIG.get("web", {}).get("network", {})}
 # path: (page file, title, description, script)
 PAGES = {
     "/": ("home", "nowdus · Swap into Bittensor without giving up custody",
@@ -132,7 +139,8 @@ def config(_m, _b):
                  "service_netuid": dep.get("netuid"), "our_netuid": identity.NETUID,
                  "max_usd": CONFIG["limits"]["max_usd"], "fee_bps": CONFIG["escrow"]["fee_bps"],
                  "quote_window_s": CONFIG.get("gateway", {}).get("quote_window_s", 3),
-                 "faucet": bool(CONFIG.get("web", {}).get("faucet"))}
+                 "faucet": bool(CONFIG.get("web", {}).get("faucet")), "network": NETWORK["name"],
+                 "explorers": CONFIG.get("web", {}).get("explorers", {})}
 
 
 def orders(_m, _b):
@@ -230,18 +238,26 @@ def icon(name: str) -> str:
             f'stroke-linejoin="round" aria-hidden="true">{ICONS[name]}</svg>')
 
 
-def layout(page: str, title: str, description: str, content: str, script: str | None = None) -> bytes:
+def layout(page: str, title: str, description: str, content: str, script: str | None = None, *, origin: str = "",
+           path: str = "/", index: bool = True) -> bytes:
     t = (WEB / "layout.html").read_text()
     t = t.replace("{{content}}", content).replace("{{scripts}}", f'<script type="module" src="/assets/{script}.js"></script>'
                                                    if script else "")
     t = re.sub(r"\{\{on:(\w+)\}\}", lambda m: ' class="on" aria-current="page"' if m.group(1) == page else "", t)
     t = re.sub(r"\{\{icon:([\w-]+)\}\}", lambda m: icon(m.group(1)), t)
     logo = (WEB / "assets" / "logo.svg").read_text().strip()
+    banner = NETWORK["banner"]
+    meta = ('<meta name="robots" content="noindex">' if not index else
+            f'<link rel="canonical" href="{html.escape(origin + path)}">' if origin else "")
     return (t.replace("{{logo}}", logo).replace("{{title}}", html.escape(title))
-            .replace("{{description}}", html.escape(description)).replace("{{page}}", page).encode())
+            .replace("{{description}}", html.escape(description)).replace("{{page}}", page)
+            .replace("{{banner}}", f'<div class="banner-test" role="note">{html.escape(banner)}</div>' if banner else "")
+            .replace("{{network}}", html.escape(NETWORK["name"])).replace("{{network_where}}", html.escape(NETWORK["where"]))
+            .replace("{{origin}}", html.escape(origin)).replace("{{url}}", html.escape(origin + path))
+            .replace("{{meta}}", meta).encode())
 
 
-def page(path: str) -> bytes:
+def page(path: str, origin: str = "") -> bytes:
     name, title, description, script = PAGES[path]
     content = (WEB / "pages" / f"{name}.html").read_text()
     if name == "docs":
@@ -249,20 +265,28 @@ def page(path: str) -> bytes:
                         f'<h3>{html.escape(t)}</h3><p>{html.escape(d)}</p><span class="link">Read the guide {{{{icon:right}}}}</span></a>'
                         for k, (t, d, i) in DOCS.items())
         content = content.replace("{{doc_cards}}", cards)
-    return layout(name, title, description, content, script)
+    return layout(name, title, description, content, script, origin=origin, path=path)
 
 
-def doc_page(name: str) -> bytes:
+def doc_page(name: str, origin: str = "") -> bytes:
     title, description, _ = DOCS[name]
     body, toc = markdown.render((ROOT / "docs" / f"{name}.md").read_text())
     body = body.replace("{{", "&#123;&#123;")
     nav = "".join(f'<a href="/docs/{k}"{" class=on" if k == name else ""}>{html.escape(t)}</a>' for k, (t, _, _) in DOCS.items())
     links = "".join(f'<a href="#{hid}"{" class=sub" if n == 3 else ""}>{html.escape(t)}</a>' for n, hid, t in toc)
+    keys = list(DOCS)
+    at = keys.index(name)
+    turn = "".join(f'<a class="doc-turn {side}" href="/docs/{k}"><span>{label}</span><b>{html.escape(DOCS[k][0])}</b></a>'
+                   for side, label, k in (("prev", "Previous", keys[at - 1] if at else None),
+                                          ("next", "Next", keys[at + 1] if at + 1 < len(keys) else None)) if k)
     content = (f'<div class="wrap"><div class="docs"><aside class="docs-nav"><h4>Guides</h4><a href="/docs">Overview</a>{nav}'
                '<h4>Reference</h4><a href="/developers">Developers</a><a href="/api">API index (JSON)</a>'
-               f'<a href="/llms.txt">llms.txt</a></aside><article class="prose">{body}</article>'
+               f'<a href="/llms.txt">llms.txt</a></aside><div class="docs-main"><div class="doc-tools">'
+               f'<nav class="crumbs" aria-label="Breadcrumb"><a href="/docs">Docs</a><span>/</span><span>{html.escape(title)}</span></nav>'
+               f'<a class="btn btn-ghost btn-sm" href="/docs/{name}.md">{{{{icon:book}}}}Markdown</a></div>'
+               f'<article class="prose">{body}</article><nav class="doc-turns" aria-label="More guides">{turn}</nav></div>'
                f'<aside class="docs-toc"><h4>On this page</h4>{links}</aside></div></div>')
-    return layout("docs", f"{title} · nowdus docs", description, content)
+    return layout("docs", f"{title} · nowdus docs", description, content, "docs", origin=origin, path=f"/docs/{name}")
 
 
 def llms(origin: str, full: bool = False) -> bytes:
@@ -274,14 +298,35 @@ def llms(origin: str, full: bool = False) -> bytes:
     return text.encode()
 
 
-def not_found() -> bytes:
+def not_found(origin: str = "") -> bytes:
     content = ('<section class="page-head" style="padding:96px 0 120px"><div class="wrap"><div>'
                '<h1>This page is not here</h1>'
                '<p>The link may be old, or the address may have a typo. Error 404.</p>'
                '<div class="ctas-row"><a class="btn btn-primary btn-lg" href="/">Go home</a>'
                '<a class="btn btn-secondary btn-lg" href="/trade">Trade</a></div>'
                '</div></div></section>')
-    return layout("", "Not found · nowdus", "Page not found", content)
+    return layout("", "Not found · nowdus", "Page not found", content, origin=origin, index=False)
+
+
+def sitemap(origin: str) -> bytes:
+    urls = [*PAGES, *(f"/docs/{n}" for n in DOCS)]
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            + "".join(f"  <url><loc>{html.escape(origin + u)}</loc></url>\n" for u in urls) + "</urlset>\n").encode()
+
+
+def robots(origin: str) -> bytes:
+    return f"User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: {origin}/sitemap.xml\n".encode()
+
+
+def manifest() -> bytes:
+    return json.dumps({
+        "name": "nowdus", "short_name": "nowdus", "description": PAGES["/"][2], "start_url": "/trade", "scope": "/",
+        "display": "standalone", "background_color": "#ffffff", "theme_color": "#ffffff",
+        "icons": [{"src": "/assets/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                  {"src": "/assets/icon-512.png", "sizes": "512x512", "type": "image/png"},
+                  {"src": "/assets/icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}],
+        "shortcuts": [{"name": "Buy Gamma", "url": "/trade?want=gamma"}, {"name": "Activity", "url": "/activity"}],
+    }, indent=1).encode()
 
 
 SUBNETS_EVERY_S = CONFIG.get("web", {}).get("subnets_every_s", 600)
@@ -393,7 +438,7 @@ def score_loop() -> None:
                     "improvement_pct": round(statistics.mean(imps), 3) if imps else None,
                     "median_s": statistics.median(secs) if secs else None,
                     "block_s": round((t1 - t0) / (h1 - h0), 3) if h1 - h0 >= 10 else None,
-                    "epoch": {"netuid": identity.NETUID, "start": now[0], "next": now[0] + tempo + 1, "tempo": tempo,
+                    "epoch": {"netuid": identity.NETUID, "start": now[0], "next": now[0] + tempo, "tempo": tempo,
                               "head": head}}
             _miners.clear()
             _miners.update(t=time.time(), netuid=identity.NETUID, **rows(*now), last=rows(*last),
@@ -619,17 +664,36 @@ ROUTES = [
 
 class Handler(BaseHTTPRequestHandler):
     def _send(self, status: int, data: bytes, ctype: str) -> None:
+        # Every answer is checked again before use (no-cache); an unchanged page or file answers 304,
+        # with no body, so a page that loads again downloads nothing it already has.
+        tag = '"' + hashlib.blake2b(data, digest_size=12).hexdigest() + '"'
+        get = self.command in ("GET", "HEAD")
+        if status == 200 and get and tag in (self.headers.get("If-None-Match") or ""):
+            self.send_response(304)
+            self.send_header("ETag", tag)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-cache")
+        if status == 200 and get:
+            self.send_header("ETag", tag)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; connect-src *; style-src 'self' 'unsafe-inline'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; connect-src *; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
     def _do(self, method: str) -> None:
         path, _, query = self.path.partition("?")
+        if method == "GET" and path == "/robots.txt":
+            return self._send(200, robots(self._origin()), "text/plain; charset=utf-8")
+        if method == "GET" and path == "/sitemap.xml":
+            return self._send(200, sitemap(self._origin()), "application/xml")
+        if method == "GET" and path == "/manifest.webmanifest":
+            return self._send(200, manifest(), "application/manifest+json")
         if method == "GET" and path in ("/llms.txt", "/llm.txt", "/llms-full.txt"):
             return self._send(200, llms(self._origin(), full=path == "/llms-full.txt"), "text/plain; charset=utf-8")
         if method == "GET" and path in STATIC:
@@ -663,18 +727,18 @@ class Handler(BaseHTTPRequestHandler):
     def _get_site(self, path: str) -> None:
         html_type = "text/html; charset=utf-8"
         if path in PAGES:
-            return self._send(200, page(path), html_type)
+            return self._send(200, page(path, self._origin()), html_type)
         m = re.fullmatch(r"/docs/(\w+)(\.md)?", path)
         if m and m.group(1) in DOCS:
             if m.group(2):
                 return self._send(200, (ROOT / "docs" / f"{m.group(1)}.md").read_bytes(), "text/markdown; charset=utf-8")
-            return self._send(200, doc_page(m.group(1)), html_type)
+            return self._send(200, doc_page(m.group(1), self._origin()), html_type)
         if path == "/assets/icons.js":
             return self._send(200, f"export const ICONS = {json.dumps(ICONS)};\n".encode(), ASSET_TYPES["js"])
-        m = re.fullmatch(r"/assets/((?:fonts/)?[a-zA-Z0-9_-]+)\.(css|js|svg|json|woff2|txt)", path)
+        m = re.fullmatch(r"/assets/((?:fonts/)?[a-zA-Z0-9_-]+)\.(css|js|svg|json|woff2|txt|png)", path)
         if m and (WEB / "assets" / f"{m.group(1)}.{m.group(2)}").is_file():
             return self._send(200, (WEB / "assets" / f"{m.group(1)}.{m.group(2)}").read_bytes(), ASSET_TYPES[m.group(2)])
-        return self._send(404, not_found(), html_type)
+        return self._send(404, not_found(self._origin()), html_type)
 
     def _origin(self) -> str:
         """The site's address for absolute links: web.public_url, else the request's Host."""
@@ -690,6 +754,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(out, default=hx).encode(), "application/json")
 
     def do_GET(self):  # noqa: N802
+        self._do("GET")
+
+    def do_HEAD(self):  # noqa: N802
         self._do("GET")
 
     def do_POST(self):  # noqa: N802
