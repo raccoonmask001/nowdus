@@ -52,6 +52,13 @@ Your weight is your share of all miners' scores in one epoch of our subnet: vali
 
 Equal quotes are drawn by lot, not by who quoted first, so there is no speed race to the gateway. Beat a tie by a better price.
 
+## Where the fees go
+
+The escrows keep the 0.5% fee for the treasury (`services/treasury.py`):
+
+- **8% of the fee** on each buy of a subnet's Gamma or alpha goes to that subnet's owner, paid in TAO. Owners then have a reason to send their users here (see [owners.md](owners.md)).
+- **The rest buys this subnet's alpha** (`fee_policy` `buy_alpha`, at most `treasury.max_buy_usd` a run). That puts TAO into our pool, which backs the alpha your emission is paid in. `buy_and_burn` burns it too; `hold` keeps the coins.
+
 ## What costs you
 
 - **Strikes.** If you win and don't lock (or don't send a signed lock), lock wrong, or take the customer's side without completing yours, that is a strike. With 3 within an hour, the gateway ignores your quotes for an hour.

@@ -57,6 +57,7 @@ nowdus-agent sell --netuid 0 --tao 0.1 --token USDT --chain bsc
 nowdus-agent orders | order ID | cancel ID | trades
 nowdus-agent resume ID                                # finish a trade after a crash
 nowdus-agent keeper                                   # complete or refund your locks
+nowdus-agent autosell --netuid 2 --stake-hotkey 5H... --keep 10    # each day, sell the alpha above 10
 ```
 
 - **Keys and addresses.** `--coldkey` and `--hotkey` take an ss58 address, a 0x public key, or `WALLET` / `WALLET/HOTKEY` of a local Bittensor wallet. Gamma goes to the deposit of (coldkey, hotkey). Alpha is staked on the hotkey for the coldkey; with no `--hotkey`, it is staked on the subnet's validator that pays its stakers the most now (estimated from the last epoch's dividends, see `GET /api/subnet/N/validators`). TAO goes to the coldkey.
@@ -65,6 +66,7 @@ nowdus-agent keeper                                   # complete or refund your 
 - **Amounts.** Amounts are in whole units. `--min-out` is in Gamma, alpha or TAO. `--min-amount` is in the coin.
 - **The journal.** It lives in `~/.nowdus/trades` (`--state` or `NOWDUS_STATE` changes it). There is one file per trade, readable only by you, and each holds the secret. Delete a file only after its trade has ended.
 - **Gas.** A buy with USDC on Base or Arbitrum needs no gas at all. Other coins need a little of the chain's own coin for `approve` and `lock`. A sale needs a little TAO for its lock on Bittensor.
+- **Standing sales.** `autosell` sells what you hold above `--keep`, again every `--every` seconds (default a day): a miner's or validator's earnings, as they come. It sells alpha on `--stake-hotkey`, or TAO with `--tao`. Each sale takes at least the pool's price less `--max-slippage-bps` (default 1%); a sale under `--min-usd` (default 10) waits for the next run, and one over the size limit is cut to fit. If your earnings land on a local wallet's coldkey, `--from-wallet WALLET` first moves that wallet's alpha above `--keep` to your key with `btcli` (`--wallet-password-file` for an encrypted coldkey), then sells exactly that. `--once` sells once and exits.
 - **Your own keeper.** Run `keeper` next to your agent. If your agent stops, the keeper still completes your trades from published secrets and refunds your expired locks.
 
 From Python, `hl_client.buy(...)` and `hl_client.sell(...)` do the same. Pass `secret=` (one you saved) and `journal=` (a callback that gets the record as the trade goes), and use `resume_buy` / `resume_sell` after a restart.
