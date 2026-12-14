@@ -85,7 +85,10 @@ async function figures() {
   const s = await stats(true);
   if (!s) return;
   $("#s-live").textContent = s.live_orders ?? "—";
-  if (!s.t) return;  // the service is still counting after a start: keep the placeholders
+  if (!s.t) {  // the service is still counting after a start: keep the placeholders, and say why
+    $("#s-volume-sub").textContent = "reading the chains…";
+    return;
+  }
   const hours = s.blocks && s.epoch ? s.blocks * (s.block_s || 12) / 3600 : null;
   $("#s-volume").textContent = usd(s.volume_usd, true);
   $("#s-volume-sub").textContent = hours ? `last ${hours >= 20 ? `${Math.round(hours / 24) || 1} day${Math.round(hours / 24) > 1 ? "s" : ""}` : `${Math.round(hours)} h`}` : "recently";

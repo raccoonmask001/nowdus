@@ -117,6 +117,7 @@ BUY_STEPS = ("lock", "release", "receive")
 SELL_STEPS = ("lock", "release", "receive")
 MINERS_EVERY_S = 30
 _miners: dict = {"t": 0, "miners": [], "error": "not scored yet"}
+MINERS_FILE = STATE_DIR / "web-miners.json"  # the last scoring pass, kept for a restart
 _chain_ids: dict[str, int] = {}
 
 
@@ -528,6 +529,11 @@ def score_loop() -> None:
     import scoring
     import validator
     trades_blocks = CONFIG.get("web", {}).get("trades_blocks", 7200)
+    try:  # a pass reads a day of four chains and takes minutes: show the last one meanwhile
+        _miners.clear()
+        _miners.update(json.loads(MINERS_FILE.read_text()))
+    except (OSError, ValueError):
+        _miners.update(t=0, miners=[], error="not scored yet")
 
     def rows(lo: int, hi: int) -> dict:
         """The miners' rows for blocks lo-hi, with the weights validators set: each miner's share
@@ -567,6 +573,9 @@ def score_loop() -> None:
             _miners.clear()
             _miners.update(t=time.time(), netuid=identity.NETUID, **rows(*now), last=rows(*last),
                            trades=trades[::-1], stats=stat)
+            tmp = MINERS_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(_miners, default=hx))
+            tmp.replace(MINERS_FILE)
         except Exception as e:
             _miners.update(error=f"{type(e).__name__}: {e}")
             log(NAME, f"scoring failed: {e}")
