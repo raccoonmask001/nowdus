@@ -22,6 +22,7 @@ interface Vm {
 abstract contract PayInSetup {
     Vm internal constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
     address internal constant BALANCE = 0x0000000000000000000000000000000000000800;
+    address internal constant SUBNET = 0x0000000000000000000000000000000000000803;
     address internal constant NEURON = 0x0000000000000000000000000000000000000804;
     address internal constant STAKING = 0x0000000000000000000000000000000000000805;
     address internal constant MAPPING = 0x000000000000000000000000000000000000080C;
@@ -36,6 +37,7 @@ abstract contract PayInSetup {
         hub = new SubtensorHub();
         bytes memory code = address(new PrecompileMock(hub)).code;
         vm.etch(BALANCE, code);
+        vm.etch(SUBNET, code);
         vm.etch(NEURON, code);
         vm.etch(STAKING, code);
         vm.etch(MAPPING, code);
@@ -229,6 +231,39 @@ contract HashPayInTest is PayInSetup {
         vm.warp(t0 + 301);
         hp.refund(a);
         _eq(hub.stake(NET, POOL, hub.mapped(SELLER)), 5e9, "back to the seller's account, on the pool hotkey");
+    }
+
+    /// The subnet is dissolved (its alpha leaves with it) and the netuid registered again: an old
+    /// alpha lock cannot take the alpha of a lock made on the new subnet, which still pays out.
+    function test_aReusedNetuidKeepsOldLocksOffNewAlpha() public {
+        bytes32 old = _lockAlpha(SELLER, HASH, BUYER_CK, 0, 5e9);
+        bytes32 oldTao = _lockTao(_hash(keccak256("tao")), BUYER_HK, 1e9, t0 + 300);
+        bytes32[] memory stakers = new bytes32[](1);
+        stakers[0] = hp.self();
+        hub.reregister(NET, POOL, stakers);
+        bytes32 fresh = _lockAlpha(FILLER, _hash(keccak256("new")), BUYER_CK, 0, 5e9);
+        vm.warp(t0 + 301);
+        vm.expectRevert(HashPayIn.SubnetGone.selector);
+        hp.refund(old);
+        hp.refund(fresh);
+        _eq(hub.stake(NET, POOL, hub.mapped(FILLER)), 5e9, "the new lock's alpha goes back in full");
+        // a TAO lock for the old subnet's Gamma mints nothing on the new one: plain TAO instead
+        vm.warp(t0);
+        hp.reveal(oldTao, keccak256("tao"), CS);
+        vm.expectRevert(HashPayIn.SubnetGone.selector);
+        hp.deliver(oldTao);
+        vm.warp(t0 + FALLBACK);
+        hp.deliverPlain(oldTao);
+        _eq(hub.tao(BUYER_CK), 1 ether, "the buyer gets the plain TAO");
+    }
+
+    function test_noAlphaLockOnADissolvingSubnet() public {
+        hub.setDissolving(NET, true);
+        hub.addStake(NET, STAKE_HK, hub.mapped(SELLER), 5e9);
+        _approve(SELLER, NET, 5e9);
+        vm.prank(SELLER);
+        vm.expectRevert(HashPayIn.BadLock.selector);
+        hp.lockAlpha(HASH, NET, BUYER_CK, 0, STAKE_HK, 5e9, 0, t0 + 300);
     }
 
     function test_tooSmallOrPoolHotkeyLocksRefused() public {

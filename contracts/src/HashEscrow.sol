@@ -35,6 +35,10 @@ interface IERC3009 {
 /// nonce names the lock (`lockNonce`), and anyone, usually the filler, sends it with
 /// `lockWithAuthorization`, paying the gas. The lock is then the customer's, exactly as signed.
 ///
+/// A claim stands even when the payee cannot be paid at once (a paused token, or an address the
+/// token or the chain refuses): the amount is then owed, and `pay` sends it later, so the payer
+/// can never take back coins whose secrets are out.
+///
 /// Locked coins can only ever go to the payee or back to the payer, and fees only to the
 /// treasury. No owner, no admin, no upgrade path; settings are fixed at deployment. A lock must
 /// receive exactly its amount, so tokens that take a fee on transfer or rebase are refused.
@@ -56,6 +60,8 @@ contract HashEscrow {
     mapping(bytes32 => Lock) public locks;
     /// Fees held for the treasury, per token. Kept apart so that no claim depends on the treasury.
     mapping(address => uint256) public fees;
+    /// What a claim still owes its payee, per lock id (see `pay`).
+    mapping(bytes32 => uint256) public owed;
     /// Set while a lock calls its token: a token cannot make another lock inside that call, which
     /// would count one deposit for both.
     bool private locking;
@@ -69,6 +75,8 @@ contract HashEscrow {
         bytes32 customerSecret
     );
     event Refunded(bytes32 indexed id, address indexed payer, uint128 amount);
+    event Owed(bytes32 indexed id, address indexed payee, uint128 amount);
+    event Paid(bytes32 indexed id, address indexed to, uint256 amount);
 
     error FeeTooHigh();
     error NoTreasury();
@@ -79,6 +87,8 @@ contract HashEscrow {
     error DeadlineNotPassed();
     error WrongSecret();
     error TransferFailed();
+    error NotOwed();
+    error NotPayee();
 
     constructor(address treasury_, uint16 feeBps_) {
         if (feeBps_ > 1_000) revert FeeTooHigh();
@@ -100,7 +110,8 @@ contract HashEscrow {
     }
 
     /// Locks `amount` of `token` (approve this contract first), or of the native coin sent with
-    /// the call, for `payee` until `deadline`. The id is keccak256(abi.encode(payer, hashlock)).
+    /// the call, for `payee` until `deadline`. The id is keccak256(abi.encode(payer, token, hashlock)):
+    /// a lock in another token, real or not, can never take a lock's id.
     function lock(address token, bytes32 hashlock, address payee, uint128 amount, uint64 deadline)
         external
         payable
@@ -137,16 +148,33 @@ contract HashEscrow {
     }
 
     /// Pays the payee (minus the fee) when the two secrets match the hash, before the deadline.
-    /// Anyone may send it; only the payee is paid. Both secrets are published in the event.
+    /// Anyone may send it; only the payee is paid. Both secrets are published in the event. If the
+    /// payee cannot be paid now, the claim stands and the amount is owed (`pay`).
     function claim(bytes32 id, bytes32 fillerSecret, bytes32 customerSecret) external {
         Lock storage l = _open(id);
         if (block.timestamp > l.deadline) revert DeadlinePassed();
         if (hashOf(fillerSecret, customerSecret) != l.hashlock) revert WrongSecret();
         l.claimedAt = uint64(block.timestamp);
         uint128 fee = uint128(uint256(l.amount) * feeBps / 10_000);
+        uint128 toPayee = l.amount - fee;
         fees[l.token] += fee;
-        _send(l.token, l.payee, l.amount - fee);
-        emit Claimed(id, l.payee, l.amount - fee, fee, fillerSecret, customerSecret);
+        emit Claimed(id, l.payee, toPayee, fee, fillerSecret, customerSecret);
+        if (!_trySend(l.token, l.payee, toPayee)) {
+            owed[id] = toPayee;
+            emit Owed(id, l.payee, toPayee);
+        }
+    }
+
+    /// Sends what a claim still owes: to the payee (anyone may send it), or, sent by the payee, to
+    /// another address (for a payee the token or the chain refuses).
+    function pay(bytes32 id, address to) external {
+        uint256 amount = owed[id];
+        if (amount == 0) revert NotOwed();
+        Lock storage l = locks[id];
+        if (to != l.payee && msg.sender != l.payee) revert NotPayee();
+        owed[id] = 0;
+        _send(l.token, to, amount);
+        emit Paid(id, to, amount);
     }
 
     /// After the deadline, returns the coins to the payer. Anyone may send it.
@@ -169,7 +197,7 @@ contract HashEscrow {
         returns (bytes32 id)
     {
         if (payee == address(0) || amount == 0 || deadline <= block.timestamp || locking) revert BadLock();
-        id = keccak256(abi.encode(payer, hashlock));
+        id = keccak256(abi.encode(payer, token, hashlock));
         if (locks[id].payer != address(0)) revert IdTaken();
         locks[id] = Lock(payer, deadline, false, payee, uint64(block.timestamp), token, 0, amount, hashlock);
         emit Locked(id, payer, payee, token, amount, deadline, hashlock);
@@ -193,9 +221,28 @@ contract HashEscrow {
     }
 
     function _send(address token, address to, uint256 amount) private {
-        if (token != address(0)) return _call(token, abi.encodeCall(IERC20.transfer, (to, amount)));
-        (bool ok,) = to.call{value: amount}("");
-        if (!ok) revert TransferFailed();
+        if (!_trySend(token, to, amount)) revert TransferFailed();
+    }
+
+    /// Whether `amount` of `token` (or the native coin) reached `to`. Copies no return data
+    /// beyond one word, so a recipient or token cannot make the call too costly.
+    function _trySend(address token, address to, uint256 amount) private returns (bool ok) {
+        if (token == address(0)) {
+            assembly ("memory-safe") {
+                ok := call(gas(), to, amount, 0, 0, 0, 0)
+            }
+            return ok;
+        }
+        bytes memory data = abi.encodeCall(IERC20.transfer, (to, amount));
+        uint256 size;
+        uint256 word;
+        assembly ("memory-safe") {
+            ok := call(gas(), token, 0, add(data, 32), mload(data), 0, 32)
+            size := returndatasize()
+            word := mload(0)
+        }
+        // no return data (as USDT), or a true; a token with no code returns nothing but does nothing
+        return ok && (size == 0 ? token.code.length != 0 : size >= 32 && word == 1);
     }
 
     /// A token call that must succeed and return true or nothing (as USDT does).

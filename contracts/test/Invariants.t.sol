@@ -296,7 +296,7 @@ contract PayInInvariants is PayInSetup {
         uint256 tao;
         uint256 alpha;
         for (uint256 i; i < handler.lockCount(); i++) {
-            (HashPayIn.Kind kind, HashPayIn.State state,,,, uint64 amount,,,,,,,) = hp.locks(handler.lockIds(i));
+            (HashPayIn.Kind kind, HashPayIn.State state,,,, uint64 amount,,,,,,,,) = hp.locks(handler.lockIds(i));
             bool open = state == HashPayIn.State.Locked || state == HashPayIn.State.Revealed;
             if (!open) continue;
             if (kind == HashPayIn.Kind.TaoToGamma || kind == HashPayIn.Kind.Tao) tao += uint256(amount) * 1e9;

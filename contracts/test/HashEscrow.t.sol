@@ -90,7 +90,7 @@ contract HashEscrowTest {
         vm.prank(PAYER);
         escrow.lock{value: 0.25 ether}(NATIVE, keccak256("other"), PAYEE, 0.25 ether, deadline);
         vm.warp(deadline + 1);
-        escrow.refund(keccak256(abi.encode(PAYER, keccak256("other"))));
+        escrow.refund(keccak256(abi.encode(PAYER, NATIVE, keccak256("other"))));
         _eq(PAYER.balance, 0.5 ether, "payer has the refund back");
     }
 
@@ -154,7 +154,7 @@ contract HashEscrowTest {
         (uint8 v, bytes32 r, bytes32 s) = _authorize(address(usdc), AMOUNT, HASH, PAYEE, deadline, validBefore);
         vm.prank(OUTSIDER); // the filler, say: it pays the gas, the lock is the payer's
         bytes32 id = escrow.lockWithAuthorization(address(usdc), payer, HASH, PAYEE, AMOUNT, deadline, validBefore, v, r, s);
-        require(id == keccak256(abi.encode(payer, HASH)), "the id is the payer's");
+        require(id == keccak256(abi.encode(payer, address(usdc), HASH)), "the id is the payer's, in its token");
         (address p,,, address payee,, address token,, uint128 amount, bytes32 h) = escrow.locks(id);
         require(p == payer && payee == PAYEE && token == address(usdc) && amount == AMOUNT && h == HASH, "as signed");
         _eq(usdc.balanceOf(payer), 0, "the payer's coins are locked");
@@ -285,8 +285,91 @@ contract HashEscrowTest {
         _eq(t.balanceOf(address(escrow)), 0, "no lock made, nothing moved");
     }
 
+    function test_aFakeTokenCannotTakeALocksId() public {
+        // Anyone may send lockWithAuthorization for any payer and token: a token that fakes the
+        // deposit makes a lock, but in its own token, under its own id.
+        FakeAuthToken fake = new FakeAuthToken();
+        vm.prank(OUTSIDER);
+        bytes32 squat = escrow.lockWithAuthorization(address(fake), PAYER, HASH, PAYEE, AMOUNT, deadline,
+            block.timestamp + 300, 27, bytes32(0), bytes32(0));
+        bytes32 id = _lock(address(usdc), AMOUNT);
+        require(id != squat, "the payer's real lock still gets its own id");
+        escrow.claim(id, FS, CS);
+        _eq(usdc.balanceOf(PAYEE), AMOUNT - AMOUNT * 50 / 10_000, "and settles");
+    }
+
+    function test_aClaimStandsWhenThePayeeCannotBePaid() public {
+        bytes32 id = _lock(address(usdc), AMOUNT);
+        usdc.setBlacklisted(PAYEE, true);
+        vm.prank(OUTSIDER);
+        escrow.claim(id, FS, CS);
+        uint256 owed = AMOUNT - AMOUNT * 50 / 10_000;
+        _eq(escrow.owed(id), owed, "the claim stands; the payee is owed");
+        _eq(usdc.balanceOf(PAYEE), 0, "nothing reached the payee yet");
+        vm.warp(deadline + 1);
+        vm.expectRevert(HashEscrow.WrongState.selector);
+        escrow.refund(id); // the payer can never take it back
+        vm.expectRevert(HashEscrow.TransferFailed.selector);
+        escrow.pay(id, PAYEE); // still refused
+        vm.prank(OUTSIDER);
+        vm.expectRevert(HashEscrow.NotPayee.selector);
+        escrow.pay(id, OUTSIDER);
+        vm.prank(PAYEE);
+        escrow.pay(id, address(0xCAFE)); // the payee takes it elsewhere
+        _eq(usdc.balanceOf(address(0xCAFE)), owed, "paid to the payee's other address");
+        _eq(escrow.owed(id), 0, "nothing owed now");
+        vm.expectRevert(HashEscrow.NotOwed.selector);
+        escrow.pay(id, PAYEE);
+        _eq(usdc.balanceOf(address(escrow)), escrow.fees(address(usdc)), "only the fee is left");
+    }
+
+    function test_owedIsPaidOnceTheTokenWorksAgain() public {
+        bytes32 id = _lock(address(usdc), AMOUNT);
+        usdc.setPaused(true);
+        escrow.claim(id, FS, CS);
+        usdc.setPaused(false);
+        vm.prank(OUTSIDER);
+        escrow.pay(id, PAYEE); // anyone may send it to the payee
+        _eq(usdc.balanceOf(PAYEE), AMOUNT - AMOUNT * 50 / 10_000, "the payee is paid");
+    }
+
+    function test_aPayeeThatRefusesTheNativeCoinIsOwed() public {
+        Refuser payee = new Refuser();
+        vm.deal(PAYER, 1 ether);
+        vm.prank(PAYER);
+        bytes32 id = escrow.lock{value: 1 ether}(NATIVE, HASH, address(payee), 1 ether, deadline);
+        escrow.claim(id, FS, CS);
+        uint256 owed = 1 ether - 1 ether * 50 / 10_000;
+        _eq(escrow.owed(id), owed, "owed, not reverted");
+        vm.prank(address(payee));
+        escrow.pay(id, address(0xCAFE));
+        _eq(address(0xCAFE).balance, owed, "paid to an address that takes it");
+    }
+
     function test_treasuryRequired() public {
         vm.expectRevert(HashEscrow.NoTreasury.selector);
         new HashEscrow(address(0), 50);
+    }
+}
+
+/// Fakes an EIP-3009 deposit: moves nothing, but reports the balance the escrow checks for.
+contract FakeAuthToken {
+    uint256 private held;
+
+    function balanceOf(address) external view returns (uint256) {
+        return held;
+    }
+
+    function receiveWithAuthorization(address, address, uint256 value, uint256, uint256, bytes32, uint8, bytes32, bytes32)
+        external
+    {
+        held += value;
+    }
+}
+
+/// A payee that takes no native coin.
+contract Refuser {
+    receive() external payable {
+        revert();
     }
 }

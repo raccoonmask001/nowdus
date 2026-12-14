@@ -24,6 +24,9 @@ contract SubtensorHub {
     uint256 public gammaPerAlpha = 1e9;
     /// Rao a stake move loses to rounding (share-based stake can round down).
     uint256 public moveLoss;
+    /// Registrations of each netuid, and subnets being dissolved.
+    mapping(uint16 => uint64) public registrations;
+    mapping(uint16 => bool) public dissolving;
 
     function mapped(address a) public pure returns (bytes32) {
         return keccak256(abi.encodePacked("evm:", a));
@@ -43,6 +46,18 @@ contract SubtensorHub {
 
     function setMoveLoss(uint256 loss) external {
         moveLoss = loss;
+    }
+
+    function setDissolving(uint16 netuid, bool on) external {
+        dissolving[netuid] = on;
+    }
+
+    /// The subnet is dissolved: its stakers' alpha is gone (paid out elsewhere), and the netuid is
+    /// registered again, empty.
+    function reregister(uint16 netuid, bytes32 hotkey, bytes32[] calldata stakers) external {
+        for (uint256 i; i < stakers.length; i++) stake[netuid][hotkey][stakers[i]] = 0;
+        registrations[netuid] += 1;
+        dissolving[netuid] = false;
     }
 
     /// The owner swaps `oldHk` for `newHk`: every listed staker's stake on it moves along, as
@@ -181,6 +196,15 @@ contract PrecompileMock {
     function getHotkeyOwner(bytes32 hotkey) external view returns (bool, bytes32) {
         bytes32 o = hub.owner(hotkey);
         return (o != 0, o);
+    }
+
+    // 0x803
+    function getRegisteredSubnetCounter(uint16 netuid) external view returns (uint64) {
+        return hub.registrations(netuid);
+    }
+
+    function isSubnetDissolving(uint16 netuid) external view returns (bool) {
+        return hub.dissolving(netuid);
     }
 
     // 0x800

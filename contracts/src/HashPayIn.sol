@@ -36,6 +36,12 @@ interface IAddressMapping {
     function addressMapping(address) external view returns (bytes32);
 }
 
+interface ISubnet {
+    /// Counts the registrations of `netuid`: it changes when a dissolved subnet's netuid is reused.
+    function getRegisteredSubnetCounter(uint16 netuid) external view returns (uint64);
+    function isSubnetDissolving(uint16 netuid) external view returns (bool);
+}
+
 interface IBalanceTransfer {
     /// Sends msg.value (TAO) to the Substrate account `coldkey`.
     function transfer(bytes32 coldkey) external payable;
@@ -60,6 +66,11 @@ interface IBalanceTransfer {
 /// stake). Plain alpha is moved to the stake hotkey named when it is delivered; refunds and the
 /// fallback leave it on `poolHotkey`, which works even if that hotkey is gone.
 ///
+/// Each lock keeps the registration of its subnet. If the subnet is dissolved and its netuid
+/// reused, the lock never touches the new subnet: an alpha lock cannot pay out (its alpha went with
+/// the old subnet), and a TAO lock for Gamma can only send the plain TAO. No alpha lock opens on a
+/// subnet that is dissolving.
+///
 /// Locked TAO or alpha can only ever go to the lock's recipient or back to whoever locked it. No
 /// owner, no admin, no upgrade path; settings are fixed at deployment.
 contract HashPayIn {
@@ -81,10 +92,13 @@ contract HashPayIn {
         bytes32 coldkey;
         bytes32 hotkey;
         bytes32 stakeHotkey;
+        /// The subnet's registration count when locked (ISubnet.getRegisteredSubnetCounter).
+        uint64 registration;
     }
 
     IGamma private constant GAMMA = IGamma(0x0000000000000000000000000000000000000814);
     IStaking private constant STAKING = IStaking(0x0000000000000000000000000000000000000805);
+    ISubnet private constant SUBNET = ISubnet(0x0000000000000000000000000000000000000803);
     uint256 private constant WEI_PER_RAO = 1e9;
     /// Least rao of TAO or alpha a lock holds: above the existential deposit, so a payout to a new
     /// account cannot fail for being too small.
@@ -117,6 +131,7 @@ contract HashPayIn {
     error TooEarly();
     error NoFallback();
     error NothingMinted();
+    error SubnetGone();
 
     constructor(bytes32 poolHotkey_, uint64 fallbackDelay_) {
         poolHotkey = poolHotkey_;
@@ -138,7 +153,7 @@ contract HashPayIn {
         if (msg.value % WEI_PER_RAO != 0 || rao > type(uint64).max) revert BadLock();
         Kind kind = hotkey == 0 ? Kind.Tao : Kind.TaoToGamma;
         return _store(Lock(kind, State.Locked, netuid, msg.sender, deadline, uint64(rao), minGamma, 0,
-            uint64(block.timestamp), hashlock, coldkey, hotkey, 0));
+            uint64(block.timestamp), hashlock, coldkey, hotkey, 0, kind == Kind.Tao ? 0 : _registration(netuid)));
     }
 
     /// Locks `alpha` of the caller's stake on `stakeHotkey` in `netuid` (approve this contract on
@@ -155,7 +170,7 @@ contract HashPayIn {
         uint64 minGamma,
         uint64 deadline
     ) external returns (bytes32) {
-        if (stakeHotkey == poolHotkey) revert BadLock();
+        if (stakeHotkey == poolHotkey || SUBNET.isSubnetDissolving(netuid)) revert BadLock();
         uint256 had = STAKING.getStake(stakeHotkey, self, netuid);
         STAKING.transferStakeFrom(msg.sender, address(this), stakeHotkey, netuid, netuid, alpha);
         uint256 moved = STAKING.getStake(stakeHotkey, self, netuid) - had;
@@ -165,7 +180,7 @@ contract HashPayIn {
         if (got > type(uint64).max) revert BadLock();
         Kind kind = hotkey == 0 ? Kind.Alpha : Kind.AlphaToGamma;
         return _store(Lock(kind, State.Locked, netuid, msg.sender, deadline, uint64(got), minGamma, 0,
-            uint64(block.timestamp), hashlock, coldkey, hotkey, stakeHotkey));
+            uint64(block.timestamp), hashlock, coldkey, hotkey, stakeHotkey, _registration(netuid)));
     }
 
     /// The hash a lock is opened with: keccak256(keccak256(fillerSecret) ‖ keccak256(customerSecret)),
@@ -193,6 +208,7 @@ contract HashPayIn {
         } else if (l.kind == Kind.Alpha) {
             out = _sendAlpha(l, l.coldkey, l.stakeHotkey);
         } else {
+            _sameSubnet(l);
             uint64 before = poolBalance(l.netuid);
             if (l.kind == Kind.TaoToGamma) GAMMA.mintGamma(poolHotkey, l.netuid, l.amount, l.minGamma, false, 0);
             else GAMMA.mintGammaWithStake(poolHotkey, poolHotkey, l.netuid, _alphaOf(l), l.minGamma, false, 0);
@@ -224,6 +240,15 @@ contract HashPayIn {
     /// Gamma in the contract's own deposit on `netuid` (0 between calls).
     function poolBalance(uint16 netuid) public view returns (uint64 balance) {
         (,, balance,,,) = GAMMA.getGammaDeposit(netuid, poolHotkey);
+    }
+
+    function _registration(uint16 netuid) private view returns (uint64) {
+        return SUBNET.getRegisteredSubnetCounter(netuid);
+    }
+
+    /// Refuses a lock whose subnet was dissolved and its netuid registered again since it locked.
+    function _sameSubnet(Lock storage l) private view {
+        if (_registration(l.netuid) != l.registration) revert SubnetGone();
     }
 
     function _store(Lock memory l) private returns (bytes32 id) {
@@ -266,6 +291,7 @@ contract HashPayIn {
     /// The lock's alpha: its amount, or what is left on `poolHotkey` if less (stake moves can round
     /// down a rao, so the last lock out may find a rao or two short).
     function _alphaOf(Lock storage l) private view returns (uint64) {
+        _sameSubnet(l);
         uint256 held = STAKING.getStake(poolHotkey, self, l.netuid);
         // forge-lint: disable-next-line(unsafe-typecast) (held < l.amount, a uint64)
         return held < l.amount ? uint64(held) : l.amount;
