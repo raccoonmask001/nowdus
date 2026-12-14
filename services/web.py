@@ -27,6 +27,8 @@ can use services/agent.py (or its MCP server), which checks everything itself.
   GET  /api/subnets            every subnet: its symbol, Gamma on or off, ours or not (kept fresh in the background)
   GET  /api/catalog, /api/catalog/N   the services directory: subnets that sell a service for Gamma, from
                                the chain and each service's manifest (web.catalog.rpc may name another chain)
+  GET  /api/catalog/N/details  what the subnet's service publishes: its manifest whole, its price
+                               files, its OpenAPI operations, its MCP address and its llms.txt
   GET  /api/stats              recent volume, trades, miners, price improvement, settle time,
                                the epoch, and live orders
   GET  /api/estimate?...       what the pool gives now: kind=buy&netuid&chain&token&amount&want, or
@@ -48,6 +50,8 @@ can use services/agent.py (or its MCP server), which checks everything itself.
   GET  /llms.txt, /llms-full.txt   a map of the site for language models, and the same with every
                                guide after it; links are absolute, on web.public_url or the Host
   GET  /agents.md, /docs/NAME.md   the guides as Markdown
+  GET  /services.md, /services/N.md   the services directory as Markdown, for language models: every
+                               subnet taking Gamma, and one subnet whole (products, prices, API, llms.txt)
 
 Usage: web.py [--port 18100]
 """
@@ -60,6 +64,7 @@ import hashlib
 import html
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 import statistics
 import threading
 import time
@@ -69,6 +74,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl
 
 import catalog
+import catalog_md
 import estimates
 import hashlock as H
 import identity
@@ -350,8 +356,14 @@ def llms(origin: str, full: bool = False) -> bytes:
     """/llms.txt (llmstxt.org) with absolute links; with full, every guide follows it."""
     text = (WEB / "llms.txt").read_text().replace("{{origin}}", origin)
     text = text.replace("{{netuid}}", str(H.deployment().get("netuid", 2)))
+    serving = [r for r in _catalog["subnets"] if r["status"] == "serving"]
+    text = text.replace("{{services}}", "".join(
+        f"- [{catalog_md.md(r['name'], 60)}, subnet {r['netuid']}]({origin}/services/{r['netuid']}.md): "
+        f"{catalog_md.md(r.get('tagline') or r.get('description'), 160)}\n" for r in serving))
     if full:
         text += "".join(f"\n\n---\n\n{(ROOT / 'docs' / f'{n}.md').read_text().strip()}\n" for n in DOCS)
+        if _catalog_ready.is_set():
+            text += "\n\n---\n\n" + services_md(origin).decode()
     return text.encode()
 
 
@@ -473,6 +485,74 @@ def catalog_loop() -> None:
         except Exception as e:  # keep the directory we have and try again soon
             log(NAME, f"services directory failed: {e!r}")
             time.sleep(60)
+
+
+DETAILS_FILE = STATE_DIR / "web-catalog-details.json"
+_details: dict[int, dict] = {}  # netuid: catalog.details, for the subnets taking Gamma
+COINS = "USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain"
+
+
+def _read_details(row: dict) -> dict:
+    try:
+        return catalog.details(row)
+    except Exception as e:
+        return {"t": time.time(), "error": f"{type(e).__name__}"}
+
+
+def details_loop() -> None:
+    """Keeps what each subnet taking Gamma publishes (catalog.details): from the copy on disk at
+    once, then read again when older than catalog.DETAILS_EVERY_S or when its manifest moved."""
+    try:
+        _details.update({int(k): v for k, v in json.loads(DETAILS_FILE.read_text()).items()})
+    except (OSError, ValueError, AttributeError):
+        pass
+    _catalog_ready.wait()
+    while True:
+        try:
+            now, rows = time.time(), _catalog["subnets"]
+            due = [r for r in rows if r["status"] == "serving" and (
+                now - _details.get(r["netuid"], {}).get("t", 0) > catalog.DETAILS_EVERY_S
+                or _details[r["netuid"]].get("manifest_url") not in [s["manifest"] for s in r["services"]])]
+            if due:
+                with ThreadPoolExecutor(4) as ex:
+                    for r, d in zip(due, ex.map(_read_details, due)):
+                        _details[r["netuid"]] = d
+                for n in set(_details) - {r["netuid"] for r in rows if r["status"] == "serving"}:
+                    _details.pop(n, None)
+                tmp = DETAILS_FILE.with_suffix(".tmp")
+                tmp.write_text(json.dumps({str(k): v for k, v in _details.items()}))
+                tmp.replace(DETAILS_FILE)
+        except Exception as e:  # keep what we have and try again at the next pass
+            log(NAME, f"services details failed: {e!r}")
+        time.sleep(600)
+
+
+def _md_args() -> tuple:
+    return (CATALOG["name"], _catalog["t"], CATALOG["rpc"] == CONFIG["bittensor_rpc"],
+            {c["id"]: c["label"] for c in catalog.TAGS["categories"]}, COINS)
+
+
+def services_md(origin: str) -> bytes | None:
+    """/services.md: every subnet in the directory, those taking Gamma first, for language models."""
+    if not _catalog_ready.is_set():
+        return None
+    return catalog_md.index(_catalog["subnets"], _details, origin, *_md_args()).encode()
+
+
+def service_md(n: int, origin: str) -> bytes | None:
+    """/services/N.md: one subnet whole."""
+    row = next((r for r in _catalog["subnets"] if r["netuid"] == n), None)
+    return row and catalog_md.subnet(row, _details.get(n), origin, *_md_args()).encode()
+
+
+def catalog_details(m, _b):
+    if not _catalog_ready.is_set():
+        return 503, {"error": "the services directory is still loading from the chain: try again in a minute"}
+    n = int(m.group(1))
+    row = next((r for r in _catalog["subnets"] if r["netuid"] == n), None)
+    if not row:
+        return 404, {"error": f"subnet {n} has no Gamma services listed"}
+    return 200, {"source": CATALOG["name"], "t": _catalog["t"], "subnet": row, "details": _details.get(n)}
 
 
 def catalog_list(_m, _b):
@@ -796,6 +876,7 @@ ROUTES = [
     ("GET", r"/api/subnets", subnet_list),
     ("GET", r"/api/catalog", catalog_list),
     ("GET", r"/api/catalog/(\d+)", catalog_one),
+    ("GET", r"/api/catalog/(\d+)/details", catalog_details),
     ("GET", r"/api/stats", stats),
     ("GET", r"/api/estimate", estimate),
     ("GET", r"/api/holdings/(0x[0-9a-fA-F]{40})", holdings),
@@ -909,6 +990,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, (LOGOS / f"{m.group(1)}.{m.group(2)}").read_bytes(), catalog.IMAGE_TYPES[m.group(2)],
                               cache="public, max-age=86400",
                               csp="default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
+        if path == "/services.md":
+            body = services_md(self._origin())
+            if body is None:
+                return self._send(503, b"The services directory is still loading from the chain: try again in a minute.\n", "text/plain; charset=utf-8")
+            return self._send(200, body, "text/markdown; charset=utf-8")
+        m = re.fullmatch(r"/services/(\d{1,5})\.md", path)
+        if m:
+            body = service_md(int(m.group(1)), self._origin())
+            if body is None:
+                return self._send(404, f"Subnet {m.group(1)} is not in the services directory: see /services.md\n".encode(), "text/plain; charset=utf-8")
+            return self._send(200, body, "text/markdown; charset=utf-8")
         m = re.fullmatch(r"/services/(\d{1,5})", path)
         if m:
             return self._send(200, service_page(int(m.group(1)), self._origin()), html_type)
@@ -964,6 +1056,7 @@ def main() -> None:
     threading.Thread(target=score_loop, daemon=True).start()
     threading.Thread(target=subnets_loop, daemon=True).start()
     threading.Thread(target=catalog_loop, daemon=True).start()
+    threading.Thread(target=details_loop, daemon=True).start()
     threading.Thread(target=head_loop, daemon=True).start()
     if H.deployment().get("netuid") is not None:  # the subnet the pages open on, read before anyone asks
         threading.Thread(target=_refresh_subnet, args=(H.deployment()["netuid"],), daemon=True).start()

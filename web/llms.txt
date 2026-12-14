@@ -27,10 +27,16 @@ How a trade goes:
 - [Buy estimate]({{origin}}/api/estimate?kind=buy&netuid={{netuid}}&chain=base&token=USDC&amount=25&want=gamma): what the subnet's pool gives now, the price a filler must beat
 - [Sell estimate]({{origin}}/api/estimate?kind=sell&netuid={{netuid}}&asset=alpha&amount=0.01&chain=base&token=USDC): the same for a sale, in the coin
 - [Subnets]({{origin}}/api/subnets): every subnet, its symbol, and whether Gamma is on
-- [Services]({{origin}}/api/catalog): the subnets that sell a service for Gamma (inference, GPUs, confidential compute, video and more), with each one's endpoints, payment and service hotkeys
+- [Services]({{origin}}/api/catalog): the subnets that sell a service for Gamma (inference, GPUs, confidential compute, video and more), with each one's endpoints, payment and service hotkeys; `/api/catalog/N/details` adds what the service publishes: its manifest, price files, OpenAPI operations and llms.txt
 - [Live orders]({{origin}}/api/orders): the open orders at the gateway, and those that ended in the last minute
 - [Holdings]({{origin}}/api/holdings/0xADDRESS): an address's coins on each chain, its TAO, and its alpha by subnet and hotkey
 
+## Services paid with Gamma
+
+The subnets that sell a service for Gamma: inference, GPUs, sandboxes, search, video and more. Each page has the service's products, its price files, its API's operations, its models, how to pay it, and its own llms.txt.
+
+- [All services]({{origin}}/services.md): every subnet taking Gamma now, by category, with what each sells and where its prices are
+{{services}}
 ## Optional
 
 - [Running a miner]({{origin}}/docs/miners.md): fill orders with your own money and earn weight

@@ -102,6 +102,8 @@ Helpers for planning a trade:
 | `GET /api/holdings/0xADDRESS` | coins on each chain, TAO, and alpha by subnet and hotkey |
 | `GET /api/subnet/N` | whether Gamma is on, and the owner's hotkey |
 | `GET /api/catalog`, `GET /api/catalog/N` | the services directory: subnets that sell a service for Gamma, each with its manifest's endpoints, how it takes payment, its service hotkeys, and whether the manifest names the hotkey the chain lists (`verified`) |
+| `GET /api/catalog/N/details` | what that subnet's service publishes, read every few hours: its manifest whole, its price files, its OpenAPI operations, its MCP address and its llms.txt |
+| `GET /services.md`, `GET /services/N.md` | the same directory as Markdown: every subnet taking Gamma by category, and one subnet whole, with how to pay it |
 | `GET /api/subnet/N/validators` | the subnet's validators by estimated yield for their stakers, best first: name, hotkey, take, stake (the first is where alpha goes when a buy names no hotkey) |
 | `POST /api/faucet` `{"address"}` | local test coins, on the local stack only (`scripts/stack.py`) |
 
