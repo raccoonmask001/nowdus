@@ -63,8 +63,7 @@ function features(r) {
 }
 
 function buyButton(r, data, cls = "btn-sm", page = false) {
-  if (!data.tradable) return page ? "" : `<a class="btn btn-secondary ${cls}" href="/services/${r.netuid}">Details</a>`;
-  if (r.status !== "serving") return "";
+  if (!data.tradable || r.status !== "serving") return "";
   return `<a class="btn btn-primary ${cls}" href="/trade?mode=buy&want=gamma&netuid=${r.netuid}">Buy Gamma</a>`;
 }
 
@@ -171,25 +170,32 @@ function renderActive() {
   $("#svc-active").innerHTML = chips.length ? chips.join("") + `<button type="button" class="f-clear" data-reset>Clear all</button>` : "";
 }
 
+// one grey line of facts: what it is, how many models, which SDKs it takes; the rest is on its page
+function line(r) {
+  const cats = r.categories.map(label);
+  const sdk = [r.openai && "OpenAI SDK", r.anthropic && "Anthropic SDK", r.mcp && "MCP"].filter(Boolean);
+  const bits = [
+    r.status === "serving" ? "" : `<span class="svc-state${r.status === "not_accepting" ? " warn" : ""}">${esc((STATUS[r.status] || STATUS.no_service)[1])}</span>`,
+    cats.length ? `${icon(CAT_ICON[r.categories[0]] || "layers")}${esc(cats.join(", "))}` : "",
+    r.models.length ? `${r.models.length} ${r.models.length === 1 ? "model" : "models"}` : "",
+    sdk.join(", "),
+  ].filter(Boolean);
+  return bits.length ? `<p class="svc-line">${bits.join('<span class="sep" aria-hidden="true"> · </span>')}</p>` : "";
+}
+
 function card(r) {
-  const tags = r.categories.map(catTag).join("")
-    + (r.models.length ? `<span class="tag model">${r.models.length} ${r.models.length === 1 ? "model" : "models"}</span>` : "")
-    + features(r).map((f) => `<span class="tag">${esc(f)}</span>`).join("");
   const hits = modelHits(r);
   const hit = hits.length ? `<div class="svc-hit">${icon("search")}<span>${hits.slice(0, 3).map((m) => `<code>${esc(m)}</code>`).join(" ")}${hits.length > 3 ? ` and ${hits.length - 3} more` : ""}</span></div>` : "";
-  const links = [siteLink(r),
-    ext(r.services?.find((s) => s.links?.docs)?.links.docs, `${icon("book")}<span>Docs</span>`, "svc-link more"),
-    ext(r.services?.find((s) => s.links?.pricing)?.links.pricing, `${icon("zap")}<span>Pricing</span>`, "svc-link more")].join("");
+  const act = buyButton(r, data) + siteLink(r);
   return `<article class="svc-card${r.status === "serving" ? "" : " off"}"><div class="svc-in">
     ${avatar(r)}
     <div class="svc-body">
-      <div class="svc-title"><a href="/services/${r.netuid}">${esc(r.name)}</a><span class="svc-sn">SN ${r.netuid}</span>${verified(r)}${r.status === "serving" ? "" : statusPill(r.status)}</div>
-      ${r.tagline ? `<div class="svc-tagline">${esc(r.tagline)}</div>` : ""}
-      <p class="svc-desc">${esc(r.description || r.about || "This subnet has published no description.")}</p>
+      <div class="svc-title"><a href="/services/${r.netuid}">${esc(r.name)}</a><span class="svc-sn">SN ${r.netuid}</span>${verified(r)}</div>
+      <div class="svc-tagline">${esc(r.tagline || r.about || "No description yet")}</div>
+      ${line(r)}
       ${hit}
-      ${tags ? `<div class="svc-tags">${tags}</div>` : ""}
     </div>
-    <div class="svc-act">${buyButton(r, data)}${links ? `<div class="svc-links">${links}</div>` : ""}</div>
+    ${act ? `<div class="svc-act">${act}</div>` : ""}
   </div></article>`;
 }
 
@@ -199,7 +205,10 @@ function render() {
   const rows = sorted(data.subnets.filter((r) => passes(r)));
   const serving = rows.filter((r) => r.status === "serving").length;
   $("#svc-count").textContent = `${rows.length} ${rows.length === 1 ? "subnet" : "subnets"}${rows.length ? `, ${serving} taking Gamma now` : ""}`;
-  $("#svc-list").innerHTML = rows.length ? rows.map(card).join("")
+  // sorted by availability, the subnets not taking Gamma yet sit under their own heading
+  const first = S.sort === "serving" ? rows.findIndex((r) => r.status !== "serving") : -1;
+  const head = first > 0 ? `<h2 class="svc-group">Not taking Gamma yet<span>${rows.length - first}</span></h2>` : "";
+  $("#svc-list").innerHTML = rows.length ? rows.map((r, i) => (i === first ? head : "") + card(r)).join("")
     : `<div class="empty">${icon("search")}<div>Nothing matches these filters.</div><button class="btn btn-secondary btn-sm" type="button" data-reset style="margin-top:14px">Clear all filters</button></div>`;
   $("#svc-apply").textContent = `Show ${rows.length} ${rows.length === 1 ? "result" : "results"}`;
   writeUrl();
@@ -237,12 +246,8 @@ async function directory() {
   setView(saved);
   logoFallback($("#svc-list"));
   data = await load("/api/catalog", () => { $("#svc-count").textContent = "The directory is loading from the chain. The first read takes about two minutes…"; });
-  $("#s-subnets").textContent = data.subnets.length;
-  $("#s-serving").textContent = data.subnets.filter((r) => r.status === "serving").length;
-  $("#svc-source").textContent = `From ${data.source} · read ${ago(data.t)}`;
-  if (!data.tradable) {
-    $("#svc-note").innerHTML = `<div class="notice info">${icon("info")}<div>Listed live from ${esc(data.source)}. This site trades on a test network, where these subnets do not exist, so Buy is off here.</div></div>`;
-  }
+  $("#svc-source").textContent = `From ${data.source} · read ${ago(data.t)}${data.tradable ? "" : " · Buy opens on mainnet"}`;
+  if (!data.tradable) $("#svc-source").title = "This site trades on a test network, where these subnets do not exist, so Buy is off here.";
   render();
 
   let typing;
