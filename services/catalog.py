@@ -438,7 +438,8 @@ def subnet_entry(evm: Evm, netuid: int, logos: Path | None = None) -> dict:
     svcs = [read_manifest(netuid, hk, url) for hk, url in services(evm, netuid)[:6]]
     ok = [s for s in svcs if s["ok"]]
     main = next((s for s in ok if s["gamma"]), ok[0] if ok else None)
-    cats = next((s["categories"] for s in ok if s["categories"]), None) or TAGS["subnets"].get(str(netuid), [])
+    own = next((s["categories"] for s in ok if s["categories"]), None)
+    cats = own or TAGS["subnets"].get(str(netuid), [])
     names: list[str] = []
     if main and main.get("models_url") and set(cats) & MODEL_CATEGORIES:
         try:
@@ -449,7 +450,7 @@ def subnet_entry(evm: Evm, netuid: int, logos: Path | None = None) -> dict:
     tagline = ((main or {}).get("tagline") or TAGS.get("taglines", {}).get(str(netuid))
                or (about if len(about) <= 70 else ""))
     return {"netuid": netuid, "name": _text(ident.get("name"), 60) or (main or {}).get("name") or f"Subnet {netuid}",
-            "tagline": tagline,
+            "tagline": tagline, "own_tags": bool(own), "own_tagline": bool((main or {}).get("tagline")),
             "service": (main or {}).get("name", ""),
             "about": _text(ident.get("description"), 300),
             "description": (main or {}).get("description") or _text(ident.get("description"), 600),
@@ -463,6 +464,17 @@ def subnet_entry(evm: Evm, netuid: int, logos: Path | None = None) -> dict:
             "keys": any(s.get("keys") for s in ok), "x402": any(s.get("x402") for s in ok),
             "signature": next((s["signature"] for s in ok if s.get("signature")), ""),
             "services": svcs}
+
+
+def retag(row: dict) -> dict:
+    """Our categories and tagline on a row read earlier, where the service gave none of its own:
+    a change to config/catalog.json shows at once, without waiting for the chain."""
+    n = str(row["netuid"])
+    if not row.get("own_tags"):
+        row["categories"] = [c for c in TAGS["subnets"].get(n, []) if c in CATEGORY_IDS]
+    if not row.get("own_tagline") and TAGS.get("taglines", {}).get(n):
+        row["tagline"] = TAGS["taglines"][n]
+    return row
 
 
 def read(evm: Evm, logos: Path | None = None) -> list[dict]:

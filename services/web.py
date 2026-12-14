@@ -469,7 +469,7 @@ def catalog_loop() -> None:
     trades on (web.catalog.rpc): a testnet site can list the mainnet services."""
     try:
         saved = json.loads(CATALOG_FILE.read_text())
-        _catalog.update(t=saved["t"], subnets=saved["subnets"])
+        _catalog.update(t=saved["t"], subnets=[catalog.retag(r) for r in saved["subnets"]])
         _catalog_ready.set()
     except (OSError, ValueError, KeyError):
         pass
