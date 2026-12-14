@@ -21,8 +21,9 @@
     </aside>
     <div class="svc-main">
       <div class="svc-bar">
-        <label class="search"><span class="sr">Search services</span>{{icon:search}}<input class="input" id="svc-q" type="search" placeholder="Search services or a subnet number" autocomplete="off" spellcheck="false"></label>
+        <label class="search"><span class="sr">Search services</span>{{icon:search}}<input class="input" id="svc-q" type="search" placeholder="Search services, models or subnets" autocomplete="off" spellcheck="false" aria-keyshortcuts="/"><kbd class="kbd" aria-hidden="true">/</kbd></label>
         <button class="btn btn-secondary svc-filter-btn" type="button" id="svc-filters" aria-controls="svc-side" aria-expanded="false">{{icon:sliders}}Filters<span class="f-count" id="svc-fcount" hidden></span></button>
+        <div class="seg seg-sm svc-view" role="group" aria-label="Layout"><button type="button" data-view="list" aria-pressed="true" aria-label="List" title="List">{{icon:list}}</button><button type="button" data-view="grid" aria-pressed="false" aria-label="Grid" title="Grid">{{icon:grid}}</button></div>
         <label class="svc-sort"><span class="sr">Sort</span>
           <select class="input" id="svc-sort">
             <option value="serving">Available first</option>
@@ -36,10 +37,10 @@
       <div class="svc-active" id="svc-active"></div>
       <div id="svc-note"></div>
       <div class="svc-list" id="svc-list">
-        <div class="svc-card sk"><span class="svc-av skeleton"></span><div><span class="skeleton">Service name here</span><p class="svc-desc"><span class="skeleton">A short description of what the subnet sells for Gamma</span></p></div></div>
-        <div class="svc-card sk"><span class="svc-av skeleton"></span><div><span class="skeleton">Service name here</span><p class="svc-desc"><span class="skeleton">A short description of what the subnet sells for Gamma</span></p></div></div>
-        <div class="svc-card sk"><span class="svc-av skeleton"></span><div><span class="skeleton">Service name here</span><p class="svc-desc"><span class="skeleton">A short description of what the subnet sells for Gamma</span></p></div></div>
-        <div class="svc-card sk"><span class="svc-av skeleton"></span><div><span class="skeleton">Service name here</span><p class="svc-desc"><span class="skeleton">A short description of what the subnet sells for Gamma</span></p></div></div>
+        <div class="svc-card sk"><div class="svc-in"><span class="svc-av skeleton"></span><div class="svc-body"><span class="skeleton">Service name here</span><div class="svc-tagline"><span class="skeleton">What it does, in a line</span></div><p class="svc-desc"><span class="skeleton">A short description of what the subnet sells for Gamma</span></p></div></div></div>
+        <div class="svc-card sk"><div class="svc-in"><span class="svc-av skeleton"></span><div class="svc-body"><span class="skeleton">Service name here</span><div class="svc-tagline"><span class="skeleton">What it does, in a line</span></div><p class="svc-desc"><span class="skeleton">A short description of what the subnet sells for Gamma</span></p></div></div></div>
+        <div class="svc-card sk"><div class="svc-in"><span class="svc-av skeleton"></span><div class="svc-body"><span class="skeleton">Service name here</span><div class="svc-tagline"><span class="skeleton">What it does, in a line</span></div><p class="svc-desc"><span class="skeleton">A short description of what the subnet sells for Gamma</span></p></div></div></div>
+        <div class="svc-card sk"><div class="svc-in"><span class="svc-av skeleton"></span><div class="svc-body"><span class="skeleton">Service name here</span><div class="svc-tagline"><span class="skeleton">What it does, in a line</span></div><p class="svc-desc"><span class="skeleton">A short description of what the subnet sells for Gamma</span></p></div></div></div>
       </div>
       <div class="svc-how">
         <h2>How paying with Gamma works</h2>

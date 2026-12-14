@@ -1,6 +1,6 @@
 // The services directory: the subnets that sell a service for Gamma, filtered like a catalog, and
 // one page for each. Every text in it comes from a subnet's manifest or identity, so it is
-// escaped, and only https links are followed.
+// escaped, and only https links are followed. Logos are this site's own checked copies.
 import { $, $$, api, copy, esc, icon, short } from "/assets/site.js";
 
 const WORKS = [["openai", "OpenAI SDK"], ["anthropic", "Anthropic SDK"], ["mcp", "MCP server"], ["openapi", "OpenAPI spec"]];
@@ -11,10 +11,18 @@ const STATUS = {
 };
 const ORDER = { serving: 0, not_accepting: 1, no_manifest: 2, no_service: 3 };
 const VERIFIED = "The service's manifest names the hotkey the chain lists for it";
+// a picture for each category, so a list can be read at a glance
+const CAT_ICON = {
+  inference: "chat", compute: "cpu", tee: "shield", sandbox: "terminal", media: "film", search: "search",
+  storage: "layers", network: "globe", coding: "code", agents: "bot", forecasting: "trend", training: "activity",
+  robotics: "robot", alignment: "scale",
+};
+const VIEW = "nowdus.services.view";
 
 const https = (u) => (typeof u === "string" && u.startsWith("https://") ? u : null);
 const ext = (u, label, cls = "", aria = "") => (https(u)
   ? `<a class="${cls}" href="${esc(u)}" target="_blank" rel="noopener noreferrer nofollow"${aria ? ` aria-label="${esc(aria)}"` : ""}>${label}</a>` : "");
+const domain = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
 const has = (r, g, v) => (g === "cat" ? r.categories.includes(v)
   : g === "works" ? !!r[v]
   : g === "pay" ? (v === "btauth" ? r.signature === "btauth/1" : !!r[v])
@@ -25,13 +33,29 @@ function initials(name) {
   return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || "?").slice(0, 2)).toUpperCase();
 }
 
-function avatar(r, cls = "svc-av") {
+function monogram(r, cls = "svc-av") {
   const h = (r.netuid * 137) % 360;
   return `<span class="${cls}" style="background:hsl(${h} 70% 94%);color:hsl(${h} 55% 30%)" aria-hidden="true">${esc(initials(r.name))}</span>`;
 }
 
+function avatar(r, cls = "svc-av") {
+  if (!r.logo || !r.logo.startsWith("/logos/")) return monogram(r, cls);
+  return `<span class="${cls} has-logo" data-netuid="${r.netuid}" data-name="${esc(r.name)}"><img src="${esc(r.logo)}" alt="" width="64" height="64" loading="lazy" decoding="async"></span>`;
+}
+
+// a logo that fails to load gives way to the subnet's initials (error events do not bubble, so
+// one listener catches them on the way down)
+function logoFallback(root) {
+  root.addEventListener("error", (e) => {
+    const box = e.target.closest?.(".has-logo");
+    if (e.target.tagName !== "IMG" || !box) return;
+    box.outerHTML = monogram({ netuid: Number(box.dataset.netuid), name: box.dataset.name }, box.className.replace(" has-logo", ""));
+  }, true);
+}
+
 const verified = (r) => (r.verified ? `<span class="svc-ver" title="${VERIFIED}">${icon("check")}<span class="sr">Verified</span></span>` : "");
 const statusPill = (s) => { const [k, t] = STATUS[s] || STATUS.no_service; return `<span class="pill ${k}">${t}</span>`; };
+const catTag = (c) => `<span class="tag cat">${icon(CAT_ICON[c] || "layers")}${esc(label(c))}</span>`;
 
 function features(r) {
   return [r.openai && "OpenAI-compatible", r.anthropic && "Anthropic-compatible", r.mcp && "MCP", r.openapi && "OpenAPI",
@@ -43,6 +67,9 @@ function buyButton(r, data, cls = "btn-sm", page = false) {
   if (r.status !== "serving") return "";
   return `<a class="btn btn-primary ${cls}" href="/trade?mode=buy&want=gamma&netuid=${r.netuid}">Buy Gamma</a>`;
 }
+
+const siteLink = (r, cls = "svc-link site") => (r.website
+  ? ext(r.website, `${icon("globe")}<span>${esc(domain(r.website))}</span>${icon("external", "ext")}`, cls, `Open ${domain(r.website)} in a new tab`) : "");
 
 function ago(t) {
   const s = Date.now() / 1000 - t;
@@ -64,6 +91,7 @@ async function load(path, onWait) {
 const S = { q: "", cat: new Set(), works: new Set(), pay: new Set(), only: new Set(), sort: "serving" };
 let data = null;
 const label = (id) => data.categories.find((c) => c.id === id)?.label || id;
+const words = () => S.q.toLowerCase().split(/\s+/).filter(Boolean);
 
 function readUrl() {
   const p = new URLSearchParams(location.search);
@@ -81,11 +109,15 @@ function writeUrl() {
   history.replaceState(null, "", q ? `?${q}` : location.pathname);
 }
 
+// the models a search names: a subnet found by its models says which ones
+const modelHits = (r) => (words().length ? r.models.filter((m) => words().some((w) => m.toLowerCase().includes(w))) : []);
+
 function matchQ(r) {
-  const words = S.q.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return true;
-  const hay = `${r.name} ${r.service} ${r.description} ${r.about} sn${r.netuid} sn ${r.netuid} ${r.categories.map(label).join(" ")} ${features(r).join(" ")}`.toLowerCase();
-  return words.every((w) => hay.includes(w) || String(r.netuid) === w);
+  const ws = words();
+  if (!ws.length) return true;
+  const hay = `${r.name} ${r.tagline} ${r.service} ${r.description} ${r.about} ${domain(r.website || "")} sn${r.netuid} sn ${r.netuid} `
+    + `${r.categories.map(label).join(" ")} ${features(r).join(" ")} ${r.models.join(" ")}`.toLowerCase();
+  return ws.every((w) => hay.includes(w) || String(r.netuid) === w);
 }
 
 // a row passes every group but `skip`; counts in a group are made that way, so each option says
@@ -106,25 +138,25 @@ function sorted(rows) {
   return rows.slice().sort(by);
 }
 
-function option(g, v, text, n) {
+function option(g, v, text, n, ico = "") {
   const on = S[g].has(v);
   return `<label class="f-opt${!n && !on ? " none" : ""}"><input type="checkbox" data-g="${g}" value="${esc(v)}"${on ? " checked" : ""}>
-    <span>${esc(text)}</span><span class="n">${n}</span></label>`;
+    <span>${ico ? icon(ico, "f-ico") : ""}${esc(text)}</span><span class="n">${n}</span></label>`;
 }
 
 function renderSide() {
   const count = (g, v) => data.subnets.filter((r) => passes(r, g) && has(r, g, v)).length;
-  const group = (title, g, opts) => `<div class="f-group"><h2 class="side-h">${title}</h2>${opts.map(([v, t]) => option(g, v, t, count(g, v))).join("")}</div>`;
+  const group = (title, g, opts) => `<div class="f-group"><h2 class="side-h">${title}</h2>${opts.map(([v, t, i]) => option(g, v, t, count(g, v), i)).join("")}</div>`;
   const any = ["cat", "works", "pay", "only"].some((g) => S[g].size) || S.q;
   $("#svc-groups").innerHTML =
     group("Availability", "only", [["serving", "Taking Gamma now"]])
-    + group("Category", "cat", data.categories.map((c) => [c.id, c.label]))
+    + group("Category", "cat", data.categories.map((c) => [c.id, c.label, CAT_ICON[c.id]]))
     + group("Works with", "works", WORKS)
     + group("Paying", "pay", PAY)
     + (any ? `<button class="f-reset" type="button" data-reset>Clear all filters</button>` : "");
   $("#svc-quick").innerHTML = `<button type="button" data-quick=""${S.cat.size ? "" : ' class="on"'}>All</button>`
     + data.categories.filter((c) => data.subnets.some((r) => r.categories.includes(c.id)))
-      .map((c) => `<button type="button" data-quick="${c.id}"${S.cat.has(c.id) ? ' class="on"' : ""}>${esc(c.label)}</button>`).join("");
+      .map((c) => `<button type="button" data-quick="${c.id}"${S.cat.has(c.id) ? ' class="on"' : ""}>${icon(CAT_ICON[c.id] || "layers")}${esc(c.label)}</button>`).join("");
   const n = ["cat", "works", "pay", "only"].reduce((s, g) => s + S[g].size, 0);
   $("#svc-fcount").hidden = !n;
   $("#svc-fcount").textContent = n;
@@ -140,21 +172,25 @@ function renderActive() {
 }
 
 function card(r) {
-  const tags = r.categories.map((c) => `<span class="tag cat">${esc(label(c))}</span>`).join("")
+  const tags = r.categories.map(catTag).join("")
+    + (r.models.length ? `<span class="tag model">${r.models.length} ${r.models.length === 1 ? "model" : "models"}</span>` : "")
     + features(r).map((f) => `<span class="tag">${esc(f)}</span>`).join("");
-  const svc = r.service && r.service.toLowerCase() !== r.name.toLowerCase() ? `<span class="svc-svc">${esc(r.service)}</span>` : "";
-  const links = [ext(r.services?.find((s) => s.links?.docs)?.links.docs, `${icon("book")}<span>Docs</span>`, "svc-link"),
-    ext(r.services?.find((s) => s.links?.pricing)?.links.pricing, `${icon("zap")}<span>Pricing</span>`, "svc-link")].join("");
-  return `<article class="svc-card${r.status === "serving" ? "" : " off"}">
+  const hits = modelHits(r);
+  const hit = hits.length ? `<div class="svc-hit">${icon("search")}<span>${hits.slice(0, 3).map((m) => `<code>${esc(m)}</code>`).join(" ")}${hits.length > 3 ? ` and ${hits.length - 3} more` : ""}</span></div>` : "";
+  const links = [siteLink(r),
+    ext(r.services?.find((s) => s.links?.docs)?.links.docs, `${icon("book")}<span>Docs</span>`, "svc-link more"),
+    ext(r.services?.find((s) => s.links?.pricing)?.links.pricing, `${icon("zap")}<span>Pricing</span>`, "svc-link more")].join("");
+  return `<article class="svc-card${r.status === "serving" ? "" : " off"}"><div class="svc-in">
     ${avatar(r)}
     <div class="svc-body">
       <div class="svc-title"><a href="/services/${r.netuid}">${esc(r.name)}</a><span class="svc-sn">SN ${r.netuid}</span>${verified(r)}${r.status === "serving" ? "" : statusPill(r.status)}</div>
-      ${svc}
+      ${r.tagline ? `<div class="svc-tagline">${esc(r.tagline)}</div>` : ""}
       <p class="svc-desc">${esc(r.description || r.about || "This subnet has published no description.")}</p>
+      ${hit}
       ${tags ? `<div class="svc-tags">${tags}</div>` : ""}
     </div>
     <div class="svc-act">${buyButton(r, data)}${links ? `<div class="svc-links">${links}</div>` : ""}</div>
-  </article>`;
+  </div></article>`;
 }
 
 function render() {
@@ -185,10 +221,21 @@ function sheet(open) {
   else if (document.activeElement && $("#svc-side").contains(document.activeElement)) $("#svc-filters").focus({ preventScroll: true });
 }
 
+function setView(v) {
+  const grid = v === "grid";
+  $("#svc-list").classList.toggle("grid", grid);
+  for (const b of $$("[data-view]")) b.setAttribute("aria-pressed", String(b.dataset.view === v));
+  try { localStorage.setItem(VIEW, v); } catch { /* private mode */ }
+}
+
 async function directory() {
   readUrl();
   $("#svc-q").value = S.q;
   $("#svc-sort").value = S.sort;
+  let saved = "list";
+  try { saved = localStorage.getItem(VIEW) || "list"; } catch { /* private mode */ }
+  setView(saved);
+  logoFallback($("#svc-list"));
   data = await load("/api/catalog", () => { $("#svc-count").textContent = "The directory is loading from the chain. The first read takes about two minutes…"; });
   $("#s-subnets").textContent = data.subnets.length;
   $("#s-serving").textContent = data.subnets.filter((r) => r.status === "serving").length;
@@ -209,6 +256,8 @@ async function directory() {
   });
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-reset]")) return reset();
+    const v = e.target.closest("[data-view]");
+    if (v) return setView(v.dataset.view);
     const chip = e.target.closest(".f-chip");
     if (chip) { S[chip.dataset.g].delete(chip.dataset.v); return render(); }
     const q = e.target.closest("[data-quick]");
@@ -216,7 +265,7 @@ async function directory() {
       S.cat.clear();
       if (q.dataset.quick) S.cat.add(q.dataset.quick);
       render();
-      q.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+      $(`[data-quick="${q.dataset.quick}"]`)?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
     }
   });
   $("#svc-filters").addEventListener("click", () => sheet(true));
@@ -224,7 +273,14 @@ async function directory() {
   $("#svc-apply").addEventListener("click", () => sheet(false));
   $("#svc-reset2").addEventListener("click", reset);
   $("#svc-scrim").addEventListener("click", () => sheet(false));
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#svc-side").classList.contains("open")) sheet(false); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("#svc-side").classList.contains("open")) sheet(false);
+    // "/" jumps to the search, as on most catalogs, unless one is typing somewhere already
+    if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest("input, textarea, select, [contenteditable]")) {
+      e.preventDefault();
+      $("#svc-q").focus();
+    }
+  });
   matchMedia("(min-width: 901px)").addEventListener("change", (m) => { if (m.matches) sheet(false); });
 }
 
@@ -251,20 +307,31 @@ function steps(r, d) {
   </ol>`;
 }
 
+function modelList(r) {
+  if (!r.models.length) return "";
+  const pricing = r.services.find((s) => s.links?.pricing)?.links.pricing;
+  const chips = r.models.map((m) => `<li><code>${esc(m)}</code></li>`).join("");
+  return `<div class="svd-sec"><div class="svd-sec-head"><h2>Models <span class="mute">${r.models.length}</span></h2>${pricing ? ext(pricing, `Prices${icon("external")}`, "link") : ""}</div>
+    ${r.models.length > 12 ? `<label class="search"><span class="sr">Filter models</span>${icon("search")}<input class="input" id="svd-mq" type="search" placeholder="Filter ${r.models.length} models" autocomplete="off" spellcheck="false"></label>` : ""}
+    <ul class="models${r.models.length > 24 ? " folded" : ""}" id="svd-models">${chips}</ul>
+    ${r.models.length > 24 ? `<button class="btn btn-ghost btn-sm" type="button" id="svd-mall">Show all ${r.models.length}</button>` : ""}
+    <p class="mute small">As the service lists them; read its prices before you buy.</p></div>`;
+}
+
 function facts(r) {
   const row = (k, v) => (v ? `<div class="fact"><dt>${k}</dt><dd>${v}</dd></div>` : "");
   const links = new Map();
   for (const s of r.services) for (const [k, u] of Object.entries(s.links || {})) if (https(u) && !links.has(k)) links.set(k, u);
   const names = { docs: "Docs", pricing: "Pricing", terms: "Terms", console: "Console" };
   const linkList = [...links].map(([k, u]) => ext(u, `${esc(names[k] || k)}${icon("external")}`, "fact-link"))
-    .concat(r.website ? [ext(r.website, `Website${icon("external")}`, "fact-link")] : [])
     .concat(r.github ? [ext(r.github, `GitHub${icon("external")}`, "fact-link")] : []).join("");
   const hks = r.services.map((s) => `<span class="hk"><code>${esc(short(s.hotkey, 6))}</code><button class="icon-btn" type="button" data-copy="${esc(s.hotkey)}" aria-label="Copy hotkey">${icon("copy")}</button>${s.verified ? `<span class="svc-ver" title="${VERIFIED}">${icon("check")}</span>` : ""}</span>`).join("");
   const manifests = r.services.map((s) => ext(s.manifest, `Manifest${icon("external")}`, "fact-link")).join("");
   return `<div class="card card-pad facts"><dl>
+    ${row("Website", r.website ? ext(r.website, `${esc(domain(r.website))}${icon("external")}`, "fact-link") : "")}
     ${row("Subnet", `SN ${r.netuid}`)}
     ${row("Status", statusPill(r.status))}
-    ${row("Category", r.categories.map((c) => `<span class="tag cat">${esc(label(c))}</span>`).join(" "))}
+    ${row("Category", r.categories.map(catTag).join(" "))}
     ${row("Works with", features(r).map((f) => `<span class="tag">${esc(f)}</span>`).join(" "))}
     ${row("Payment", r.signature ? `Gamma, ${esc(r.signature)}${r.x402 ? ", x402" : ""}` : r.x402 ? "x402" : "")}
     ${row(r.services.length > 1 ? "Service hotkeys" : "Service hotkey", hks)}
@@ -285,10 +352,13 @@ async function subnet() {
   }
   data = d;
   const r = d.subnet;
+  logoFallback($("#svd"));
   $("#svd-av").outerHTML = avatar(r, "svc-av svd-av");
   $("#svd-name").textContent = r.name;
-  $("#svd-sub").innerHTML = `<span class="svc-sn">SN ${r.netuid}</span>${statusPill(r.status)}${r.verified ? `<span class="pill info plain" title="${VERIFIED}">${icon("check")}Verified publisher</span>` : ""}${r.service && r.service.toLowerCase() !== r.name.toLowerCase() ? `<span class="mute">${esc(r.service)}</span>` : ""}`;
-  $("#svd-cta").innerHTML = buyButton(r, d, "", true) + ext(r.website, `Website${icon("external")}`, "btn btn-secondary");
+  $("#svd-tagline").textContent = r.tagline || "";
+  $("#svd-sub").innerHTML = `<span class="svc-sn">SN ${r.netuid}</span>${statusPill(r.status)}${r.verified ? `<span class="pill info plain" title="${VERIFIED}">${icon("check")}Verified publisher</span>` : ""}${r.categories.map(catTag).join("")}`;
+  $("#svd-cta").innerHTML = buyButton(r, d, "", true)
+    + (r.website ? ext(r.website, `Open ${esc(domain(r.website))}${icon("external")}`, `btn ${d.tradable && r.status === "serving" ? "btn-secondary" : "btn-primary"}`) : "");
   const ok = r.services.filter((s) => s.ok);
   const eps = ok.flatMap((s) => s.endpoints || []);
   const warn = r.status === "not_accepting"
@@ -299,10 +369,11 @@ async function subnet() {
     <div class="svd-sec">
       ${warn}
       <p class="svd-lede">${esc(r.description || r.about || none)}</p>
-      ${r.about && r.about !== r.description ? `<p class="svd-about"><span class="mute">On chain, the subnet describes itself as:</span> ${esc(r.about)}</p>` : ""}
+      ${r.about && r.about !== r.description && r.about !== r.tagline ? `<p class="svd-about"><span class="mute">On chain, the subnet describes itself as:</span> ${esc(r.about)}</p>` : ""}
       ${none && (r.description || r.about) ? `<p class="mute">${none}</p>` : ""}
     </div>
     ${r.status === "serving" ? `<div class="svd-sec"><h2>Pay with Gamma</h2>${steps(r, d)}</div>` : ""}
+    ${modelList(r)}
     ${eps.length ? `<div class="svd-sec"><h2>What you can call</h2>${eps.map(endpoint).join("")}</div>` : ""}
     ${!d.tradable ? `<div class="notice info">${icon("info")}<div>Read live from ${esc(d.source)}. This site trades on a test network, where this subnet does not exist, so Buy is off here.</div></div>` : ""}`;
   $("#svd-side").innerHTML = facts(r);
@@ -310,6 +381,16 @@ async function subnet() {
     $("#svd-bar").innerHTML = `<div><b>${esc(r.name)}</b><span class="mute">SN ${r.netuid}</span></div>${buyButton(r, d, "", true)}`;
     $("#svd-bar").hidden = false;
   }
+  $("#svd-mq")?.addEventListener("input", (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    $("#svd-models").classList.toggle("folded", !q && !$("#svd-models").dataset.all);
+    for (const li of $$("#svd-models li")) li.hidden = !!q && !li.textContent.toLowerCase().includes(q);
+  });
+  $("#svd-mall")?.addEventListener("click", (e) => {
+    $("#svd-models").classList.remove("folded");
+    $("#svd-models").dataset.all = "1";
+    e.currentTarget.remove();
+  });
   document.addEventListener("click", (e) => {
     const c = e.target.closest("[data-copy]");
     if (c) copy(c.dataset.copy, "Copied");
