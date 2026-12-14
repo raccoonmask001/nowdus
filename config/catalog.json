@@ -33,7 +33,7 @@
     "53": "Verified inference for open models, and video generation",
     "58": "Robot data and robot policies",
     "64": "Serverless AI inference",
-    "75": "Storage, S3, confidential VMs and sandboxes",
+    "75": "Storage, S3, a Hugging Face-compatible model hub and confidential VMs",
     "76": "Coding tasks, paid per accepted result",
     "80": "Open robotics models",
     "81": "Verified evaluations of model checkpoints",
