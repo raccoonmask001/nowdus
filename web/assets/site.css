@@ -807,10 +807,9 @@ body[data-page="trade"] main { background: var(--soft); }
 .svc-line .sep { color: var(--faint); }
 .svc-state { color: var(--ink-2); font-weight: 550; }
 .svc-state.warn { color: var(--warn); }
+.svc-state.good { color: var(--good); }
 .svc-group { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 22px 0 4px; font-size: 13.5px; font-weight: 600; color: var(--ink-2); letter-spacing: 0; }
 .svc-group span { font: 500 12px var(--mono); color: var(--mute); background: var(--soft-2); padding: 1px 7px; border-radius: 6px; }
-.tag.cat { display: inline-flex; align-items: center; gap: 5px; background: var(--blue-soft); color: var(--blue-2); }
-.tag.cat svg { width: 13px; height: 13px; }
 .svc-hit { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; font-size: 13px; color: var(--ink-2); }
 .svc-hit svg { width: 14px; height: 14px; flex: none; margin-top: 2px; color: var(--blue); }
 .svc-hit > span { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-width: 0; }
@@ -879,16 +878,19 @@ body[data-page="trade"] main { background: var(--soft); }
 .models.folded li:nth-child(n+25) { display: none; }
 .models + .btn { margin-top: 10px; }
 .svd-sec > .small { margin-top: 12px; }
-.svd-sub { margin-top: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
-.svd-sub .pill svg { width: 12px; height: 12px; stroke-width: 3; }
+.svd-sub { margin-top: 10px; display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; font-size: 14px; color: var(--mute); }
+.svd-sub svg { display: inline-block; width: 14px; height: 14px; vertical-align: -2px; margin-right: 5px; }
+.svd-sub .sep { color: var(--faint); }
+.svd-title h1 .svc-ver { width: 24px; height: 24px; margin-left: 10px; vertical-align: 4px; }
+.svd-title h1 .svc-ver svg { width: 14px; height: 14px; }
 .svd-cta { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
-.svd-cta svg, .fact-link svg { width: 14px; height: 14px; }
+.svd-cta svg { width: 14px; height: 14px; }
 .svd-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 48px; padding-top: 36px; padding-bottom: 96px; align-items: start; }
 .svd-sec + .svd-sec { margin-top: 40px; }
 .svd-sec h2 { font-size: 20px; margin-bottom: 16px; }
 .svd-sec .notice { margin: 0 0 16px; }
 .svd-lede { margin: 0; font-size: 18px; line-height: 1.6; color: var(--ink); max-width: 66ch; }
-.svd-about { margin: 14px 0 0; font-size: 15px; line-height: 1.55; color: var(--ink-2); }
+.svd-source { margin: 40px 0 0; font-size: 13px; color: var(--mute); }
 .svd-main > .notice { margin-top: 32px; }
 .svd-sec .svc-steps { grid-template-columns: 1fr; gap: 18px; }
 .svd-sec .svc-steps li { grid-template-columns: 28px minmax(0, 1fr); column-gap: 14px; }
@@ -910,8 +912,10 @@ body[data-page="trade"] main { background: var(--soft); }
 .fact:first-child { border-top: 0; }
 .fact dt { font-size: 13px; color: var(--mute); }
 .fact dd { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 14.5px; }
-.fact-link { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-2); font-size: 13.5px; font-weight: 550; color: var(--ink-2); }
-.fact-link:hover { border-color: var(--faint); color: var(--ink); }
+.fact-links { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.fact .link { font-weight: 500; }
+.fact-site { display: inline-flex; align-items: center; gap: 5px; }
+.fact-site svg { width: 13px; height: 13px; }
 .svd-bar { display: none; }
 
 @media (max-width: 1080px) { .svc-steps { grid-template-columns: 1fr; } .svd-grid { grid-template-columns: minmax(0, 1fr) 300px; gap: 32px; } }
@@ -952,6 +956,8 @@ body[data-page="trade"] main { background: var(--soft); }
   .svd-top { grid-template-columns: 56px minmax(0, 1fr); gap: 14px; }
   .svd-av { width: 56px; height: 56px; border-radius: 16px; font-size: 18px; }
   .svd-tagline { font-size: 16px; }
+  .svd-sub { gap: 4px 14px; }
+  .svd-sub .sep { display: none; }
   .svd-cta { grid-column: 1 / -1; justify-content: stretch; }
   .svd-cta > * { flex: 1; justify-content: center; }
   .svd-lede { font-size: 16.5px; }

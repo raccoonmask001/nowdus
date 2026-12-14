@@ -54,8 +54,6 @@ function logoFallback(root) {
 }
 
 const verified = (r) => (r.verified ? `<span class="svc-ver" title="${VERIFIED}">${icon("check")}<span class="sr">Verified</span></span>` : "");
-const statusPill = (s) => { const [k, t] = STATUS[s] || STATUS.no_service; return `<span class="pill ${k}">${t}</span>`; };
-const catTag = (c) => `<span class="tag cat">${icon(CAT_ICON[c] || "layers")}${esc(label(c))}</span>`;
 
 function features(r) {
   return [r.openai && "OpenAI-compatible", r.anthropic && "Anthropic-compatible", r.mcp && "MCP", r.openapi && "OpenAPI",
@@ -328,20 +326,27 @@ function facts(r) {
   const links = new Map();
   for (const s of r.services) for (const [k, u] of Object.entries(s.links || {})) if (https(u) && !links.has(k)) links.set(k, u);
   const names = { docs: "Docs", pricing: "Pricing", terms: "Terms", console: "Console" };
-  const linkList = [...links].map(([k, u]) => ext(u, `${esc(names[k] || k)}${icon("external")}`, "fact-link"))
-    .concat(r.github ? [ext(r.github, `GitHub${icon("external")}`, "fact-link")] : []).join("");
+  const linkList = [...links].map(([k, u]) => ext(u, esc(names[k] || k), "link"))
+    .concat(r.github ? [ext(r.github, "GitHub", "link")] : [])
+    .concat(r.services.filter((s) => s.manifest).slice(0, 1).map((s) => ext(s.manifest, "Manifest", "link"))).join("");
   const hks = r.services.map((s) => `<span class="hk"><code>${esc(short(s.hotkey, 6))}</code><button class="icon-btn" type="button" data-copy="${esc(s.hotkey)}" aria-label="Copy hotkey">${icon("copy")}</button>${s.verified ? `<span class="svc-ver" title="${VERIFIED}">${icon("check")}</span>` : ""}</span>`).join("");
-  const manifests = r.services.map((s) => ext(s.manifest, `Manifest${icon("external")}`, "fact-link")).join("");
   return `<div class="card card-pad facts"><dl>
-    ${row("Website", r.website ? ext(r.website, `${esc(domain(r.website))}${icon("external")}`, "fact-link") : "")}
-    ${row("Subnet", `SN ${r.netuid}`)}
-    ${row("Status", statusPill(r.status))}
-    ${row("Category", r.categories.map(catTag).join(" "))}
-    ${row("Works with", features(r).map((f) => `<span class="tag">${esc(f)}</span>`).join(" "))}
-    ${row("Payment", r.signature ? `Gamma, ${esc(r.signature)}${r.x402 ? ", x402" : ""}` : r.x402 ? "x402" : "")}
+    ${row("Website", r.website ? ext(r.website, `${esc(domain(r.website))}${icon("external")}`, "link fact-site") : "")}
+    ${row("Works with", esc(features(r).join(", ")))}
     ${row(r.services.length > 1 ? "Service hotkeys" : "Service hotkey", hks)}
-    ${row("Links", linkList + manifests)}
+    ${row("Links", linkList ? `<span class="fact-links">${linkList}</span>` : "")}
   </dl></div>`;
+}
+
+// the line under the name: subnet, category and, when not taking Gamma, why
+function meta(r) {
+  const cats = r.categories.map(label);
+  const bits = [
+    `<span class="svc-sn">SN ${r.netuid}</span>`,
+    cats.length ? `<span>${icon(CAT_ICON[r.categories[0]] || "layers")}${esc(cats.join(", "))}</span>` : "",
+    `<span class="svc-state${r.status === "serving" ? " good" : r.status === "not_accepting" ? " warn" : ""}">${esc((STATUS[r.status] || STATUS.no_service)[1])}</span>`,
+  ].filter(Boolean);
+  return bits.join('<span class="sep" aria-hidden="true">·</span>');
 }
 
 async function subnet() {
@@ -359,9 +364,9 @@ async function subnet() {
   const r = d.subnet;
   logoFallback($("#svd"));
   $("#svd-av").outerHTML = avatar(r, "svc-av svd-av");
-  $("#svd-name").textContent = r.name;
+  $("#svd-name").innerHTML = `${esc(r.name)}${verified(r)}`;
   $("#svd-tagline").textContent = r.tagline || "";
-  $("#svd-sub").innerHTML = `<span class="svc-sn">SN ${r.netuid}</span>${statusPill(r.status)}${r.verified ? `<span class="pill info plain" title="${VERIFIED}">${icon("check")}Verified publisher</span>` : ""}${r.categories.map(catTag).join("")}`;
+  $("#svd-sub").innerHTML = meta(r);
   $("#svd-cta").innerHTML = buyButton(r, d, "", true)
     + (r.website ? ext(r.website, `Open ${esc(domain(r.website))}${icon("external")}`, `btn ${d.tradable && r.status === "serving" ? "btn-secondary" : "btn-primary"}`) : "");
   const ok = r.services.filter((s) => s.ok);
@@ -374,13 +379,12 @@ async function subnet() {
     <div class="svd-sec">
       ${warn}
       <p class="svd-lede">${esc(r.description || r.about || none)}</p>
-      ${r.about && r.about !== r.description && r.about !== r.tagline ? `<p class="svd-about"><span class="mute">On chain, the subnet describes itself as:</span> ${esc(r.about)}</p>` : ""}
       ${none && (r.description || r.about) ? `<p class="mute">${none}</p>` : ""}
     </div>
     ${r.status === "serving" ? `<div class="svd-sec"><h2>Pay with Gamma</h2>${steps(r, d)}</div>` : ""}
     ${modelList(r)}
     ${eps.length ? `<div class="svd-sec"><h2>What you can call</h2>${eps.map(endpoint).join("")}</div>` : ""}
-    ${!d.tradable ? `<div class="notice info">${icon("info")}<div>Read live from ${esc(d.source)}. This site trades on a test network, where this subnet does not exist, so Buy is off here.</div></div>` : ""}`;
+    <p class="svd-source">From ${esc(d.source)} · read ${ago(d.t)}${d.tradable ? "" : " · Buy opens on mainnet"}</p>`;
   $("#svd-side").innerHTML = facts(r);
   if (r.status === "serving" && d.tradable) {
     $("#svd-bar").innerHTML = `<div><b>${esc(r.name)}</b><span class="mute">SN ${r.netuid}</span></div>${buyButton(r, d, "", true)}`;
