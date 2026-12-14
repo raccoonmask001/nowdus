@@ -39,6 +39,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 sys.path.insert(0, str(ROOT / "services"))
 
 import rpc_pacer  # noqa: E402
+from eth_utils import keccak  # noqa: E402
 
 rpc_pacer.ensure_running()  # a public node: every call goes through the pacer
 import hashlock as H  # noqa: E402
@@ -214,9 +215,17 @@ def has_code(ev, addr: str | None) -> bool:
     return bool(addr) and ev.rpc_result("eth_getCode", [addr, "latest"]) not in ("0x", "0x0")
 
 
-def current(ev, addr: str | None) -> bool:
-    """Whether a contract is there and of today's protocol (locks under two secrets)."""
-    return has_code(ev, addr) and ev.call(addr, "hashOf(bytes32,bytes32)", (bytes(32), bytes(32)), ("bytes32",)) is not None
+def current(ev, addr: str | None, payin: bool = False) -> bool:
+    """Whether a contract is there and of today's code: locks under two secrets, and an escrow
+    that owes what a claim could not pay (owed), or a HashPayIn whose locks keep their subnet's
+    registration (14 fields)."""
+    if not has_code(ev, addr) or ev.call(addr, "hashOf(bytes32,bytes32)", (bytes(32), bytes(32)), ("bytes32",)) is None:
+        return False
+    if payin:
+        raw = ev.rpc_result("eth_call", [{"to": addr, "data": "0x" + keccak(text="locks(bytes32)")[:4].hex() + "00" * 32},
+                                         "latest"])
+        return len(raw) - 2 == 14 * 64
+    return ev.call(addr, "owed(bytes32)", (bytes(32),), ("uint256",)) is not None
 
 
 def deploy() -> int:
@@ -226,18 +235,19 @@ def deploy() -> int:
     section("contracts on the outside chains")
     for name, c in CHAIN_CONFIG.items():
         ev, have = OUTSIDE[name], dep["chains"].get(name)
-        if have and current(ev, have["escrow"]):
-            fee = ev.call(have["escrow"], "feeBps()", (), ("uint16",))
-            paid_to = ev.call(have["escrow"], "treasury()", (), ("address",))
-            if fee == CONFIG["escrow"]["fee_bps"] and paid_to.lower() == treasury.lower():
-                say(f"  {name}: HashEscrow {have['escrow']} (kept)")
-                continue
-            # its fee or treasury is fixed at deployment: a new escrow, with the same test coins
+        if have and all(a == H.NATIVE or has_code(ev, a) for a in have["tokens"].values()):
+            if current(ev, have["escrow"]):
+                fee = ev.call(have["escrow"], "feeBps()", (), ("uint16",))
+                paid_to = ev.call(have["escrow"], "treasury()", (), ("address",))
+                if fee == CONFIG["escrow"]["fee_bps"] and paid_to.lower() == treasury.lower():
+                    say(f"  {name}: HashEscrow {have['escrow']} (kept)")
+                    continue
+            # older code, or another fee or treasury (both fixed in it): a new escrow, same test coins
             rc = ev.deploy(f, "HashEscrow", ["address", "uint16"], [treasury, CONFIG["escrow"]["fee_bps"]])
             old = have["escrow"]
             have.update(escrow=rc["contractAddress"], from_block=rc["block"])
             H.DEPLOY_FILE.write_text(json.dumps(dep, indent=1, default=hx))
-            say(f"  {name}: HashEscrow {old} ({fee} bps) replaced by {rc['contractAddress']} "
+            say(f"  {name}: HashEscrow {old} replaced by {rc['contractAddress']} "
                 f"({CONFIG['escrow']['fee_bps']} bps); test coins kept")
             continue
         tokens = {c["native"]: H.NATIVE}
@@ -254,7 +264,7 @@ def deploy() -> int:
         H.DEPLOY_FILE.write_text(json.dumps(dep, indent=1, default=hx))
         say(f"  {name}: deployed test coins {sorted(t for t in tokens if t != c['native'])} and HashEscrow {rc['contractAddress']}")
     section("HashPayIn on Bittensor")
-    if current(BT, dep.get("hashpayin")):
+    if current(BT, dep.get("hashpayin"), payin=True):
         say(f"  HashPayIn {dep['hashpayin']} (kept)")
     else:
         rc = BT.deploy(f, "HashPayIn", ["bytes32", "uint64"], [secrets.token_bytes(32), FALLBACK_DELAY_S])
