@@ -8,7 +8,8 @@ Base Sepolia, Arbitrum Sepolia and BSC Testnet. Test money only; state in the co
   testnet.py subnet    register our subnet, start it, turn Gamma on, register and stake a validator
   testnet.py up        run the gateway, a keeper, the fillers, a validator and the website (Ctrl-C)
 
-Every step is safe to run again: it skips what is done. One funded key (the funder) pays for
+Every step is safe to run again: it skips what is done. `deploy` replaces an escrow whose fee or
+treasury is not the config's (both are fixed in the contract), keeping the test coins. One funded key (the funder) pays for
 everything; the others get what `funding` in the config says.
 
 --config FILE runs it against another config. config/rehearsal.json rehearses it all on the local
@@ -226,7 +227,18 @@ def deploy() -> int:
     for name, c in CHAIN_CONFIG.items():
         ev, have = OUTSIDE[name], dep["chains"].get(name)
         if have and current(ev, have["escrow"]):
-            say(f"  {name}: HashEscrow {have['escrow']} (kept)")
+            fee = ev.call(have["escrow"], "feeBps()", (), ("uint16",))
+            paid_to = ev.call(have["escrow"], "treasury()", (), ("address",))
+            if fee == CONFIG["escrow"]["fee_bps"] and paid_to.lower() == treasury.lower():
+                say(f"  {name}: HashEscrow {have['escrow']} (kept)")
+                continue
+            # its fee or treasury is fixed at deployment: a new escrow, with the same test coins
+            rc = ev.deploy(f, "HashEscrow", ["address", "uint16"], [treasury, CONFIG["escrow"]["fee_bps"]])
+            old = have["escrow"]
+            have.update(escrow=rc["contractAddress"], from_block=rc["block"])
+            H.DEPLOY_FILE.write_text(json.dumps(dep, indent=1, default=hx))
+            say(f"  {name}: HashEscrow {old} ({fee} bps) replaced by {rc['contractAddress']} "
+                f"({CONFIG['escrow']['fee_bps']} bps); test coins kept")
             continue
         tokens = {c["native"]: H.NATIVE}
         for sym, decimals in c["tokens"].items():
