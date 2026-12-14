@@ -100,3 +100,9 @@ async function figures() {
 config().then(setup);
 figures();
 setInterval(() => { if (!document.hidden) figures(); }, 15000);
+
+// A link to one of the questions opens its answer.
+function openAnswer() { const d = location.hash && document.getElementById(location.hash.slice(1)); if (d?.tagName === "DETAILS") d.open = true; }
+$(".safe-more")?.addEventListener("click", () => { $("#if-wrong").open = true; });
+addEventListener("hashchange", openAnswer);
+openAnswer();

@@ -185,7 +185,7 @@ html.locked { overflow: hidden; }
 .section { padding: 96px 0; }
 .section-tight { padding: 56px 0; }
 .section-head { max-width: 680px; margin-bottom: 40px; }
-.section-head h2, .h2 { font-size: clamp(28px, 3.4vw, 40px); }
+.section-head h2, .h2 { font-size: clamp(28px, 3.4vw, 40px); text-wrap: balance; }
 .section-head p, .lead { margin-top: 14px; font-size: 17px; color: var(--ink-2); max-width: 600px; }
 .rule { border-top: 1px solid var(--line); }
 .soft-band { background: var(--soft); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -289,10 +289,6 @@ html.locked { overflow: hidden; }
 }
 
 /* ---------- home: what if ---------- */
-.whatif { width: 100%; border-collapse: collapse; font-size: 15px; }
-.whatif th { text-align: left; font-weight: 500; color: var(--mute); font-size: 13.5px; padding: 0 0 12px; border-bottom: 1px solid var(--ink); }
-.whatif td { padding: 16px 16px 16px 0; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink-2); }
-.whatif td:first-child { color: var(--ink); font-weight: 550; width: 38%; }
 .check-list { list-style: none; padding: 0; margin: 26px 0 0; display: grid; gap: 14px; }
 .check-list li { display: flex; gap: 12px; color: var(--ink-2); }
 .check-list li svg { width: 20px; height: 20px; color: var(--blue); flex: none; margin-top: 2px; }
@@ -316,6 +312,21 @@ html.locked { overflow: hidden; }
 .feature .ico svg { width: 21px; height: 21px; }
 .feature h3 { margin-top: 18px; font-size: 19px; letter-spacing: -0.015em; }
 .feature p { margin-top: 8px; color: var(--ink-2); font-size: 15.5px; }
+.safe { gap: 32px; }
+.safe .feature { padding: 22px 0 0; border-top: 1px solid var(--line); }
+.safe .feature h3 { margin-top: 16px; font-size: 17px; }
+.safe .feature p { font-size: 15px; }
+.safe-more { display: inline-flex; align-items: center; gap: 6px; margin-top: 36px; font-weight: 550; }
+.safe-more svg { width: 16px; height: 16px; }
+#if-wrong { scroll-margin-top: calc(var(--header) + 16px); }
+@media (max-width: 640px) {
+  .safe { gap: 0; }
+  .safe .feature { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 16px; padding: 18px 0; }
+  .safe .feature .ico { grid-row: span 2; width: 40px; height: 40px; }
+  .safe .feature h3 { margin-top: 0; }
+  .safe .feature p { margin-top: 4px; }
+  .safe-more { margin-top: 20px; }
+}
 
 /* ---------- token and chain badges ---------- */
 .tok { position: relative; width: 28px; height: 28px; flex: none; }
