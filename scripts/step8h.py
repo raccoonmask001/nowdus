@@ -228,21 +228,21 @@ def v3_v4(k: dict, uids: dict) -> None:
         f"with the cap, the scores ({total:.4f} USD) earn {paid:.3g} of the epoch's miner emission "
         f"({emission:,.2f} USD at the local pool's price): miners keep their shares of that, and the owner's "
         f"UID {owner} gets {1 - paid:.6f}, burned")
-    # The weights again, by hand from each fill's parts: size x improvement (up to the cap) x speed.
+    # The weights again, by hand from each fill's parts: size x the reward rate x speed.
     import scoring
     r = scoring.score(None, bt_to=states["validator"]["to"], bt_from=states["validator"]["from"])
-    cap = scoring.SCORING["improvement_cap"]
+    rate = scoring.SCORING["reward_rate"]
     miners, by = identity.miners(), {}
     for f in r["fills"]:
         uid = miners.get(mapped_account(f["filler"]))
-        part = f["usd"] * min(max(f["improvement_pct"] / 100, 0), cap) * f["speed"] if f["fee_paid"] else 0.0
+        part = f["usd"] * rate * f["speed"] if f["fee_paid"] else 0.0
         by[uid] = by.get(uid, 0.0) + part
         say(f"  fill {f['hashlock'][:10]}: UID {uid} {f['usd']:.2f} USD, {f['improvement_pct']:+.3f}% vs the pool, "
             f"speed {f['speed']:.3f}")
     chk(close({u: x / sum(by.values()) for u, x in by.items()}, wv, 1e-3),
-        "the weights are size x improvement (up to 0.15%) x speed, summed per UID and normalized")
+        "the weights are size x the reward rate x speed, summed per UID and normalized, whatever the price")
     f1 = next(f for f in r["fills"] if f["hashlock"] == uids["h1"])
-    chk(f1["score"] > 0 and f1["counted_pct"] == round(100 * cap, 4),
+    chk(f1["score"] > 0 and f1["counted_pct"] == round(100 * rate, 4),
         f"T1 counts in full ({f1['counted_pct']:.3f}% of its {f1['improvement_pct']:+.3f}%), whether or not its "
         f"Gamma is spent: the buyer spent {uids['spent1']:.0%} of it")
 

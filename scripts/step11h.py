@@ -31,7 +31,7 @@ import harness as T  # noqa: E402
 import hl_client as C  # noqa: E402
 import step3h as S3H  # noqa: E402
 import treasury as TR  # noqa: E402
-from common import USDC, gateway_url, http, hx  # noqa: E402
+from common import CONFIG, USDC, gateway_url, http, hx  # noqa: E402
 from nowdus import (BASE, EVM_KEYS, OUTSIDE, RAO, ROOT, CheckFailed, ensure_hotkey, feed_price, fresh_gamma_hotkey,  # noqa: E402
                     mapped_account, pub, say, section, ss58_of, stake_of)
 
@@ -78,7 +78,7 @@ def setup() -> dict:
     T.start("hl-gateway", PY, "services/hl_gateway.py")
     T.start("keeper", PY, "services/keeper.py")
     T.wait_for("gateway", lambda: http("GET", gateway_url("/orders"))[0] == 200)
-    T.start("filler-a", PY, "services/hl_filler.py", "--name", "filler-a", "--spread-bps", "-15")
+    T.start("filler-a", PY, "services/hl_filler.py", "--name", "filler-a", "--spread-bps", "20")
     time.sleep(2)
     chk(T.procs["filler-a"].poll() is None, "filler-a running")
     return k
@@ -102,7 +102,9 @@ def f1(k: dict) -> dict:
         "a 4,900 USDC Gamma buy, a 100 USDC alpha buy (subnet without Gamma) and a 50 USDC TAO buy delivered ("
         + ", ".join(f"{n} {r['status']}" for n, r in trades.items()) + ")")
     fee = escrow_fees() - fee0
-    chk(fee == (5_050 * USDC) * 50 // 10_000, f"the escrow holds {fee / USDC:.2f} USDC of fees (0.5% of 5,050)")
+    bps = CONFIG["escrow"]["fee_bps"]
+    chk(fee == (5_050 * USDC) * bps // 10_000,
+        f"the escrow holds {fee / USDC:.4f} USDC of fees ({bps / 100:.2f}% of 5,050)")
     results["flows"]["trades"] = {n: {kk: r.get(kk) for kk in ("order", "status", "delivered")} for n, r in trades.items()}
     return trades
 
