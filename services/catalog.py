@@ -290,6 +290,131 @@ def read_manifest(netuid: int, hotkey: str, url: str) -> dict:
     return out
 
 
+# ---------- details for agents ----------
+# What a buyer needs to choose a service, read from the files each one publishes: its manifest
+# whole, its price file, the operations of its OpenAPI specs, and its llms.txt. Every value is
+# kept as text and shown as the service wrote it: the service's own files stay the authority.
+
+LLMS_BYTES = 64 * 1024        # an llms.txt is kept up to this, then cut
+SPEC_BYTES = 8 * 1024 * 1024  # an OpenAPI file is read up to this
+OPS_MAX = 400                 # operations kept from one spec
+DETAILS_EVERY_S = 6 * 3600
+
+
+def _origin(url: str | None) -> str | None:
+    u = _https(url)
+    return f"https://{urllib.parse.urlsplit(u).hostname}" if u else None
+
+
+def trim(x, items: int = 300, depth: int = 0):
+    """A JSON value with long lists, big objects, long texts and deep nesting cut, so a hostile
+    file cannot make the copy large; a cut list ends with a note of what it left out."""
+    if depth > 10:
+        return "…"
+    if isinstance(x, str):
+        return x if len(x) <= 2000 else x[:1999] + "…"
+    if isinstance(x, list):
+        out = [trim(v, items, depth + 1) for v in x[:items]]
+        return out + [f"… {len(x) - items} more"] if len(x) > items else out
+    if isinstance(x, dict):
+        return {str(k)[:100]: trim(v, items, depth + 1) for k, v in list(x.items())[:200]}
+    return x if isinstance(x, (int, float, bool)) or x is None else str(x)[:200]
+
+
+def llms_txt(urls: list[str], keep: int = 2) -> list[dict]:
+    """The service's llms.txt files (llmstxt.org): /llms.txt at the origins it names, its website
+    and docs first. Many sites answer any path with their HTML page, so only plain text counts."""
+    seen, out = set(), []
+    for o in dict.fromkeys(filter(None, map(_origin, urls))):
+        url = f"{o}/llms.txt"
+        try:
+            body = download(url, 4 * 1024 * 1024, "text/plain, text/markdown;q=0.9, */*;q=0.1")
+        except Exception:
+            continue
+        text = body.decode("utf-8", "replace").replace("\r\n", "\n").strip()
+        head = text[:1024].lower()
+        if not text or text.startswith("<") or "<html" in head or "<!doctype" in head or "\ufffd" in text[:1024]:
+            continue
+        digest = hashlib.blake2b(text.encode(), digest_size=8).digest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        cut = len(text) > LLMS_BYTES
+        out.append({"url": url, "text": text[:LLMS_BYTES], "bytes": len(body), "cut": cut})
+        if len(out) >= keep:
+            break
+    return out
+
+
+def _spec(body: bytes):
+    try:
+        return json.loads(body)
+    except ValueError:
+        pass
+    try:
+        import yaml  # an OpenAPI file may be YAML; without PyYAML it is only linked
+    except ImportError:
+        return None
+    try:
+        return yaml.safe_load(body)
+    except Exception:
+        return None
+
+
+def openapi(url: str) -> dict:
+    """An OpenAPI spec in short: its title, base addresses and operations (method, path, summary)."""
+    out = {"url": url}
+    try:
+        j = _spec(download(url, SPEC_BYTES, "application/json, application/yaml;q=0.9, */*;q=0.1"))
+    except Exception as e:
+        return {**out, "error": _text(str(e) if isinstance(e, ValueError) else type(e).__name__, 80)}
+    if not isinstance(j, dict) or not isinstance(j.get("paths"), dict):
+        return {**out, "error": "not an OpenAPI spec"}
+    info = j.get("info") if isinstance(j.get("info"), dict) else {}
+    servers = [_https(s.get("url")) for s in (j.get("servers") or []) if isinstance(s, dict)]
+    ops = []
+    for path, item in j["paths"].items():
+        if not isinstance(item, dict):
+            continue
+        for method in ("get", "post", "put", "patch", "delete"):
+            op = item.get(method)
+            if isinstance(op, dict):
+                what = op.get("summary") or (op.get("description") or "").split("\n")[0] or op.get("operationId")
+                ops.append({"method": method.upper(), "path": _text(path, 200), "summary": _text(what, 160)})
+    return {**out, "title": _text(info.get("title"), 100), "version": _text(str(info.get("version") or ""), 40),
+            "description": _text(info.get("description"), 1000), "servers": [s for s in servers if s][:4],
+            "count": len(ops), "operations": ops[:OPS_MAX]}
+
+
+def details(row: dict) -> dict:
+    """Everything a subnet's serving service publishes, for /services/N.md and
+    /api/catalog/N/details. Each part that fails is left out, with why."""
+    svc = next((s for s in row["services"] if s["ok"] and s["gamma"]), None) or next((s for s in row["services"] if s["ok"]), None)
+    out: dict = {"t": time.time(), "hotkey": svc and svc["hotkey"], "manifest_url": svc and svc["manifest"]}
+    if not svc:
+        return out
+    try:
+        out["manifest"] = trim(fetch(svc["manifest"]))
+    except Exception as e:
+        out["manifest_error"] = _text(str(e) if isinstance(e, ValueError) else type(e).__name__, 80)
+    # price files: the manifest's "pricing" (one address, or a list), each service's, or its models list
+    m = out.get("manifest") if isinstance(out.get("manifest"), dict) else {}
+    named = [m.get("pricing")] + [s.get("pricing") for s in (m.get("services") or []) if isinstance(s, dict)]
+    urls = [svc["links"].get("pricing")] + [u for v in named for u in (v if isinstance(v, list) else [v])] + [svc.get("models_url")]
+    out["pricing"] = []
+    for url in list(dict.fromkeys(filter(None, map(_https, urls))))[:3]:
+        try:
+            out["pricing"].append({"url": url, "data": trim(fetch(url, MODELS_BYTES))})
+        except Exception as e:
+            out["pricing"].append({"url": url, "error": _text(str(e) if isinstance(e, ValueError) else type(e).__name__, 80)})
+    specs = [e.get("spec") or (e["url"] if e["type"] == "openapi" else None) for e in svc["endpoints"]]
+    specs.append(_https(m.get("openapi")))
+    out["openapi"] = [openapi(u) for u in list(dict.fromkeys(filter(None, specs)))[:4]]
+    out["mcp"] = [e["url"] for e in svc["endpoints"] if e["type"] == "mcp" and e.get("url")]
+    out["llms"] = llms_txt([row.get("website"), svc["links"].get("docs"), svc["manifest"], *(e.get("url") for e in svc["endpoints"])])
+    return out
+
+
 # ---------- the directory ----------
 
 def _status(svcs: list[dict]) -> str:
