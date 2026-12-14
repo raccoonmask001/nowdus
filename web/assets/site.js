@@ -464,47 +464,25 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && $("#wallet-dd")) { closeMenu(); $("#chip")?.focus(); }
 });
 
-// ---------- network pill ----------
+// ---------- connection ----------
 let statsP = null;
 export function stats(force = false) {
   if (force || !statsP) statsP = api.get("/api/stats").catch(() => null);
   return statsP;
 }
-const NETWORK = document.body.dataset.network || "Network";
+// Nothing shows while the server answers. One miss can be a blip, so look again soon and speak up on the second.
+let misses = 0;
+function netDown(msg) { const b = $("#net-down"); if (b && b.textContent !== msg) b.textContent = msg; }
 async function pulse() {
   if (document.hidden) return;
+  if (!navigator.onLine) { netDown("You're offline. This page will update when you're back online."); return; }
   const s = await stats(true);
-  const head = s?.epoch?.head;
-  for (const d of $$(".net-pill .dot, .nav-foot .dot")) d.classList.toggle("off", !s);
-  for (const t of $$(".net-text")) t.textContent = !s ? `${NETWORK} · offline` : head ? `${NETWORK} · block ${head.toLocaleString("en-US")}` : NETWORK;
+  misses = s ? 0 : misses + 1;
+  if (misses === 1) setTimeout(pulse, 3000);
+  netDown(misses >= 2 ? "Can't connect right now. Retrying…" : "");
 }
-
-// The pill opens what the site runs on: the chains, Bittensor's block and the epoch.
-async function netMenu() {
-  const pill = $("#net-pill");
-  if ($("#net-dd")) { $("#net-dd").remove(); pill.setAttribute("aria-expanded", "false"); return; }
-  const [cfg, s] = await Promise.all([config().catch(() => null), stats()]);
-  const e = s?.epoch;
-  const len = e ? e.next - e.start : 0, done = e ? Math.min(len, Math.max(0, e.head - e.start)) : 0;
-  const chains = cfg ? Object.entries(cfg.chains) : [];
-  const dd = el(`<div class="dropdown net-dd" id="net-dd">
-    <div class="dd-head">
-      <div class="nd-title"><span class="dot${s ? "" : " off"}"></span>${esc(NETWORK)}<span class="mute small">${s ? "online" : "offline"}</span></div>
-      ${e ? `<div class="dd-row"><span>Bittensor block</span><span class="tnum">${e.head.toLocaleString("en-US")}</span></div>
-      <div class="dd-row"><span>Epoch on subnet ${esc(e.netuid)}</span><span class="tnum">${done} of ${len} blocks</span></div>
-      <div class="epoch-bar nd-bar"><i style="width:${len ? (100 * done / len).toFixed(1) : 0}%"></i></div>` : ""}
-    </div>
-    <div class="nd-chains">${chains.map(([k, c]) => `<div class="dd-row"><span class="nd-chain">${chainBadge(k)}${esc(chainName(k))}</span><span class="mono mute">id ${esc(c.chain_id)}</span></div>`).join("")}</div>
-    <a class="dd-item" href="/activity">${icon("activity")}Live orders and trades</a>
-    <a class="dd-item" href="/miners">${icon("trophy")}Miners and the epoch</a>
-  </div>`);
-  pill.parentElement.appendChild(dd);
-  pill.setAttribute("aria-expanded", "true");
-}
-document.addEventListener("click", (e) => {
-  if ($("#net-dd") && !e.target.closest("#net-dd") && !e.target.closest("#net-pill")) { $("#net-dd").remove(); $("#net-pill")?.setAttribute("aria-expanded", "false"); }
-});
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#net-dd")) { $("#net-dd").remove(); $("#net-pill")?.focus(); } });
+addEventListener("online", pulse);
+addEventListener("offline", pulse);
 
 // ---------- copy buttons on code ----------
 function codeCopy() {
@@ -562,7 +540,6 @@ function toTop() {
 
 // ---------- start ----------
 menu();
-$("#net-pill")?.addEventListener("click", (e) => { e.stopPropagation(); netMenu(); });
 renderWallet();
 restore();
 pulse();

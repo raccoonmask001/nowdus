@@ -89,27 +89,17 @@ main:focus { outline: none; }
 .nav a:hover { color: var(--ink); background: var(--soft); }
 .nav a.on { color: var(--ink); background: var(--soft-2); }
 .header-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
-.net-wrap { position: relative; }
-.net-pill { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink-2); font: 13px var(--font); white-space: nowrap; font-variant-numeric: tabular-nums; cursor: pointer; }
-.net-pill:hover { border-color: var(--line-2); color: var(--ink); }
-.net-dd { width: 300px; }
-.nd-title { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 10px; }
-.nd-title .mute { margin-left: auto; font-weight: 450; }
-.nd-bar { height: 6px; margin-top: 8px; }
-.nd-chains { padding: 4px 10px 8px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
-.nd-chain { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2) !important; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); flex: none; }
-.dot.off { background: var(--bad); }
 .icon-btn.menu-btn { display: none; }
-.nav-foot { display: none; }
+/* Shown only when the site can't reach its server; empty, it takes no room. */
+.net-down { position: sticky; top: var(--header); z-index: 49; background: var(--bad-soft); color: #8c1c13; font-size: 13.5px; text-align: center; padding: 7px 16px; border-bottom: 1px solid #f3c9c4; }
+.net-down:empty { display: none; }
 @media (max-width: 960px) {
   .site-header .wrap { gap: 12px; }
   .nav { display: none; position: absolute; top: var(--header); left: 0; right: 0; flex-direction: column; gap: 2px; background: var(--bg); border-bottom: 1px solid var(--line); padding: 10px 16px 16px; box-shadow: 0 24px 40px -24px rgba(11, 13, 18, 0.3); max-height: calc(100dvh - var(--header)); overflow-y: auto; }
   .nav.open { display: flex; animation: drop .16s ease-out; box-shadow: 0 24px 40px -24px rgba(11, 13, 18, 0.3), 0 100vh 0 100vh rgba(11, 13, 18, 0.28); }
   .nav a { padding: 13px 12px; font-size: 17px; border-radius: 10px; }
-  .nav-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 14px 12px 2px; border-top: 1px solid var(--line); color: var(--mute); font-size: 13.5px; font-variant-numeric: tabular-nums; }
   .icon-btn.menu-btn { display: inline-flex; }
-  .net-wrap { display: none; }
 }
 @keyframes drop { from { transform: translateY(-6px); opacity: 0; } }
 

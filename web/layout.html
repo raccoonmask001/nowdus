@@ -46,15 +46,14 @@
       <a href="/miners"{{on:miners}}>Miners</a>
       <a href="/developers"{{on:developers}}>Developers</a>
       <a href="/docs"{{on:docs}}>Docs</a>
-      <div class="nav-foot"><span class="dot"></span><span class="net-text">{{network}}</span></div>
     </nav>
     <div class="header-right">
-      <div class="net-wrap"><button class="net-pill" id="net-pill" type="button" aria-haspopup="true" aria-expanded="false" title="The network this site runs on"><span class="dot"></span><span class="net-text">{{network}}</span></button></div>
       <div class="wallet" id="wallet-slot"><span class="chip restoring" aria-busy="true"><span class="skeleton">0x0000…0000</span></span></div>
       <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="Menu" aria-controls="nav" aria-expanded="false">{{icon:menu}}</button>
     </div>
   </div>
 </header>
+<div class="net-down" id="net-down" role="status"></div>
 <main id="main" tabindex="-1">
 {{content}}
 </main>
