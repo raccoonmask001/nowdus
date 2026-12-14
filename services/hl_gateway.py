@@ -400,6 +400,8 @@ def authorize(m, b: dict):
         now = time.time()
         if valid_before <= now or deadline <= now + H.plan(o)["lock_by"]:
             return 400, {"error": "the authorization is out of date"}
+        if deadline > H.base_now(o["chain"]) + H.plan(o)["max_customer_left"]:  # would tie up the filler's lock
+            return 400, {"error": "the lock's deadline is too far off"}
         typed = H.authorization(dep, o["chain"], o["token"], o["buyer"], b32(o["hashlock"]), a["payee"], o["amount"],
                                 deadline, valid_before)
         try:
@@ -552,7 +554,7 @@ def release_match(o: dict, status: str) -> None:
 def lock_ids(o: dict) -> tuple[bytes, bytes]:
     """(Base lock id, Bittensor lock id)."""
     a, h = o["award"], b32(o["hashlock"])
-    return H.lock_id(a["payer"], h), H.lock_id(a["locker"], h)
+    return H.escrow_id(a["payer"], H.token_address(dep, o["chain"], o["token"]), h), H.lock_id(a["locker"], h)
 
 
 def _final(chain: str, lid: bytes) -> bool:
@@ -609,10 +611,12 @@ def follow(o: dict) -> bool:
             return False
         if pay_in:
             err = H.check_base_lock(dep, base_id, a["payee"], o["token"], a["amount"], b32(o["hashlock"]),
-                                    p["release"] + p["claim"], settled_ok=True, chain=chain)
+                                    p["release"] + p["claim"], settled_ok=True, chain=chain,
+                                    max_left_s=p["max_customer_left"])
             deadline = H.base_lock(dep, base_id, chain)["deadline"]
         else:
-            err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["release"] + p["claim"], progressed_ok=True)
+            err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["release"] + p["claim"], progressed_ok=True,
+                                  max_left_s=p["max_customer_left"])
             deadline = H.bt_lock(dep, bt_id)["deadline"]
         if err:  # nobody locks against it; it goes back to the customer after its deadline
             return _end(o, "bad_lock", err)

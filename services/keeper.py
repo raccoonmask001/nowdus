@@ -29,6 +29,7 @@ from contextlib import nullcontext
 import hashlock as H
 from common import STATE_DIR, b32, log
 from eth_abi import decode
+from eth_utils import to_checksum_address
 
 STATE_VERSION = 2  # secrets are pairs (filler's, customer's) by the hash they open
 SECRET_KEEP_S = 86_400  # a public secret is kept this long for locks under its hash still to be read
@@ -143,6 +144,10 @@ class Keeper:
             return lk["state"] in ("delivered", "refunded")
         lk = H.base_lock(self.dep, i, chain)
         if lk["settled"]:
+            if lk["claimed_at"] and H.owed(self.dep, i, chain):  # the token refused the payee at the claim
+                self.send(chain, "pay(bytes32,address)", (i, to_checksum_address(lk["payee"])),
+                          f"pay {lid[:10]} what its claim owes its payee")
+                return False
             return True
         if s and now <= lk["deadline"]:
             self.send(chain, H.CLAIM, (i, *s), f"claim {lid[:10]} for its payee with the public secrets")

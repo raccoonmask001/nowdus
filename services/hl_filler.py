@@ -286,6 +286,18 @@ def deliver(bt_id: bytes) -> dict | None:
     return try_tx("bittensor", hp, "deliver(bytes32)", (bt_id,))
 
 
+def claim_confirmed(chain: str, base_id: bytes, sf: bytes, sc: bytes, until: int) -> bool:
+    """Takes the customer's coin with both secrets, tried again until the claim lands or `until`
+    (the lock's deadline) passes. Only then is our own lock completed: never give before taking."""
+    while H.base_now(chain) < until:
+        rc = try_tx(chain, H.escrow(dep, chain), H.CLAIM, (base_id, sf, sc))  # a keeper may have been first
+        if rc:
+            log(NAME, f"claimed {base_id.hex()[:10]} on {chain}: {rc['transactionHash']} gas {rc['gas']}")
+        if H.wait(lambda: H.base_lock(dep, base_id, chain)["claimed_at"], 2 * H.TIMING["step_s"], 1.0):
+            return True
+    return False
+
+
 def fill_pay_in(o: dict) -> None:
     a, h, netuid, chain = o["award"], b32(o["hashlock"]), o["netuid"], o["chain"]
     p, legs = H.plan(o), H.legs(dep, o)
@@ -315,11 +327,14 @@ def fill_pay_in(o: dict) -> None:
     if not H.wait(locked, 3 * p["step"], 1.0):
         log(NAME, f"the buyer never locked for {o['id']}")
         return
-    err = H.check_base_lock(dep, base_id, key.address, o["token"], o["amount"], h, p["release"] + p["claim"],
-                            chain=chain)
+    def check() -> str | None:
+        return H.check_base_lock(dep, base_id, key.address, o["token"], o["amount"], h, p["release"] + p["claim"],
+                                 chain=chain, max_left_s=p["max_customer_left"])
+
+    err = check()
     if not err and not H.wait_final(dep, chain, base_id, p["step"]):
         err = "the buyer's lock is not final"
-    err = err or subnets.order_risk(o)
+    err = err or check() or subnets.order_risk(o)  # again once final: a reorg could change the terms
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
     customer_deadline = H.base_lock(dep, base_id, chain)["deadline"]
@@ -378,10 +393,11 @@ def fill_pay_in(o: dict) -> None:
     if sc is None:
         log(NAME, f"no secret from the buyer for {o['id']}: every lock goes back after its deadline")
         return
-    rc = try_tx(chain, H.escrow(dep, chain), H.CLAIM, (base_id, sf, sc))  # a keeper may have been first
-    if rc:
-        log(NAME, f"claimed {o['amount']} {o['token']} (base units) for {o['id']}: {rc['transactionHash']} "
-                  f"gas {rc['gas']}")
+    if not claim_confirmed(chain, base_id, sf, sc, customer_deadline):
+        log(NAME, f"could not claim the coin for {o['id']}: our lock is not completed, and goes back after its "
+                  "deadline")
+        return
+    log(NAME, f"claimed {o['amount']} {o['token']} (base units) for {o['id']}")
     if opt.keep_both:
         log(NAME, f"not completing our lock for {o['id']} (failure test): a keeper must")
         return
@@ -406,16 +422,21 @@ def fill_cash_out(o: dict) -> None:
     if not H.wait(lambda: H.bt_lock(dep, bt_id)["state"] != "none", 3 * p["step"], 1.0):
         log(NAME, f"the seller never locked for {o['id']}")
         return
-    err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["release"] + p["claim"])
+    def check() -> str | None:
+        return H.check_bt_lock(dep, bt_id, H.want_bt(o), p["release"] + p["claim"],
+                               max_left_s=p["max_customer_left"])
+
+    err = check()
     if not err and not H.wait_final(dep, "bittensor", bt_id, p["step"]):
         err = "the seller's lock is not final"
-    err = err or subnets.order_risk(o)
+    err = err or check() or subnets.order_risk(o)  # again once final: a reorg could change the terms
     if err:
         raise RuntimeError(f"not locking for {o['id']}: {err}")
     customer_deadline = H.bt_lock(dep, bt_id)["deadline"]
     # 2. Lock the coin for the seller, for longer than the seller's lock.
     deadline = H.counter_deadline(o, customer_deadline)
-    for to, sig, args, value in H.base_lock_calls(dep, o["token"], h, o["payout"], a["amount"], deadline, chain):
+    for to, sig, args, value in H.base_lock_calls(dep, o["token"], h, o["payout"], a["amount"], deadline, chain,
+                                                  owner=key.address):
         rc = base_tx(chain, to, sig, args, value)
     base_id = legs["counter"]["id"]
     log(NAME, f"locked {a['amount']} {o['token']} (base units) for cash_out {o['id']}: {rc['transactionHash']}")
@@ -453,7 +474,10 @@ def finish(o: dict) -> None:
     sf, sc = my_secret(a["filler_hash"]), b32(o["customer_secret"])
     lg = H.legs(dep, o)
     if o["kind"] == "pay_in":
-        try_tx(chain, H.escrow(dep, chain), H.CLAIM, (lg["customer"]["id"], sf, sc))
+        base_id = lg["customer"]["id"]
+        if not claim_confirmed(chain, base_id, sf, sc, H.base_lock(dep, base_id, chain)["deadline"]):
+            log(NAME, f"could not claim the coin for {o['id']}; our lock goes back after its deadline")
+            return
         try_tx("bittensor", dep["hashpayin"], H.REVEAL, (lg["counter"]["id"], sf, sc))
         deliver(lg["counter"]["id"])
     else:

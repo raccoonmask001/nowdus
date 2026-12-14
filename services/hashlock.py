@@ -33,7 +33,7 @@ from chain import BT, CHAIN_CONFIG, MAX_THIRD_PARTY_GAMMA_DEPOSITS, OUTSIDE, RAO
 DEPLOY_FILE = STATE_DIR / "hashlock-deploy.json"
 BASE_LOCK = ("address", "uint64", "bool", "address", "uint64", "address", "uint64", "uint128", "bytes32")
 BT_LOCK = ("uint8", "uint8", "uint16", "address", "uint64", "uint64", "uint64", "uint64", "uint64",
-           "bytes32", "bytes32", "bytes32", "bytes32")
+           "bytes32", "bytes32", "bytes32", "bytes32", "uint64")
 KINDS = {1: "tao_to_gamma", 2: "alpha_to_gamma", 3: "alpha", 4: "tao"}
 STATES = {0: "none", 1: "locked", 2: "revealed", 3: "delivered", 4: "refunded"}
 ERRORS = {"0x" + selector(f"{e}()").hex(): e for e in (
@@ -132,13 +132,18 @@ def balance(dep: dict, token: str, owner: str, chain: str = "base") -> int:
 
 
 def base_lock_calls(dep: dict, token: str, hashlock: bytes, payee: str, amount: int, deadline: int,
-                    chain: str = "base") -> list:
-    """The calls on `chain` that lock `amount` of `token` for `payee`: (to, signature, args, value in wei)."""
+                    chain: str = "base", owner: str | None = None) -> list:
+    """The calls on `chain` that lock `amount` of `token` for `payee`: (to, signature, args, value in wei).
+    With `owner` (the payer), an allowance a failed lock left is cleared first: USDT refuses to
+    approve over one that is not zero."""
     addr, esc = dep["chains"][chain]["tokens"][token], escrow(dep, chain)
     lock = (esc, LOCK_SIG, (addr, b32(hashlock), payee, amount, deadline))
     if addr == NATIVE:
         return [(*lock, amount)]
-    return [(addr, "approve(address,uint256)", (esc, amount), 0), (*lock, 0)]
+    calls = [(addr, "approve(address,uint256)", (esc, amount), 0), (*lock, 0)]
+    if owner and OUTSIDE[chain].call(addr, "allowance(address,address)", (owner, esc), ("uint256",)):
+        calls.insert(0, (addr, "approve(address,uint256)", (esc, 0), 0))
+    return calls
 
 
 def new_secret() -> tuple[bytes, bytes]:
@@ -245,7 +250,18 @@ def lock_with_authorization_call(dep: dict, chain: str, token: str, payer: str, 
 
 
 def lock_id(locker: str, hashlock: bytes) -> bytes:
+    """A HashPayIn lock's id on Bittensor."""
     return keccak(encode(["address", "bytes32"], [locker, b32(hashlock)]))
+
+
+def escrow_id(payer: str, token: str, hashlock: bytes) -> bytes:
+    """A HashEscrow lock's id: its payer, the token's address (NATIVE for the chain's own coin) and
+    the hashlock, so no lock in another token can take it."""
+    return keccak(encode(["address", "address", "bytes32"], [payer, token, b32(hashlock)]))
+
+
+def token_address(dep: dict, chain: str, token: str) -> str:
+    return dep["chains"][chain]["tokens"][token]
 
 
 def base_now(chain: str = "base") -> int:
@@ -268,12 +284,17 @@ def base_lock(dep: dict, lid: bytes, chain: str = "base") -> dict:
             "token_address": token.lower(), "claimed_at": claimed_at, "amount": amount, "hashlock": h}
 
 
+def owed(dep: dict, lid: bytes, chain: str = "base") -> int:
+    """What a claimed escrow lock still owes its payee (the token refused it at the claim)."""
+    return OUTSIDE[chain].call(escrow(dep, chain), "owed(bytes32)", (b32(lid),), ("uint256",)) or 0
+
+
 def bt_lock(dep: dict, lid: bytes) -> dict:
     r = BT.call(dep["hashpayin"], "locks(bytes32)", (b32(lid),), BT_LOCK)
     if r is None:  # locks() never reverts: the node did not answer
         raise RuntimeError("could not read the lock on Bittensor")
     keys = ("kind", "state", "netuid", "locker", "deadline", "amount", "min_gamma", "revealed_at", "locked_at",
-            "hashlock", "coldkey", "hotkey", "stake_hotkey")
+            "hashlock", "coldkey", "hotkey", "stake_hotkey", "registration")
     d = dict(zip(keys, r))
     d["kind"], d["state"], d["locker"] = KINDS.get(d["kind"]), STATES[d["state"]], d["locker"].lower()
     return d
@@ -418,11 +439,14 @@ def claimed_secrets(dep: dict, lid: bytes, chain: str = "base", from_block: int 
 # ---------- checks a party makes before acting ----------
 
 def check_base_lock(dep: dict, lid: bytes, payee: str, token: str, amount: int, hashlock: bytes, min_left_s: int,
-                    settled_ok: bool = False, chain: str = "base", min_deadline: int | None = None) -> str | None:
+                    settled_ok: bool = False, chain: str = "base", min_deadline: int | None = None,
+                    max_left_s: int | None = None) -> str | None:
     """None if the Base lock pays `payee` exactly `amount` of `token` under `hashlock` and is open for at
     least `min_left_s` more seconds (and until at least `min_deadline`, if given: a filler's lock
     must outlive the customer's); otherwise what is wrong. An observer (the gateway) passes
-    settled_ok: a lock already claimed or refunded is then checked for its terms only."""
+    settled_ok: a lock already claimed or refunded is then checked for its terms only. With
+    `max_left_s`, a deadline further off than that is refused: locking against it would tie up
+    our own lock as long (plan's max_customer_left)."""
     lk = base_lock(dep, lid, chain)
     if not lk["exists"]:
         return f"no such lock on {chain}"
@@ -438,17 +462,19 @@ def check_base_lock(dep: dict, lid: bytes, payee: str, token: str, amount: int, 
         return "the Base lock's deadline is too close"
     if min_deadline is not None and lk["deadline"] < min_deadline:
         return f"the {chain} lock ends too soon after the customer's"
+    if max_left_s is not None and not lk["settled"] and lk["deadline"] > base_now(chain) + max_left_s:
+        return f"the {chain} lock's deadline is too far off"
     return None
 
 
 def check_bt_lock(dep: dict, lid: bytes, want: dict, min_left_s: int, min_deadline: int | None = None,
-                  progressed_ok: bool = False) -> str | None:
+                  progressed_ok: bool = False, max_left_s: int | None = None) -> str | None:
     """None if the Bittensor lock is open, under the right hash, delivers what `want` describes
     and is open for at least `min_left_s` more seconds (and until at least `min_deadline`, if
     given: a filler's lock must outlive the customer's).
     `want`: kind, netuid, coldkey, hashlock, and as the kind needs: hotkey, stake_hotkey,
     min_amount, min_gamma. An observer passes progressed_ok: a lock already revealed or
-    delivered is then checked for its terms only."""
+    delivered is then checked for its terms only. `max_left_s`: as for check_base_lock."""
     lk = bt_lock(dep, lid)
     moved_on = progressed_ok and lk["state"] in ("revealed", "delivered")
     if lk["state"] != "locked" and not moved_on:
@@ -480,6 +506,8 @@ def check_bt_lock(dep: dict, lid: bytes, want: dict, min_left_s: int, min_deadli
         return "the Bittensor lock's deadline is too close"
     if min_deadline is not None and lk["deadline"] < min_deadline:
         return "the Bittensor lock ends too soon after the customer's"
+    if max_left_s is not None and not moved_on and lk["deadline"] > bt_now() + max_left_s:
+        return "the Bittensor lock's deadline is too far off"
     return None
 
 
@@ -557,12 +585,15 @@ def plan(o: dict) -> dict:
     margin         the filler's lock lasts at least this past the customer's: once the filler takes
                    A (publishing both secrets, at the latest at A's deadline), anyone has this long
                    to complete B for the customer, through halts of chain B
+    max_customer_left  the furthest a customer's lock may end, counted when it is checked: a
+                   filler locks no longer than it needs to against it
     """
     a_chain, b_chain = (o["chain"], "bittensor") if o["kind"] == "pay_in" else ("bittensor", o["chain"])
     ta, tb, step = timing(a_chain), timing(b_chain), TIMING["step_s"]
     lock_by, release, claim = 3 * step, tb["window_s"], ta["claim_s"]
+    life = step + lock_by + release + claim + ta["safe_s"]
     return {"a": a_chain, "b": b_chain, "step": step, "sign_s": step, "lock_by": lock_by, "release": release,
-            "claim": claim, "customer_life": step + lock_by + release + claim + ta["safe_s"],
+            "claim": claim, "customer_life": life, "max_customer_left": life + 2 * step,
             "margin": tb["margin_s"], "safe": tb["safe_s"]}
 
 
@@ -582,7 +613,8 @@ def legs(dep: dict, o: dict) -> dict:
         customer = {"chain": "bittensor", "locker": o["seller"]}
         counter = {"chain": chain, "locker": a["payer"]}
     for leg in (customer, counter):
-        leg["id"] = lock_id(leg["locker"], h)
+        leg["id"] = lock_id(leg["locker"], h) if leg["chain"] == "bittensor" else \
+            escrow_id(leg["locker"], token_address(dep, chain, o["token"]), h)
     return {"customer": customer, "counter": counter}
 
 

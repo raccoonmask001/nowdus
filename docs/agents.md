@@ -20,7 +20,7 @@ You make a random 32-byte secret and send only its hash (keccak-256) with your o
 
 1. Post the order. Fillers quote for a few seconds, and the best quote wins (`awarded`). Check that the award's `hashlock` is made with your hash.
 2. Lock your coin on the outside chain (HashEscrow), payable to the filler, under the hashlock. For USDC on Base and Arbitrum this is **one signature** (EIP-3009, `eth_signTypedData_v4`): the filler sends it and pays the gas, and it can make only this lock. For other coins, send `approve` and `lock` yourself.
-3. The filler locks the Gamma, alpha or TAO for you on Bittensor (HashPayIn), for longer than your lock. **Check this lock yourself**: amount, recipient, that it lasts at least the margin past yours, and that it is in a final block.
+3. The filler locks the Gamma, alpha or TAO for you on Bittensor (HashPayIn), for longer than your lock. **Check this lock yourself**, against the order you posted and the chain's own pool, never the gateway's copy of it: amount (at least your `min_out`, and no more than 2% under the pool after the fee), recipient, subnet, that it lasts at least the margin past yours, and that it is in a final block. Check it again once it is final. `nowdus-agent` and the MCP server do all of this.
 4. Hand your secret to the gateway (`POST /orders/ID/release`). It takes it only once it too has seen the filler's lock right and final.
 5. The filler takes your coin with both secrets. That publishes them, and it then completes its own lock for you: the Gamma, alpha or TAO is delivered. If it does not, anyone can complete it with the published secrets, and a keeper does.
 
@@ -76,7 +76,7 @@ From Python, `hl_client.buy(...)` and `hl_client.sell(...)` do the same. Pass `s
 The web service (this site: port 28100 on the local stack, 18100 in the tests) builds what each step of a trade needs and checks the filler's lock before you hand over your secret. It holds no key: you sign or send everything yourself. This is how the website trades, and any program can do the same.
 
 1. Make a secret and post the order with its hash (`POST /api/orders`, the same body as the gateway's `POST /orders`).
-2. Wait for `awarded`: `GET /api/orders/ID`. Check that `hashlock` is `keccak256(award.filler_hash ‖ your hash)`.
+2. Wait for `awarded`: `GET /api/orders/ID`. Check that `hashlock` is `keccak256(award.filler_hash ‖ your hash)`, and that the order and award are the ones you posted: subnet, coin, amount, your addresses and keys, and what you get. The web service's checks are only as good as the service: to trust no one, use `nowdus-agent`, which checks everything on the chains itself.
 3. Ask for each step in turn, with your address:
    - buy: `POST /api/buy/ID/STEP` with `{"buyer": "0x…"}`, steps `lock`, `release`, `receive`
    - sell: `POST /api/sell/ID/STEP` with `{"seller": "0x…"}`, steps `lock`, `release`, `receive` (paid to the seller's own address)

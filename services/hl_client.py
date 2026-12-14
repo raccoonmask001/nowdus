@@ -26,10 +26,12 @@ from __future__ import annotations
 
 import threading
 import time
+from decimal import Decimal
 
+import estimates
 import hashlock as H
 import subnets
-from common import b32, gateway_url, http, hx, log, post_signed
+from common import CONFIG, b32, gateway_url, http, hx, log, post_signed
 
 from chain import BT, OUTSIDE, STAKING, WEI_PER_RAO
 
@@ -65,6 +67,64 @@ def _ours(o: dict, h: bytes) -> str | None:
     """Why the award's hashlock is not one our secret is part of (None if it is)."""
     if b32(o["hashlock"]) != H.lock_hash(b32(o["award"]["filler_hash"]), h):
         return "the award's hashlock is not made with our secret's hash"
+    return None
+
+
+CLIENT_SLACK_BPS = 50  # the pool may move this much between the gateway's floor and our own check
+LOCK_KINDS = {"gamma": ("tao_to_gamma", "alpha_to_gamma"), "alpha": ("alpha",), "tao": ("tao",)}
+
+
+def least_for(pool: int) -> int:
+    """The least an award may give where the pool gives `pool` now: the pool after the fee, less
+    the most a filler may quote under it, and a little for the pool moving since the gateway priced it."""
+    keep = (10_000 - CONFIG["escrow"]["fee_bps"]) * (10_000 - CONFIG["max_spread_bps"] - CLIENT_SLACK_BPS)
+    return pool * keep // 10**8
+
+
+def _same(o: dict, body: dict, keys: tuple) -> str | None:
+    for k in keys:
+        if str(o.get(k)).lower() != str(body[k]).lower():
+            return f"the gateway's order has another {k} than ours"
+    return None
+
+
+def _buy_award_error(o: dict, body: dict) -> str | None:
+    """Why an awarded buy is not the order we posted, or gives too little (None if all is right).
+    The gateway is trusted with nothing: the filler's lock is checked against terms from here, and
+    the price against the chain's own pool."""
+    err = _same(o, body, ("kind", "netuid", "chain", "token", "amount", "buyer", "coldkey")) or \
+        _same(o, body, tuple(k for k in ("hotkey", "want") if k in body))
+    if err:
+        return err
+    if o.get("want") not in LOCK_KINDS or o["award"].get("lock_kind") not in LOCK_KINDS[o["want"]]:
+        return "the award locks something other than what we buy"
+    try:
+        pool = int(Decimal(str(estimates.buy(o["netuid"], o["chain"], o["token"], o["amount"], o["want"])["pool_out"]))
+                   * 10**9)
+    except Exception as e:
+        return f"cannot read the pool to check the price ({e})"
+    least = max(int(body.get("min_out") or 0), least_for(pool))
+    if int(o["award"]["out"]) < least:
+        return f"the award gives {o['award']['out']}, less than the least we take ({least})"
+    return None
+
+
+def _sell_award_error(o: dict, body: dict) -> str | None:
+    """As _buy_award_error, for a sale."""
+    asset = body.get("asset", "alpha")
+    err = _same(o, body, ("kind", "netuid", "chain", "token", "seller", "payout")) or \
+        _same(o, {**body, "asset": asset}, ("asset", "tao") if asset == "tao" else ("asset", "alpha", "stake_hotkey"))
+    if err:
+        return err
+    amount = body["tao" if asset == "tao" else "alpha"]
+    try:
+        est = estimates.sell(o["netuid"], asset, amount, o["chain"], o["token"])
+        pool = int(Decimal(str(est["pool_out"])) * 10 ** H.decimals(o["chain"], o["token"]))
+    except Exception as e:
+        return f"cannot read the pool to check the price ({e})"
+    least = max(int(body.get("min_amount") or 0), least_for(pool))
+    if int(o["award"]["amount"]) < least:
+        return f"the award pays {o['award']['amount']}, less than the least we take ({least})"
     return None
 
 
@@ -138,7 +198,7 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
     a = rec["award"] = o["award"]
     rec.update(t_awarded=time.time(), o=o)
     _journal(journal, rec)
-    err = _ours(o, h) or subnets.order_risk(o)
+    err = _ours(o, h) or _buy_award_error(o, body) or subnets.order_risk(o)
     if err:
         return {**rec, "status": "bad_award", "error": err}
     p, hl = H.plan(o), b32(o["hashlock"])
@@ -158,7 +218,8 @@ def buy(acct, netuid: int, amount: int, coldkey: bytes, hotkey: bytes | None = N
             return {**rec, "status": "not_locked",
                     "error": "the filler did not send the signed lock; the signature has lapsed unused"}
     else:
-        for to, sig, args, value in H.base_lock_calls(dep, token, hl, a["payee"], amount, deadline, chain):
+        for to, sig, args, value in H.base_lock_calls(dep, token, hl, a["payee"], amount, deadline, chain,
+                                                      owner=acct.address):
             rc = _tx(rec, chain, f"{sig.split('(')[0]} {token} (buyer)",
                      OUTSIDE[chain].tx(acct, to, sig, args, value_wei=value))
         if not rc["status_ok"]:
@@ -185,6 +246,8 @@ def _finish_buy(acct, dep: dict, rec: dict, o: dict, s: bytes, release: bool = T
     err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["safe"], deadline + p["margin"])
     if not err and not H.wait_final(dep, "bittensor", bt_id, p["release"]):
         err = "the counter lock is not final"
+    if not err:  # again once final: a reorg could have put other terms under the same id
+        err = H.check_bt_lock(dep, bt_id, H.want_bt(o), p["safe"], deadline + p["margin"])
     if err:
         return {**rec, "status": "bad_counter_lock", "error": err}
     rec["t_counter_locked"] = time.time()
@@ -253,7 +316,7 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
     st, o = http("POST", gateway_url("/orders"), body)
     if st != 200:
         return {**rec, "status": "rejected", "error": o.get("error")}
-    rec["order"] = o["id"]
+    rec.update(order=o["id"], terms=body)  # a resting seller's MatchServer checks matches against these
     _journal(journal, rec)
     o = _wait_status(o["id"], ("awarded", "resting", "unfilled"), 60)
     if not o or o["status"] != "awarded":
@@ -261,7 +324,7 @@ def sell(acct, netuid: int, amount: int, stake_hotkey: bytes | None, payout, min
     a = rec["award"] = o["award"]
     rec.update(t_awarded=time.time(), o=o)
     _journal(journal, rec)
-    err = _ours(o, h) or subnets.order_risk(o)
+    err = _ours(o, h) or _sell_award_error(o, body) or subnets.order_risk(o)
     if err:
         return {**rec, "status": "bad_award", "error": err}
     p, hl, hp = H.plan(o), b32(o["hashlock"]), dep["hashpayin"]
@@ -297,10 +360,15 @@ def _finish_sell(acct, payout, dep: dict, rec: dict, o: dict, s: bytes, release:
     if not H.wait(lambda: H.base_lock(dep, base_id, chain)["exists"], p["lock_by"] + p["step"], 1):
         return {**rec, "status": "no_counter_lock", "error": "the filler did not lock; ours goes back after its "
                                                              "deadline"}
-    err = H.check_base_lock(dep, base_id, payout.address, token, a["amount"], hl, p["safe"], chain=chain,
-                            min_deadline=deadline + p["margin"])
+    def check() -> str | None:
+        return H.check_base_lock(dep, base_id, payout.address, token, a["amount"], hl, p["safe"], chain=chain,
+                                 min_deadline=deadline + p["margin"])
+
+    err = check()
     if not err and not H.wait_final(dep, chain, base_id, p["release"]):
         err = "the counter lock is not final"
+    if not err:  # again once final: a reorg could have put other terms under the same id
+        err = check()
     if err:
         return {**rec, "status": "bad_counter_lock", "error": err}
     rec["t_counter_locked"] = time.time()
@@ -323,6 +391,13 @@ def _await_payment(acct, payout, dep: dict, rec: dict, o: dict) -> dict:
     while True:
         base = H.base_lock(dep, base_id, chain)
         if base["claimed_at"]:
+            if H.owed(dep, base_id, chain):  # claimed for us, but the token would not pay the payout then
+                _try(rec, payout, chain, "pay what the claim owes (payout)", H.escrow(dep, chain),
+                     "pay(bytes32,address)", (base_id, payout.address))
+                if H.owed(dep, base_id, chain):
+                    return {**rec, "status": "owed", "amount": a["amount"], "t_claimed": time.time(),
+                            "error": "claimed for us, but the token does not pay our payout address now: the "
+                                     "escrow owes it, and pay(id, address) sends it"}
             return {**rec, "status": "claimed", "amount": a["amount"], "t_claimed": time.time()}
         lk = H.bt_lock(dep, bt_id)
         if lk["state"] in ("revealed", "delivered"):
@@ -397,8 +472,11 @@ class MatchServer:
 
     KEEP_S = 600  # a secret whose hash was offered but not matched is kept this long
 
-    def __init__(self, name: str, acct, payout, order_id: str):
-        self.name, self.acct, self.payout, self.order_id = name, acct, payout, order_id
+    def __init__(self, name: str, acct, payout, order_id: str, terms: dict):
+        """`terms`: the sale as the seller posted it (sell()'s rec["terms"]): every match is
+        checked against them, not against the gateway's copy."""
+        self.name, self.acct, self.payout, self.order_id, self.terms = name, acct, payout, order_id, terms
+        self.sold = 0  # alpha locked for matches so far
         self.records: dict[str, dict] = {}
         self.secrets: dict[str, tuple[bytes, float]] = {}
         self.used: set[str] = set()
@@ -430,7 +508,12 @@ class MatchServer:
                 m = (o.get("award") or {}).get("match")
                 if o["kind"] == "pay_in" and o["status"] == "awarded" and m and m["cash_out"] == self.order_id \
                         and o["id"] not in self.records:
-                    self.used.add(o["award"]["filler_hash"])
+                    fh = o["award"]["filler_hash"]
+                    if fh in self.used:  # a secret serves one trade: its second would be open to anyone
+                        self.records[o["id"]] = {"order": o["id"], "status": "refused",
+                                                 "error": "the hash of a secret of ours already used"}
+                        continue
+                    self.used.add(fh)
                     self.records[o["id"]] = {"order": o["id"], "status": "seen"}
                     threading.Thread(target=self._fill, args=(o,), daemon=True).start()
 
@@ -454,6 +537,30 @@ class MatchServer:
             time.sleep(1)
         return None
 
+    def _match_error(self, o: dict) -> str | None:
+        """Why a match breaks the seller's own terms (None if it keeps them): our payout, our
+        subnet, coin and stake hotkey, our limit price, and no more alpha than we put up."""
+        t, a = self.terms, o["award"]
+        if a["payee"].lower() != self.payout.address.lower():
+            return "the match pays someone else"
+        if (o["netuid"], o["chain"], o["token"]) != (t["netuid"], t["chain"], t["token"]):
+            return "the match is for another subnet or coin"
+        if b32(a["stake_hotkey"]) != b32(t["stake_hotkey"]) or a["lock_kind"] not in ("alpha", "alpha_to_gamma"):
+            return "the match locks other alpha than ours"
+        to_us = o["amount"] * (10_000 - CONFIG["escrow"]["fee_bps"]) // 10_000
+        if int(a["alpha"]) * int(t["min_amount"]) > to_us * int(t["alpha"]) + int(t["min_amount"]):  # 1 rao rounding
+            return "the match is below our limit price"
+        if self.sold + int(a["alpha"]) > int(t["alpha"]):
+            return "the match takes more alpha than we put up"
+        try:
+            pool = estimates.sell(o["netuid"], "alpha", int(a["alpha"]), o["chain"], o["token"])["pool_out"]
+            least = least_for(int(Decimal(str(pool)) * 10 ** H.decimals(o["chain"], o["token"])))
+        except Exception as e:
+            return f"cannot read the pool to check the price ({e})"
+        if o["amount"] < least:
+            return "the match pays more than 2% under the pool"
+        return None
+
     def _fill_inner(self, o: dict, rec: dict) -> None:
         dep, a, hl, netuid, chain = H.deployment(), o["award"], b32(o["hashlock"]), o["netuid"], o["chain"]
         p, legs = H.plan(o), H.legs(dep, o)
@@ -462,10 +569,11 @@ class MatchServer:
             rec.update(status="not_locked", error="the award is not under a secret of ours")
             return
         sf = kept[0]
-        risk = subnets.order_risk(o)
+        risk = self._match_error(o) or subnets.order_risk(o)
         if risk:
             rec.update(status="not_locked", error=risk)
             return
+        self.sold += int(a["alpha"])
         # 1. The buyer's coin lock: from its signed authorization, which we send, or its own.
         base_id = legs["customer"]["id"]
 
@@ -483,12 +591,16 @@ class MatchServer:
         if not H.wait(locked, 3 * p["step"], 1):
             rec.update(status="not_locked", error="the buyer never locked")
             return
-        err = H.check_base_lock(dep, base_id, a["payee"], o["token"], o["amount"], hl, p["release"] + p["claim"],
-                                chain=chain)
+        def check() -> str | None:
+            return H.check_base_lock(dep, base_id, self.payout.address, o["token"], o["amount"], hl,
+                                     p["release"] + p["claim"], chain=chain, max_left_s=p["max_customer_left"])
+
+        err = check()
         if not err and not H.wait_final(dep, chain, base_id, p["step"]):
             err = "the buyer's lock is not final"
-        err = err or subnets.order_risk(o)
+        err = err or check() or subnets.order_risk(o)  # again once final: a reorg could change the terms
         if err:
+            self.sold -= int(a["alpha"])
             rec.update(status="not_locked", error=err)
             return
         customer_deadline = H.base_lock(dep, base_id, chain)["deadline"]
@@ -516,8 +628,15 @@ class MatchServer:
             H.reclaim_alpha(self.acct, dep, netuid, shk)  # refunded alpha comes back on the pool hotkey
             rec["status"] = "refunded"
             return
-        _try(rec, self.payout, chain, "claim (seller)", H.escrow(dep, chain), H.CLAIM, (base_id, sf, sc))
+        # Our claim first, confirmed: only then complete our lock for the buyer. A failed claim
+        # is tried again while the buyer's lock is open; our own lock goes back if it never lands.
+        claimed = False
+        while not claimed and H.base_now(chain) < customer_deadline:
+            _try(rec, self.payout, chain, "claim (seller)", H.escrow(dep, chain), H.CLAIM, (base_id, sf, sc))
+            claimed = bool(H.wait(lambda: H.base_lock(dep, base_id, chain)["claimed_at"], 2 * p["step"], 1))
+        if not claimed:
+            rec["status"] = "claim_failed"
+            return
         _complete_bt(rec, self.acct, dep, bt_id, (sf, sc))
-        claimed = H.wait(lambda: H.base_lock(dep, base_id, chain)["claimed_at"], 2 * p["step"], 1)
-        rec["status"] = "claimed" if claimed else "claim_failed"
+        rec["status"] = "claimed"
         log(self.name, f"claimed the {o['token']} for matched pay_in {o['id']}")
