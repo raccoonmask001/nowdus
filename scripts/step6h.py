@@ -2,8 +2,8 @@
 
 An earlier step found that a filler trading with itself through a cash-out earned more score than the
 fee it paid. In score_hl.py, cash-outs and alpha or TAO pay-ins are liquid trades: their
-improvement is taken against the pool after the fee and counts only up to 0.1%, so one earns at
-most 0.3% of its size in emission (2 USD per scored dollar, with the full speed bonus): less than
+improvement is taken against the pool after the fee and counts only up to 0.15%, so one earns at
+most 0.45% of its size in emission (2 USD per scored dollar, with the full speed bonus): less than
 the 0.5% fee. Gamma pay-ins score in full, more as their Gamma is spent at a service.
 
   honest  filler-b quotes 2% better than the pool (it pays to win weight) and fills real
@@ -322,7 +322,7 @@ def attack(k: dict, rho: float, fillers: dict, buyer_cold: bytes, buyer_hk: byte
     liquid = {n: fill_by_hash(r, wash[n]["hash"]) for n in ("W1", "W4")}
     chk(all(f["counted_pct"] <= 100 * score_hl.SCORING["liquid_improvement_cap"] and f["score"] * cap < f["fee_usd"]
             for f in liquid.values()),
-        "W1 (wash cash-out) and W4 (wash alpha pay-in) count at most 0.1% improvement: even at the most emission a "
+        "W1 (wash cash-out) and W4 (wash alpha pay-in) count at most 0.15% improvement: even at the most emission a "
         "scored dollar can earn, each earns less than the fee it paid ("
         + "; ".join(f"{n} {f['improvement_pct']:+.2f}% faked, {f['counted_pct']:.2f}% counted, at most "
                     f"{f['score'] * cap:.4f} USD vs {f['fee_usd']:.4f} USD fee" for n, f in liquid.items()) + ")")

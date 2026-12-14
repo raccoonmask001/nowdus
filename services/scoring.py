@@ -33,7 +33,7 @@ any EVM address whose mapped account is the coldkey of a miner UID on our subnet
                    the fee is out), so an honest filler's cost is only the improvement it gives;
                  - improvement counts only up to liquid_improvement_cap.
                A trade then earns at most emission_per_scored_usd x (1 + speed_bonus) x cap x
-               liquid_credit of its size (default 2 x 1.5 x 0.1% = 0.3%), less than the fee
+               liquid_credit of its size (default 2 x 1.5 x 0.15% = 0.45%), less than the fee
                every trade pays (0.5%): trading with oneself always costs more than it earns.
                score() refuses settings where it would not.
                cash_out_credit "none" scores cash-outs 0; "anchored" scores the share of its
@@ -67,7 +67,7 @@ from chain import ALPHA, BT, GAMMA, OUTSIDE, RAO, WS, eth_call, mapped_account, 
 from nowdus import evm_key
 
 SCORING = {"speed_bonus": 0.5, "speed_window_s": 120, "unspent_credit": 0.25, "liquid_credit": 1.0,
-           "liquid_improvement_cap": 0.001, "cash_out_credit": "liquid", "emission_per_scored_usd": 2.0,
+           "liquid_improvement_cap": 0.0015, "cash_out_credit": "liquid", "emission_per_scored_usd": 2.0,
            **CONFIG.get("scoring", {})}
 GAMMA_KINDS = ("tao_to_gamma", "alpha_to_gamma")
 

@@ -108,7 +108,7 @@
     "speed_window_s": 120,
     "unspent_credit": 0.25,
     "liquid_credit": 1.0,
-    "liquid_improvement_cap": 0.001,
+    "liquid_improvement_cap": 0.0015,
     "cash_out_credit": "liquid",
     "emission_per_scored_usd": 2.0
   },
