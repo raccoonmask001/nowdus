@@ -95,7 +95,7 @@ NETWORK = {"name": "Local network", "where": "a local network",
 NETWORK.setdefault("banner_short", f"{NETWORK['name']}: test coins only, nothing here has real value.")
 # path: (page file, title, description, script)
 PAGES = {
-    "/": ("home", "nowdus · Swap into Bittensor without giving up custody",
+    "/": ("home", "Swap into Bittensor without giving up custody",
           ("Buy TAO, alpha or Gamma with USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain, or sell them back. "
            "Miners compete to fill each order; hash locks settle both sides."), "home"),
     "/trade": ("trade", "Trade · nowdus", ("Swap a coin on Base, Arbitrum or BNB Chain for TAO, alpha or Gamma, or back, "
