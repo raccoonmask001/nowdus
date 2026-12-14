@@ -38,15 +38,17 @@ The filler runs its own keeper for its own trades. The keeper completes locks wi
 `services/scoring.py` computes the score of each completed trade from the chains alone:
 
 ```
-score = size in USD x max(price improvement vs the pool, 0) x speed x credit   (0 if the fee was not paid)
+score = size in USD x price improvement vs the pool, from 0 up to 0.15% x speed   (0 if the fee was not paid)
 ```
 
-- **Price improvement** compares what the customer got with what the subnet's pool would have given at the customer's lock. Quoting worse than the pool earns nothing.
+- **Price improvement** compares what the customer got with what the subnet's pool would have given for the customer's money after the fee, at the customer's lock. So your cost is only what you give the customer. Quoting worse than the pool earns nothing.
+- **The 0.15% cap** applies to every trade: Gamma, alpha and TAO buys, and sales. A filler could trade with itself, and what it gets back is worth something to it: TAO and alpha can be sold, and Gamma pays for a service it wanted anyway. With the cap, one trade earns at most 0.45% of its size in emission, less than the 0.5% fee it pays, so trading with yourself always loses money (scripts/step6h.py tests this).
 - **Speed** gives up to +50% for locking soon after the customer.
-- **Credit** ties a fill to real demand. A Gamma pay-in counts 0.25 until its Gamma is spent at a service, and 1.0 once it all is.
-- **Liquid trades** (alpha and TAO buys, and sales) score too, with two limits, because a filler could trade with itself for them. Their improvement is measured against the pool after the fee, so your cost is only what you give the customer. It counts only up to 0.15%, so one trade earns at most 0.45% of its size in emission: less than the 0.5% fee it pays. Trading with yourself always loses money (scripts/step6h.py tests this). Win these by price: 0.15% better than the pool after the fee is the most that scores, and the reference miner sets it with `--liquid-spread-bps`.
+- A Gamma trade counts in full as soon as it is delivered, however long the customer keeps the Gamma.
 
-Your weight is your share of all miners' scores in one epoch of our subnet: validators score each epoch once it ends and set weights then. Miners earn at most 2 dollars of emission for each scored dollar (`scoring.emission_per_scored_usd`). When the epoch's scores are worth less than that, the rest of its miner emission goes to the subnet owner's UID, and the chain burns it. So one small trade can't take a quiet epoch, and buying Gamma from yourself costs more than it earns. In an epoch with no scored trade, all the weight goes to the owner's UID: no miner is paid for an idle epoch.
+Win trades by price: 0.15% better than the pool after the fee is the most that scores. The reference miner sets it with `--spread-bps` for Gamma and `--liquid-spread-bps` for alpha, TAO and sales.
+
+Your weight is your share of all miners' scores in one epoch of our subnet: validators score each epoch once it ends and set weights then. Miners earn at most 2 dollars of emission for each scored dollar (`scoring.emission_per_scored_usd`). When the epoch's scores are worth less than that, the rest of its miner emission goes to the subnet owner's UID, and the chain burns it. So one small trade can't take a quiet epoch. In an epoch with no scored trade, all the weight goes to the owner's UID: no miner is paid for an idle epoch.
 
 Equal quotes are drawn by lot, not by who quoted first, so there is no speed race to the gateway. Beat a tie by a better price.
 
