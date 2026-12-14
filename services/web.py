@@ -25,6 +25,8 @@ can use services/agent.py (or its MCP server), which checks everything itself.
   GET  /api/subnet/N           a subnet: Gamma on or off, its owner's hotkey
   GET  /api/subnet/N/validators  its validators by what their stakers earn, best first (where alpha goes by default)
   GET  /api/subnets            every subnet: its symbol, Gamma on or off, ours or not (kept fresh in the background)
+  GET  /api/catalog, /api/catalog/N   the services directory: subnets that sell a service for Gamma, from
+                               the chain and each service's manifest (web.catalog.rpc may name another chain)
   GET  /api/stats              recent volume, trades, miners, price improvement, settle time,
                                the epoch, and live orders
   GET  /api/estimate?...       what the pool gives now: kind=buy&netuid&chain&token&amount&want, or
@@ -66,6 +68,7 @@ from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl
 
+import catalog
 import estimates
 import hashlock as H
 import identity
@@ -75,7 +78,7 @@ import validators
 from common import CONFIG, MAX_BODY, ROOT, STATE_DIR, b32, gateway_url, http, hx, log
 
 from bittensor.evm.addresses import ss58_to_pubkey
-from chain import BT, GAMMA, STAKING, SUBNET, WEI_PER_RAO, _compact, calldata, netuids, ss58_encode, \
+from chain import BT, GAMMA, Evm, STAKING, SUBNET, WEI_PER_RAO, _compact, calldata, netuids, ss58_encode, \
     storage, storage_many, subnet_gamma_on
 
 NAME = "web"
@@ -97,6 +100,8 @@ PAGES = {
            "Miners compete to fill each order; hash locks settle both sides."), "home"),
     "/trade": ("trade", "Trade · nowdus", ("Swap a coin on Base, Arbitrum or BNB Chain for TAO, alpha or Gamma, or back, "
                                           "from your own wallet."), "trade"),
+    "/services": ("services", "Services · nowdus", ("Inference, GPUs, confidential compute, video and more, sold by "
+                                                   "Bittensor subnets for Gamma. Buy Gamma here with the coins you have."), "services"),
     "/activity": ("activity", "Activity · nowdus", "Live orders and recent trades.", "activity"),
     "/miners": ("miners", "Miners · nowdus", "The miners filling orders, their scores and weights this epoch.", "miners"),
     "/developers": ("developers", "Developers · nowdus", ("Trade from any program: the step API, an MCP server and a "
@@ -302,6 +307,18 @@ def page(path: str, origin: str = "") -> bytes:
     return layout(name, title, description, content, script, origin=origin, path=path)
 
 
+def service_page(n: int, origin: str = "") -> bytes:
+    """One subnet's page in the services directory; services.js fills it from /api/catalog/N."""
+    row = next((r for r in _catalog["subnets"] if r["netuid"] == n), None)
+    name = row["name"] if row else f"Subnet {n}"
+    description = (row or {}).get("description") or f"What subnet {n} sells for Gamma, and how to pay it."
+    name_html = html.escape(name).replace("{{", "&#123;&#123;")
+    description = description.replace("{{", "{ {")
+    content = (WEB / "pages" / "service.html").read_text().replace("{{netuid}}", str(n)).replace("{{name}}", name_html)
+    return layout("services", f"{name} · Services · nowdus", description, content, "services", origin=origin,
+                  path=f"/services/{n}", index=row is not None)
+
+
 def doc_page(name: str, origin: str = "") -> bytes:
     title, description, _ = DOCS[name]
     body, toc = markdown.render((ROOT / "docs" / f"{name}.md").read_text())
@@ -345,7 +362,7 @@ def not_found(origin: str = "") -> bytes:
 
 
 def sitemap(origin: str) -> bytes:
-    urls = [*PAGES, *(f"/docs/{n}" for n in DOCS)]
+    urls = [*PAGES, *(f"/docs/{n}" for n in DOCS), *(f"/services/{r['netuid']}" for r in _catalog["subnets"])]
     return ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
             + "".join(f"  <url><loc>{html.escape(origin + u)}</loc></url>\n" for u in urls) + "</urlset>\n").encode()
 
@@ -418,6 +435,56 @@ def subnet_list(_m, _b):
     if not _subnets_ready.wait(timeout=60):
         return 503, {"error": "the subnet list is still loading from the chain: try again in a minute"}
     return 200, {"subnets": _subnets["subnets"], "service_netuid": H.deployment().get("netuid"), "our_netuid": identity.NETUID}
+
+
+CATALOG = {"name": "Bittensor", "rpc": CONFIG["bittensor_rpc"], "every_s": 900, **CONFIG.get("web", {}).get("catalog", {})}
+CATALOG_FILE = STATE_DIR / "web-catalog.json"
+_catalog: dict = {"t": 0.0, "subnets": []}
+_catalog_ready = threading.Event()
+
+
+def catalog_loop() -> None:
+    """Keeps the services directory fresh: from the copy on disk at once, then from the chain and
+    the manifests every CATALOG["every_s"]. It may read another chain than the one this site
+    trades on (web.catalog.rpc): a testnet site can list the mainnet services."""
+    try:
+        saved = json.loads(CATALOG_FILE.read_text())
+        _catalog.update(t=saved["t"], subnets=saved["subnets"])
+        _catalog_ready.set()
+    except (OSError, ValueError, KeyError):
+        pass
+    evm = BT if CATALOG["rpc"] == CONFIG["bittensor_rpc"] else Evm(CATALOG["rpc"], base_fee_only=True)
+    while True:
+        try:
+            rows = catalog.read(evm)
+            _catalog.update(t=time.time(), subnets=rows)
+            _catalog_ready.set()
+            tmp = CATALOG_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"t": _catalog["t"], "subnets": rows}))
+            tmp.replace(CATALOG_FILE)
+            time.sleep(CATALOG["every_s"])
+        except Exception as e:  # keep the directory we have and try again soon
+            log(NAME, f"services directory failed: {e!r}")
+            time.sleep(60)
+
+
+def catalog_list(_m, _b):
+    """The services directory. `tradable` says whether this site trades on the chain it lists."""
+    if not _catalog_ready.is_set():
+        return 503, {"error": "the services directory is still loading from the chain: try again in a minute"}
+    return 200, {"source": CATALOG["name"], "tradable": CATALOG["rpc"] == CONFIG["bittensor_rpc"], "t": _catalog["t"],
+                 "categories": catalog.TAGS["categories"], "subnets": _catalog["subnets"]}
+
+
+def catalog_one(m, _b):
+    if not _catalog_ready.is_set():
+        return 503, {"error": "the services directory is still loading from the chain: try again in a minute"}
+    n = int(m.group(1))
+    row = next((r for r in _catalog["subnets"] if r["netuid"] == n), None)
+    if not row:
+        return 404, {"error": f"subnet {n} has no Gamma services listed"}
+    return 200, {"source": CATALOG["name"], "tradable": CATALOG["rpc"] == CONFIG["bittensor_rpc"], "t": _catalog["t"],
+                 "categories": catalog.TAGS["categories"], "subnet": row}
 
 
 _head: dict = {"n": None}
@@ -704,6 +771,8 @@ ROUTES = [
     ("GET", r"/api/subnet/(\d+)", subnet),
     ("GET", r"/api/subnet/(\d+)/validators", subnet_validators),
     ("GET", r"/api/subnets", subnet_list),
+    ("GET", r"/api/catalog", catalog_list),
+    ("GET", r"/api/catalog/(\d+)", catalog_one),
     ("GET", r"/api/stats", stats),
     ("GET", r"/api/estimate", estimate),
     ("GET", r"/api/holdings/(0x[0-9a-fA-F]{40})", holdings),
@@ -810,6 +879,9 @@ class Handler(BaseHTTPRequestHandler):
         html_type = "text/html; charset=utf-8"
         if path in PAGES:
             return self._send(200, page(path, self._origin()), html_type)
+        m = re.fullmatch(r"/services/(\d{1,5})", path)
+        if m:
+            return self._send(200, service_page(int(m.group(1)), self._origin()), html_type)
         m = re.fullmatch(r"/docs/(\w+)(\.md)?", path)
         if m and m.group(1) in DOCS:
             if m.group(2):
@@ -861,6 +933,7 @@ def main() -> None:
     a = ap.parse_args()
     threading.Thread(target=score_loop, daemon=True).start()
     threading.Thread(target=subnets_loop, daemon=True).start()
+    threading.Thread(target=catalog_loop, daemon=True).start()
     threading.Thread(target=head_loop, daemon=True).start()
     if H.deployment().get("netuid") is not None:  # the subnet the pages open on, read before anyone asks
         threading.Thread(target=_refresh_subnet, args=(H.deployment()["netuid"],), daemon=True).start()
