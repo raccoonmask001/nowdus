@@ -127,7 +127,7 @@
     },
     {
       "name": "rh-filler-b",
-      "spread_bps": 300,
+      "spread_bps": 150,
       "liquid_spread_bps": 30
     }
   ],
@@ -171,5 +171,5 @@
   },
   "state_dir": "runs/rehearsal",
   "rehearsal": true,
-  "fillers_note": "filler-a quotes 0.2% under the pool after the fee and wins most trades; filler-b quotes 3% under on Gamma and 0.3% on alpha, TAO and sales, so it mostly loses. Every filled trade earns the same reward rate"
+  "fillers_note": "filler-a quotes 0.2% under the pool after the fee and wins most trades; filler-b quotes 1.5% under on Gamma and 0.3% on alpha, TAO and sales, so it mostly loses. Every filled trade earns the same reward rate"
 }

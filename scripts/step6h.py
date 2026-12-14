@@ -199,6 +199,14 @@ def honest(k: dict, buyer_cold: bytes, buyer_hk: bytes, buyer_hk_name: str, fill
         "filler-b won and settled all three (" + ", ".join(o["status"] for o in (o1, o2, o3)) + ")")
     chk(o3["award"]["lock_kind"] == "alpha_to_gamma", "H3: filler-b burned the alpha it bought in H2 into the "
         "buyer's Gamma")
+    limit = {"pay_in": ("min_out", RAO, "of the asset"), "cash_out": ("min_amount", USDC, "USDC")}
+    chk(all(o[limit[o["kind"]][0]] >= o["floor"] > 0 for o in (o1, o2, o3)),
+        "each order, sent with no limit, took at least the floor: the pool after the fee less 2% ("
+        + ", ".join(f"{o['floor'] / limit[o['kind']][1]:.4f} {limit[o['kind']][2]}" for o in (o1, o2, o3)) + ")")
+    sc = score_hl.SCORING
+    chk(score_hl.rate_of(sc, "pay_in", -0.019) == sc["reward_rate"] and score_hl.rate_of(sc, "cash_out", -0.019)
+        == sc["reward_rate"] and score_hl.rate_of(sc, "pay_in", -0.021) == 0.0,
+        "a fill 1.9% under the pool after the fee counts the full rate; one 2.1% under counts 0")
 
     r = score_now("honest, before the buyer spends", fillers)
     f1, f2, f3 = (fill_by_hash(r, recs[n]["o"]["hashlock"]) for n in ("H1", "H2", "H3"))

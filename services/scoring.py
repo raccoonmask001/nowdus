@@ -16,9 +16,10 @@ any EVM address whose mapped account is the coldkey of a miner UID on our subnet
                config "chains" and "prices_usd"; a lock in an unlisted coin is not scored)
   improvement  what the customer got against the subnet's pool at its own lock (the last
                Bittensor block at or before it), at the chain's TAO/USD price at that block, for
-               the customer's money after the fee. Shown only, never scored: a filler prices as it
-               likes, and the gateway gives each order to the best quote at or above the
-               customer's limit (min_out).
+               the customer's money after the fee. A filler prices as it likes down to
+               max_spread_bps under the pool (default 2%): the gateway takes no worse quote, and a
+               fill below that scores 0. Above it, the price changes no score: the gateway gives
+               each order to the best quote at or above the customer's limit.
                  Gamma pay-in  Gamma delivered vs simMintGamma(the coin's USD after the fee, as TAO)
                  alpha pay-in  alpha delivered vs simSwapTaoForAlpha(the same TAO)
                  TAO pay-in    TAO delivered vs the same TAO
@@ -34,7 +35,8 @@ any EVM address whose mapped account is the coldkey of a miner UID on our subnet
                (default 2 x 1.5 x 0.225% = 0.675%), less than the fee every trade pays (0.75%).
                score() refuses settings where it would not. score_cash_outs false scores
                cash-outs 0.
-  score  = size x reward_rate x speed (0 if the fee was not paid)
+  score  = size x reward_rate x speed (0 if the fee was not paid, or the fill was more than
+           max_spread_bps under the pool)
   weight = a filler's score / all fillers' scores
 
 Usage: score_hl.py [--filler NAME ...] [--bt-from N] [--base-to N] [--bt-to N] [--out FILE]
@@ -60,7 +62,7 @@ from chain import ALPHA, BT, GAMMA, OUTSIDE, RAO, WS, eth_call, mapped_account
 from nowdus import evm_key
 
 SCORING = {"speed_bonus": 0.5, "speed_window_s": 120, "reward_rate": 0.00225, "score_cash_outs": True,
-           "emission_per_scored_usd": 2.0, **CONFIG.get("scoring", {})}
+           "emission_per_scored_usd": 2.0, "max_spread_bps": CONFIG["max_spread_bps"], **CONFIG.get("scoring", {})}
 GAMMA_KINDS = ("tao_to_gamma", "alpha_to_gamma")
 
 
@@ -281,9 +283,10 @@ def score(fillers: dict[str, str] | None = None, base_to: int | None = None, bt_
         due = b["amount"] * fee_bps[b["chain"]] // 10_000
         fee_paid = due > 0 and b["claimed"]["fee"] == due
         improvement = got / ref - 1 if ref else 0.0
-        counted = 0.0 if p["kind"] == "cash_out" and not sc["score_cash_outs"] else sc["reward_rate"]
+        counted = rate_of(sc, p["kind"], improvement)
         speed = 1 + sc["speed_bonus"] * max(0.0, 1 - secs / sc["speed_window_s"])
         row.update(improvement_pct=round(improvement * 100, 4), counted_pct=round(counted * 100, 4),
+                   within_spread=improvement >= -sc["max_spread_bps"] / 10_000 - SPREAD_ROUNDING,
                    seconds=secs, speed=round(speed, 4),
                    fee_paid=fee_paid, fee_usd=(H.usd6(b["token"], b["claimed"]["fee"], b["chain"], b["block"]) if b["usd6"] else 0) / USDC,
                    score=b["usd6"] / USDC * counted * speed if fee_paid else 0.0)
@@ -302,6 +305,17 @@ def score(fillers: dict[str, str] | None = None, base_to: int | None = None, bt_
         e["uid"] = miners.get(mapped_account(addr))  # weights go to the miner UID whose coldkey is the filler's EVM key
     return {"scoring": sc, "fee_bps": fee_bps, "chains_to": {"base": base_to, "bittensor": bt_to}, "bt_from": bt_from,
             "fills": fills, "not_scored": rest, "weights": by_filler}
+
+
+SPREAD_ROUNDING = 1e-6  # whole-unit rounding of a quote at the limit
+
+
+def rate_of(sc: dict, kind: str, improvement: float) -> float:
+    """What a fill counts: the reward rate, whatever its price, unless it was more than
+    max_spread_bps under the pool after the fee, or is a cash-out with score_cash_outs off."""
+    if improvement < -sc["max_spread_bps"] / 10_000 - SPREAD_ROUNDING:
+        return 0.0
+    return 0.0 if kind == "cash_out" and not sc["score_cash_outs"] else sc["reward_rate"]
 
 
 def check_cap(sc: dict, fee_bps: dict[str, int]) -> None:

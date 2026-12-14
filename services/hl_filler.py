@@ -64,7 +64,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--name", required=True)
 ap.add_argument("--spread-bps", type=int, required=True,
                 help="on Gamma buys, against the pool after the fee: above 0 gives the buyer less than the pool, "
-                     "below 0 more; any price scores the same, the best quote wins the order")
+                     "below 0 more; at most max_spread_bps (200: 2%%). Any price within it scores the same; "
+                     "the best quote wins the order")
 ap.add_argument("--liquid-spread-bps", type=int,
                 help="on alpha and TAO buys and on sales, the same way (default: --spread-bps)")
 ap.add_argument("--never-lock", action="store_true")
@@ -79,6 +80,9 @@ ap.add_argument("--hotkey", help="the hotkey to register: ss58, 0x pubkey, or WA
 opt = ap.parse_args()
 NAME, SPREAD = opt.name, opt.spread_bps
 LIQUID_SPREAD = SPREAD if opt.liquid_spread_bps is None else opt.liquid_spread_bps
+if max(SPREAD, LIQUID_SPREAD) > CONFIG["max_spread_bps"]:
+    ap.error(f"a spread may be at most max_spread_bps ({CONFIG['max_spread_bps']}): the gateway takes no "
+             "worse quote, and validators score none")
 
 key = evm_key(NAME)
 dep = H.deployment()
