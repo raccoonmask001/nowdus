@@ -1,0 +1,56 @@
+<section class="page-head svc-head">
+  <div class="wrap">
+    <div>
+      <h1>Services you can pay for with Gamma</h1>
+      <p>Bittensor subnets sell inference, GPUs, confidential compute, video and more for Gamma. Buy Gamma here with the coins you already have, then spend it at the service.</p>
+    </div>
+    <div class="head-side">
+      <div class="figure"><div class="label">Subnets with Gamma on</div><div class="value" id="s-subnets"><span class="skeleton">00</span></div></div>
+      <div class="figure"><div class="label">Taking Gamma now</div><div class="value" id="s-serving"><span class="skeleton">00</span></div></div>
+    </div>
+  </div>
+</section>
+<section>
+  <div class="wrap svc-layout">
+    <aside class="svc-side" id="svc-side" aria-label="Filters" tabindex="-1">
+      <div class="svc-side-head"><h2>Filters</h2><button class="icon-btn" type="button" id="svc-side-close" aria-label="Close filters">{{icon:x}}</button></div>
+      <div id="svc-groups">
+        <div class="f-group"><h2 class="side-h">Category</h2><div class="sk-lines"><span class="skeleton">LLM inference</span><span class="skeleton">GPUs and compute</span><span class="skeleton">Confidential</span><span class="skeleton">Sandboxes</span></div></div>
+      </div>
+      <div class="svc-side-foot"><button class="btn btn-secondary" type="button" id="svc-reset2">Clear</button><button class="btn btn-primary" type="button" id="svc-apply">Show results</button></div>
+    </aside>
+    <div class="svc-main">
+      <div class="svc-bar">
+        <label class="search"><span class="sr">Search services</span>{{icon:search}}<input class="input" id="svc-q" type="search" placeholder="Search services or a subnet number" autocomplete="off" spellcheck="false"></label>
+        <button class="btn btn-secondary svc-filter-btn" type="button" id="svc-filters" aria-controls="svc-side" aria-expanded="false">{{icon:sliders}}Filters<span class="f-count" id="svc-fcount" hidden></span></button>
+        <label class="svc-sort"><span class="sr">Sort</span>
+          <select class="input" id="svc-sort">
+            <option value="serving">Available first</option>
+            <option value="netuid">Subnet number</option>
+            <option value="name">Name</option>
+          </select>
+        </label>
+      </div>
+      <div class="svc-quick" id="svc-quick" aria-label="Categories"></div>
+      <div class="svc-meta"><span id="svc-count" aria-live="polite">Loading the directory…</span><span id="svc-source"></span></div>
+      <div class="svc-active" id="svc-active"></div>
+      <div id="svc-note"></div>
+      <div class="svc-list" id="svc-list">
+        <div class="svc-card sk"><span class="svc-av skeleton"></span><div><span class="skeleton">Service name here</span><p class="svc-desc"><span class="skeleton">A short description of what the subnet sells for Gamma</span></p></div></div>
+        <div class="svc-card sk"><span class="svc-av skeleton"></span><div><span class="skeleton">Service name here</span><p class="svc-desc"><span class="skeleton">A short description of what the subnet sells for Gamma</span></p></div></div>
+        <div class="svc-card sk"><span class="svc-av skeleton"></span><div><span class="skeleton">Service name here</span><p class="svc-desc"><span class="skeleton">A short description of what the subnet sells for Gamma</span></p></div></div>
+        <div class="svc-card sk"><span class="svc-av skeleton"></span><div><span class="skeleton">Service name here</span><p class="svc-desc"><span class="skeleton">A short description of what the subnet sells for Gamma</span></p></div></div>
+      </div>
+      <div class="svc-how">
+        <h2>How paying with Gamma works</h2>
+        <ol class="svc-steps">
+          <li><b>Buy Gamma for the subnet</b><span>Here, with USDC, USDT, DAI, ETH or BNB. It lands in your deposit on that subnet, under your hotkey.</span></li>
+          <li><b>Spend it at the service</b><span>Spend the Gamma at the service's hotkey, listed on its page. The service credits your hotkey's account.</span></li>
+          <li><b>Call the API</b><span>Most services take requests signed by your hotkey (btauth/1); some also issue API keys. Each service's docs say how.</span></li>
+        </ol>
+        <p class="mute small">The list is read from the chain and from the manifest each service publishes. Categories are ours, taken from each subnet's own description. <a class="link" href="/api/catalog">The same data as JSON</a>.</p>
+      </div>
+    </div>
+  </div>
+  <div class="svc-scrim" id="svc-scrim" hidden></div>
+</section>
