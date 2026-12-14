@@ -23,7 +23,7 @@
       "banner": "Testnet: Bittensor testnet, Base Sepolia, Arbitrum Sepolia and BSC Testnet. Test coins only, nothing here has real value."
     },
     "catalog": {"name": "Bittensor mainnet", "rpc": "https://lite.chain.opentensor.ai",
-                "note": "this testnet's subnets publish no services: the directory lists mainnet's, and Buy stays off"},
+                "note": "this testnet's subnets publish no services: the directory lists mainnet's"},
     "explorers": {
       "base": "https://sepolia.basescan.org",
       "arbitrum": "https://sepolia.arbiscan.io",
