@@ -62,6 +62,7 @@ from eth_utils import keccak, to_checksum_address
 from nowdus import BT, WEI_PER_RAO, mapped_account, sim_mint_gamma, sim_mint_gamma_with_stake, stake_of
 
 NAME = "hl-gateway"
+MIN_LOCK = 1_000  # HashPayIn.MIN_AMOUNT: the least a seller's lock may hold, in rao
 STATE_FILE = STATE_DIR / "hl-gateway-orders.json"
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
 STEP_S = H.TIMING["step_s"]
@@ -229,6 +230,8 @@ def create(_m, b: dict):
             o.update(alpha=alpha, remaining_alpha=alpha, stake_hotkey=hx(_key32(b["stake_hotkey"], "stake_hotkey")))
         else:
             return 400, {"error": "asset must be alpha or tao; a TAO sale cannot rest"}
+        if (o.get("tao") or o.get("alpha") or 0) < MIN_LOCK:
+            return 400, {"error": f"the seller's lock must hold at least {MIN_LOCK} rao of {o['asset']}"}
     else:
         return 400, {"error": "kind must be pay_in or cash_out"}
     who = o.get("buyer") or o.get("seller")

@@ -57,6 +57,7 @@ from nowdus import (ALPHA, BT, NEURON, OUTSIDE, STAKING, WEI_PER_RAO, eth_call, 
 
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
 CUSHION_BPS = 50  # extra TAO or alpha locked so the promised minimum holds if the price moves
+MIN_LOCK = 1_000  # HashPayIn.MIN_AMOUNT: the least a lock may hold, in rao or alpha
 MIN_STAKE_RAO = 2_100_000  # the chain refuses a stake under 0.002 TAO (AmountTooLow); with room for its fee
 
 ap = argparse.ArgumentParser()
@@ -181,12 +182,12 @@ def quote_pay_in(o: dict) -> dict | None:
         if risk:
             return None
         out = eth_call(ALPHA, "simSwapTaoForAlpha(uint16,uint64)", (netuid, rao), ("uint256",))
-        return {**body, "out": out} if out else None
+        return {**body, "out": out} if out >= MIN_LOCK else None  # under it, the lock would be refused
     # Gamma: it commits to lock at least `lock_amount` (with a cushion).
     if not opt.no_inventory and not risk:
         alpha = alpha_worth(netuid, rao)
         lock = alpha * (10_000 + CUSHION_BPS) // 10_000 + 1
-        for hk in inventory.get(netuid, ()):
+        for hk in inventory.get(netuid, ()) if lock >= MIN_LOCK else ():  # under it, Gamma from TAO
             if held(netuid, hk) >= lock:
                 sim = sim_mint_gamma_with_stake(netuid, alpha)
                 if sim:

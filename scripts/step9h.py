@@ -128,7 +128,7 @@ def a2_a3(k: dict) -> None:
 
 
 def a4_a6(k: dict) -> None:
-    alpha = T.alpha_for_usd(20)
+    alpha = T.alpha_for_usd(100)
     shk = hx(k["seller_hk"])
     section("A4 sell: alpha for USDC through the CLI")
     u0 = T.usdc_of(k["seller_evm"].address)
