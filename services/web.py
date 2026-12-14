@@ -312,9 +312,13 @@ def service_page(n: int, origin: str = "") -> bytes:
     row = next((r for r in _catalog["subnets"] if r["netuid"] == n), None)
     name = row["name"] if row else f"Subnet {n}"
     description = (row or {}).get("description") or f"What subnet {n} sells for Gamma, and how to pay it."
+    tagline = (row or {}).get("tagline") or ""
+    if tagline:
+        description = f"{tagline}. {description}"
     name_html = html.escape(name).replace("{{", "&#123;&#123;")
     description = description.replace("{{", "{ {")
-    content = (WEB / "pages" / "service.html").read_text().replace("{{netuid}}", str(n)).replace("{{name}}", name_html)
+    content = ((WEB / "pages" / "service.html").read_text().replace("{{netuid}}", str(n)).replace("{{name}}", name_html)
+               .replace('id="svd-tagline"></p>', f'id="svd-tagline">{html.escape(tagline).replace("{{", "&#123;&#123;")}</p>'))
     return layout("services", f"{name} · Services · nowdus", description, content, "services", origin=origin,
                   path=f"/services/{n}", index=row is not None)
 
@@ -439,6 +443,7 @@ def subnet_list(_m, _b):
 
 CATALOG = {"name": "Bittensor", "rpc": CONFIG["bittensor_rpc"], "every_s": 900, **CONFIG.get("web", {}).get("catalog", {})}
 CATALOG_FILE = STATE_DIR / "web-catalog.json"
+LOGOS = STATE_DIR / "logos"  # checked copies of the subnets' logos (catalog.logo)
 _catalog: dict = {"t": 0.0, "subnets": []}
 _catalog_ready = threading.Event()
 
@@ -456,7 +461,7 @@ def catalog_loop() -> None:
     evm = BT if CATALOG["rpc"] == CONFIG["bittensor_rpc"] else Evm(CATALOG["rpc"], base_fee_only=True)
     while True:
         try:
-            rows = catalog.read(evm)
+            rows = catalog.read(evm, LOGOS)
             _catalog.update(t=time.time(), subnets=rows)
             _catalog_ready.set()
             tmp = CATALOG_FILE.with_suffix(".tmp")
@@ -795,7 +800,7 @@ def gzipped(tag: str, data: bytes) -> bytes:
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, status: int, data: bytes, ctype: str) -> None:
+    def _send(self, status: int, data: bytes, ctype: str, cache: str = "no-cache", csp: str | None = None) -> None:
         # Every answer is checked again before use (no-cache); an unchanged page or file answers 304,
         # with no body, so a page that loads again downloads nothing it already has.
         tag = hashlib.blake2b(data, digest_size=12).hexdigest()
@@ -810,12 +815,12 @@ class Handler(BaseHTTPRequestHandler):
         if status == 200 and get and tag in (self.headers.get("If-None-Match") or ""):
             self.send_response(304)
             self.send_header("ETag", tag)
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", cache)
             self.end_headers()
             return
         self.send_response(status)
         self.send_header("Content-Type", ctype)
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", cache)
         self.send_header("Vary", "Accept-Encoding")
         if enc:
             self.send_header("Content-Encoding", enc)
@@ -824,8 +829,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
         # A page that asks a wallet to sign must not be framed by another site
-        self.send_header("Content-Security-Policy", "default-src 'self'; connect-src *; style-src 'self' 'unsafe-inline'; "
-                                                    "img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+        self.send_header("Content-Security-Policy", csp or ("default-src 'self'; connect-src *; style-src 'self' 'unsafe-inline'; "
+                                                           "img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"))
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
@@ -879,6 +884,13 @@ class Handler(BaseHTTPRequestHandler):
         html_type = "text/html; charset=utf-8"
         if path in PAGES:
             return self._send(200, page(path, self._origin()), html_type)
+        m = re.fullmatch(r"/logos/(\d{1,5})\.(png|jpg|gif|webp|svg)", path)
+        if m and (LOGOS / f"{m.group(1)}.{m.group(2)}").is_file():
+            # a subnet's logo, copied and checked by catalog.logo; its address changes with the file.
+            # Opened on its own, an SVG still runs nothing: the policy allows no script.
+            return self._send(200, (LOGOS / f"{m.group(1)}.{m.group(2)}").read_bytes(), catalog.IMAGE_TYPES[m.group(2)],
+                              cache="public, max-age=86400",
+                              csp="default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
         m = re.fullmatch(r"/services/(\d{1,5})", path)
         if m:
             return self._send(200, service_page(int(m.group(1)), self._origin()), html_type)

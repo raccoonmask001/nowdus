@@ -12,7 +12,12 @@ Manifests are fetched from addresses anyone with a service hotkey can set, so th
 follows https links to public hosts, reads at most MAX_BYTES, and keeps text and https links
 only. The page shows it as text, never as markup.
 
-Categories are not on chain. A manifest may give its own ("categories": ids from
+Logos are the addresses in the subnets' identities. The site keeps a checked copy of each
+(LOGO_BYTES at most, a PNG, JPEG, GIF, WebP or a script-free SVG), so a visitor's browser asks
+only this site, never thirty others.
+
+Categories and taglines are not on chain. A manifest may give its own tagline ("tagline", 70
+characters) and categories ("categories": ids from
 config/catalog.json); otherwise the directory uses that file's list, made from each subnet's own
 description, and a subnet with neither gets none.
 """
@@ -23,19 +28,27 @@ import ipaddress
 import json
 import re
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from chain import GAMMA, SUBNET, Evm, _compact, ss58_encode, twox128
 from common import ROOT
 
 MAX_BYTES = 256 * 1024
+MODELS_BYTES = 2 * 1024 * 1024
+LOGO_BYTES = 512 * 1024
+LOGO_EVERY_S = 86400
+IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "svg": "image/svg+xml"}
+SVG_BAD = re.compile(rb"<script|javascript:|<foreignobject|<iframe|<embed|<object|<use[^>]+href\s*=\s*([\"']?)(?!#)[^\"'\s>]|\son[a-z]+\s*=", re.I)
 TIMEOUT_S = 8
 TAGS = json.loads((ROOT / "config" / "catalog.json").read_text())
 CATEGORY_IDS = {c["id"] for c in TAGS["categories"]}
 IDENTITY_FIELDS = ("name", "github", "contact", "url", "discord", "description", "logo", "additional")
+MODEL_CATEGORIES = {"inference", "forecasting"}  # where a "models" list means models one can call
 URL_RX = re.compile(r"https://[^\s\"'<>]{1,400}")
 
 
@@ -138,21 +151,94 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_Redirects())
 
 
-def fetch(url: str):
-    """A manifest as JSON, or raises: https to a public host only, MAX_BYTES at most."""
+def download(url: str, limit: int, accept: str = "application/json") -> bytes:
+    """A file, or raises: https to a public host only, `limit` bytes at most."""
     if not _https(url):
         raise ValueError("not an https address")
     if not _public(urllib.parse.urlsplit(url).hostname):
         raise ValueError("not a public host")
-    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "nowdus-directory/1"})
+    req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "nowdus-directory/1"})
     with _opener.open(req, timeout=TIMEOUT_S) as r:
-        body = r.read(MAX_BYTES + 1)
-    if len(body) > MAX_BYTES:
-        raise ValueError("manifest too large")
+        body = r.read(limit + 1)
+    if len(body) > limit:
+        raise ValueError("file too large")
+    return body
+
+
+def fetch(url: str, limit: int = MAX_BYTES):
+    """A manifest (or any JSON) from an https address of a public host."""
+    body = download(url, limit)
     try:
         return json.loads(body)
     except ValueError:
         raise ValueError("not a JSON manifest") from None
+
+
+def models(url: str) -> list[str]:
+    """The model names a service lists: an OpenAI-style {"data": [...]}, a {"models": [...]} or
+    {"models": {name: ...}}, or a bare list; each item a name, or an object with id, model or name."""
+    j = fetch(url, MODELS_BYTES)
+    items = (j.get("data") if isinstance(j.get("data"), list) else j.get("models")) if isinstance(j, dict) else j
+    if isinstance(items, dict):
+        items = list(items)
+    if not isinstance(items, list):
+        return []
+    out = []
+    for x in items:
+        name = x if isinstance(x, str) else next(
+            (x[k] for k in ("id", "model", "name") if isinstance(x, dict) and isinstance(x.get(k), str)), None)
+        if name and name.strip():
+            out.append(_text(name, 80))
+    return list(dict.fromkeys(out))[:400]
+
+
+def image_kind(b: bytes) -> str | None:
+    """What an image file is, from its first bytes; an SVG only if it carries no script or link out."""
+    if b.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if b.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if b[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "webp"
+    head = b[:4096].lstrip().lower()
+    if (head.startswith(b"<svg") or head.startswith(b"<?xml")) and b"<svg" in head and not SVG_BAD.search(b):
+        return "svg"
+    return None
+
+
+def logo(netuid: int, url: str, folder: Path | None) -> str | None:
+    """This site's copy of a subnet's logo, as the path the page loads it from (it changes with the
+    file, so a browser may keep it). Read again once a day, or when the address changes; a copy
+    that fails to download keeps the last good one."""
+    if folder is None or not _https(url):
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    meta_file = folder / f"{netuid}.json"
+    try:
+        meta = json.loads(meta_file.read_text())
+    except (OSError, ValueError):
+        meta = {}
+    have = meta.get("url") == url and (folder / f"{netuid}.{meta.get('kind')}").is_file()
+    if have and time.time() - meta.get("t", 0) < LOGO_EVERY_S:
+        return f"/logos/{netuid}.{meta['kind']}?v={meta['v']}"
+    try:
+        body = download(url, LOGO_BYTES, "image/*")
+        kind = image_kind(body)
+    except Exception:
+        kind = None
+    if not kind:
+        return f"/logos/{netuid}.{meta['kind']}?v={meta['v']}" if have else None
+    v = hashlib.blake2b(body, digest_size=6).hexdigest()
+    tmp = folder / f"{netuid}.{kind}.tmp"
+    tmp.write_bytes(body)
+    tmp.replace(folder / f"{netuid}.{kind}")
+    for old in folder.glob(f"{netuid}.*"):
+        if old.suffix[1:] in IMAGE_TYPES and old.suffix[1:] != kind:
+            old.unlink()
+    meta_file.write_text(json.dumps({"url": url, "kind": kind, "v": v, "t": time.time()}))
+    return f"/logos/{netuid}.{kind}?v={v}"
 
 
 def _text(v, n: int) -> str:
@@ -191,8 +277,9 @@ def read_manifest(netuid: int, hotkey: str, url: str) -> dict:
     text = " ".join([_text(m.get("description"), 2000)] + [_text(s.get("description"), 400) for s in svcs]).lower()
     gamma = [p for p in pays if p.get("type") == "gamma"]
     cats = [c for c in (m.get("categories") if isinstance(m.get("categories"), list) else []) if c in CATEGORY_IDS]
+    models_url = _https(m.get("models")) or next((s["models"] for s in svcs if _https(s.get("models"))), None)
     out.update(
-        ok=True, name=_text(m.get("name"), 60), description=_text(m.get("description"), 600),
+        ok=True, models_url=models_url or link("pricing"), name=_text(m.get("name"), 60), tagline=_text(m.get("tagline"), 70), description=_text(m.get("description"), 600),
         verified=any(isinstance(p, dict) and p.get("netuid") == netuid and p.get("hotkey") == hotkey for p in pubs),
         gamma=bool(gamma), signature=_text(gamma[0].get("signature"), 20) if gamma else "",
         x402=any(p.get("type") == "x402" for p in pays), keys=isinstance(m.get("keys"), dict),
@@ -215,18 +302,34 @@ def _status(svcs: list[dict]) -> str:
     return "no_manifest"
 
 
-def subnet_entry(evm: Evm, netuid: int) -> dict:
+def _site(url: str | None) -> str | None:
+    if url and "://" not in url:
+        url = "https://" + url
+    return _https(url)
+
+
+def subnet_entry(evm: Evm, netuid: int, logos: Path | None = None) -> dict:
     ident = identity(evm, netuid)
     svcs = [read_manifest(netuid, hk, url) for hk, url in services(evm, netuid)[:6]]
     ok = [s for s in svcs if s["ok"]]
     main = next((s for s in ok if s["gamma"]), ok[0] if ok else None)
     cats = next((s["categories"] for s in ok if s["categories"]), None) or TAGS["subnets"].get(str(netuid), [])
+    names: list[str] = []
+    if main and main.get("models_url") and set(cats) & MODEL_CATEGORIES:
+        try:
+            names = models(main["models_url"])
+        except Exception:
+            pass
+    about = _text(ident.get("description"), 300)
+    tagline = ((main or {}).get("tagline") or TAGS.get("taglines", {}).get(str(netuid))
+               or (about if len(about) <= 70 else ""))
     return {"netuid": netuid, "name": _text(ident.get("name"), 60) or (main or {}).get("name") or f"Subnet {netuid}",
+            "tagline": tagline,
             "service": (main or {}).get("name", ""),
             "about": _text(ident.get("description"), 300),
             "description": (main or {}).get("description") or _text(ident.get("description"), 600),
-            "website": _https(ident.get("url")) or (_https("https://" + ident["url"]) if ident.get("url") and "://" not in ident["url"] else None),
-            "github": _https(ident.get("github")) or (_https("https://" + ident["github"]) if ident.get("github") and "://" not in ident["github"] else None),
+            "website": _site(ident.get("url")), "github": _site(ident.get("github")),
+            "logo": logo(netuid, ident.get("logo"), logos), "models": names,
             "status": _status(svcs), "categories": [c for c in cats if c in CATEGORY_IDS],
             "verified": any(s.get("verified") for s in ok),
             "openai": any(s.get("openai") for s in ok), "anthropic": any(s.get("anthropic") for s in ok),
@@ -237,8 +340,9 @@ def subnet_entry(evm: Evm, netuid: int) -> dict:
             "services": svcs}
 
 
-def read(evm: Evm) -> list[dict]:
-    """The whole directory: a few reads per subnet with Gamma on, and one fetch per manifest."""
+def read(evm: Evm, logos: Path | None = None) -> list[dict]:
+    """The whole directory: a few reads per subnet with Gamma on, one fetch per manifest, and its
+    logo and model list when due."""
     ids = gamma_subnets(evm)
     with ThreadPoolExecutor(4) as ex:
-        return list(ex.map(lambda n: subnet_entry(evm, n), ids))
+        return list(ex.map(lambda n: subnet_entry(evm, n, logos), ids))
