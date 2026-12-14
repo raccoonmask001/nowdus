@@ -39,7 +39,7 @@ function monogram(r, cls = "svc-av") {
 }
 
 function avatar(r, cls = "svc-av") {
-  if (!r.logo || !r.logo.startsWith("/logos/")) return monogram(r, cls);
+  if (!r.logo || !/^\/(logos|assets)\//.test(r.logo)) return monogram(r, cls);
   return `<span class="${cls} has-logo" data-netuid="${r.netuid}" data-name="${esc(r.name)}"><img src="${esc(r.logo)}" alt="" width="64" height="64" loading="lazy" decoding="async"></span>`;
 }
 

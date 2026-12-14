@@ -329,7 +329,7 @@ def subnet_entry(evm: Evm, netuid: int, logos: Path | None = None) -> dict:
             "about": _text(ident.get("description"), 300),
             "description": (main or {}).get("description") or _text(ident.get("description"), 600),
             "website": _site(ident.get("url")), "github": _site(ident.get("github")),
-            "logo": logo(netuid, ident.get("logo"), logos), "models": names,
+            "logo": logo(netuid, ident.get("logo"), logos) or TAGS.get("logos", {}).get(str(netuid)), "models": names,
             "status": _status(svcs), "categories": [c for c in cats if c in CATEGORY_IDS],
             "verified": any(s.get("verified") for s in ok),
             "openai": any(s.get("openai") for s in ok), "anthropic": any(s.get("anthropic") for s in ok),

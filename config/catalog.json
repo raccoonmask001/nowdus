@@ -1,5 +1,5 @@
 {
-  "note": "Categories and one-line taglines of the services directory, written from each subnet's own description and manifest (no claims of our own). Not on chain: a service's manifest may list its own ids under \"categories\", which win; otherwise each mainnet subnet gets the ones below, taken from its own on-chain description and manifest.",
+  "note": "Categories and one-line taglines of the services directory, written from each subnet's own description and manifest (no claims of our own). \"logos\" are this site's own files, shown only while the logo link in a subnet's identity fails. Not on chain: a service's manifest may list its own ids under \"categories\", which win; otherwise each mainnet subnet gets the ones below, taken from its own on-chain description and manifest.",
   "categories": [
     {"id": "inference", "label": "LLM inference"},
     {"id": "compute", "label": "GPUs & compute"},
@@ -16,6 +16,9 @@
     {"id": "robotics", "label": "Robotics"},
     {"id": "alignment", "label": "Alignment"}
   ],
+  "logos": {
+    "22": "/assets/logo-sn22.png"
+  },
   "taglines": {
     "4": "Compute marketplace",
     "19": "Paid blockchain RPC endpoints",
