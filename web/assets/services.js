@@ -335,6 +335,7 @@ function facts(r) {
     ${row("Works with", esc(features(r).join(", ")))}
     ${row(r.services.length > 1 ? "Service hotkeys" : "Service hotkey", hks)}
     ${row("Links", linkList ? `<span class="fact-links">${linkList}</span>` : "")}
+    ${row("For agents", `<a class="link" href="/services/${r.netuid}.md">Everything as Markdown</a>`)}
   </dl></div>`;
 }
 
