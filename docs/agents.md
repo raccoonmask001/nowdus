@@ -12,8 +12,6 @@ This page is for programs that trade. There are three ways in:
 
 The web service also serves `/llms.txt` (a short map), `/llms-full.txt` (the map and every guide), `/agents.md` (this page) and `/api` (every route, as JSON).
 
-> Prototype: this runs on local chains and on public testnets, with test coins. Addresses, chains and limits will change.
-
 ## One trade, step by step
 
 You make a random 32-byte secret and send only its hash (keccak-256) with your order, as `customer_hash`. The filler does the same, and the award names both. Both locks are made under `hashlock = keccak256(filler_hash ‖ customer_hash)`, which opens only with both secrets.

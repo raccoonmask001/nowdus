@@ -2,7 +2,7 @@
 
 > nowdus swaps coins on Base, Arbitrum and BNB Chain (USDC, USDT, DAI, ETH, BNB) for TAO, a subnet's alpha, or Gamma credits on Bittensor, and back. Each side locks its own funds under one hash of two secrets, one from each side, so no key of the service can move them. A customer needs only the coin it pays with: no bond, no TAO, and for USDC on Base or Arbitrum no gas (one signature). A program trades with one EVM key, over HTTP, a command-line tool or MCP.
 
-This is a prototype on test chains. The coins have no value, and chain ids, contracts and limits will change: read them from [/api/config]({{origin}}/api/config), not from this file.
+{{network_note}}Read chain ids, contracts and limits from [/api/config]({{origin}}/api/config), not from this file.
 
 How a trade goes:
 

@@ -2,8 +2,6 @@
 
 A validator of our subnet scores the miners (fillers) from the chains and sets weights. It needs no gateway, no API and no one else's key: every trade is in the HashEscrow and HashPayIn logs.
 
-> Prototype: this runs on local chains only.
-
 ## What a validator needs
 
 - **A hotkey registered on our subnet,** with stake. A validator permit goes to the top `max_validators` by stake. The hotkey signs the weights.

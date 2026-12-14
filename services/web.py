@@ -356,6 +356,7 @@ def llms(origin: str, full: bool = False) -> bytes:
     """/llms.txt (llmstxt.org) with absolute links; with full, every guide follows it."""
     text = (WEB / "llms.txt").read_text().replace("{{origin}}", origin)
     text = text.replace("{{netuid}}", str(H.deployment().get("netuid", 2)))
+    text = text.replace("{{network_note}}", f"{NETWORK['banner']} " if NETWORK["banner"] else "")
     serving = [r for r in _catalog["subnets"] if r["status"] == "serving"]
     text = text.replace("{{services}}", "".join(
         f"- [{catalog_md.md(r['name'], 60)}, subnet {r['netuid']}]({origin}/services/{r['netuid']}.md): "
@@ -528,7 +529,7 @@ def details_loop() -> None:
 
 
 def _md_args() -> tuple:
-    return (CATALOG["name"], _catalog["t"], CATALOG["rpc"] == CONFIG["bittensor_rpc"],
+    return (CATALOG["name"], _catalog["t"], NETWORK["banner"],
             {c["id"]: c["label"] for c in catalog.TAGS["categories"]}, COINS)
 
 

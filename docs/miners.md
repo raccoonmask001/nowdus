@@ -2,8 +2,6 @@
 
 A miner of our subnet is a **filler**. It quotes every order at the gateway, fills the orders it wins with its own money, and settles through hash locks. Quotes are sealed: no filler sees another's quote until the auction ends, so send your best price the first time. All quotes are shown after the award. Validators read the chains and weight its UID by the trades it filled (see [validators.md](validators.md)).
 
-> Prototype: this runs on local chains and on public testnets, with test coins.
-
 ## What a filler needs
 
 - **One EVM key.** It is the same address on Bittensor's EVM and on every outside chain, and its mapped account is the filler's coldkey. Validators and the gateway find the filler's UID from this key, so quote and lock with the key you registered with.

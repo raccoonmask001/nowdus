@@ -61,7 +61,7 @@ function features(r) {
 }
 
 function buyButton(r, data, cls = "btn-sm", page = false) {
-  if (!data.tradable || r.status !== "serving") return "";
+  if (r.status !== "serving") return "";
   return `<a class="btn btn-primary ${cls}" href="/trade?mode=buy&want=gamma&netuid=${r.netuid}">Buy Gamma</a>`;
 }
 
@@ -244,8 +244,7 @@ async function directory() {
   setView(saved);
   logoFallback($("#svc-list"));
   data = await load("/api/catalog", () => { $("#svc-count").textContent = "The directory is loading from the chain. The first read takes about two minutes…"; });
-  $("#svc-source").textContent = `From ${data.source} · read ${ago(data.t)}${data.tradable ? "" : " · Buy opens on mainnet"}`;
-  if (!data.tradable) $("#svc-source").title = "This site trades on a test network, where these subnets do not exist, so Buy is off here.";
+  $("#svc-source").textContent = `From ${data.source} · read ${ago(data.t)}`;
   render();
 
   let typing;
@@ -304,7 +303,7 @@ function steps(r, d) {
   const docs = r.services.find((x) => x.links?.docs)?.links.docs;
   const sign = r.signature === "btauth/1" ? "Sign each request with your hotkey (btauth/1)" : "Call the API as the service's docs say";
   return `<ol class="svc-steps">
-    <li><b>Buy Gamma for subnet ${r.netuid}</b><span>${d.tradable ? `<a class="link" href="/trade?mode=buy&want=gamma&netuid=${r.netuid}">Here</a>` : "Here"}, with USDC, USDT, DAI, ETH or BNB. It lands in your deposit on subnet ${r.netuid}, under your hotkey.</span></li>
+    <li><b>Buy Gamma for subnet ${r.netuid}</b><span><a class="link" href="/trade?mode=buy&want=gamma&netuid=${r.netuid}">Here</a>, with USDC, USDT, DAI, ETH or BNB. It lands in your deposit on subnet ${r.netuid}, under your hotkey.</span></li>
     <li><b>Spend it at the service's hotkey</b><span><span class="hk"><code>${esc(short(s.hotkey, 6))}</code><button class="icon-btn" type="button" data-copy="${esc(s.hotkey)}" aria-label="Copy the service hotkey">${icon("copy")}</button></span> The service credits your hotkey's account with it.</span></li>
     <li><b>${sign}</b><span>${r.keys ? "You can also make API keys by API. " : ""}${docs ? ext(docs, "Read the service's docs", "link") : "The service's manifest lists its API below."}</span></li>
   </ol>`;
@@ -369,7 +368,7 @@ async function subnet() {
   $("#svd-tagline").textContent = r.tagline || "";
   $("#svd-sub").innerHTML = meta(r);
   $("#svd-cta").innerHTML = buyButton(r, d, "", true)
-    + (r.website ? ext(r.website, `Open ${esc(domain(r.website))}${icon("external")}`, `btn ${d.tradable && r.status === "serving" ? "btn-secondary" : "btn-primary"}`) : "");
+    + (r.website ? ext(r.website, `Open ${esc(domain(r.website))}${icon("external")}`, `btn ${r.status === "serving" ? "btn-secondary" : "btn-primary"}`) : "");
   const ok = r.services.filter((s) => s.ok);
   const eps = ok.flatMap((s) => s.endpoints || []);
   const warn = r.status === "not_accepting"
@@ -385,9 +384,9 @@ async function subnet() {
     ${r.status === "serving" ? `<div class="svd-sec"><h2>Pay with Gamma</h2>${steps(r, d)}</div>` : ""}
     ${modelList(r)}
     ${eps.length ? `<div class="svd-sec"><h2>What you can call</h2>${eps.map(endpoint).join("")}</div>` : ""}
-    <p class="svd-source">From ${esc(d.source)} · read ${ago(d.t)}${d.tradable ? "" : " · Buy opens on mainnet"}</p>`;
+    <p class="svd-source">From ${esc(d.source)} · read ${ago(d.t)}</p>`;
   $("#svd-side").innerHTML = facts(r);
-  if (r.status === "serving" && d.tradable) {
+  if (r.status === "serving") {
     $("#svd-bar").innerHTML = `<div><b>${esc(r.name)}</b><span class="mute">SN ${r.netuid}</span></div>${buyButton(r, d, "", true)}`;
     $("#svd-bar").hidden = false;
   }

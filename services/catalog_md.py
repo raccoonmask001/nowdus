@@ -82,7 +82,7 @@ def _cats(r: dict, labels: dict) -> str:
     return ", ".join(labels.get(c, c) for c in r["categories"])
 
 
-def _pay(r: dict, svc: dict, origin: str, tradable: bool, coins: str) -> list[str]:
+def _pay(r: dict, svc: dict, origin: str, coins: str) -> list[str]:
     n = r["netuid"]
     sign = ("sign each request with your hotkey (btauth/1), as the service's docs say" if r.get("signature") == "btauth/1"
             else "call the API as the service's docs say")
@@ -93,18 +93,17 @@ def _pay(r: dict, svc: dict, origin: str, tradable: bool, coins: str) -> list[st
         f"2. Spend it at the service's hotkey {code(svc['hotkey'])}: the service credits your hotkey's account with it.",
         f"3. Then {sign}." + (" The service can also make API keys." if r.get("keys") else ""),
     ]
-    if not tradable:
-        lines.append("\nThis nowdus runs on test networks, where these services do not exist: Gamma bought here is a test "
-                     "coin. The directory is read from Bittensor mainnet, so buying for these services opens with mainnet.")
     return lines
 
 
-def index(rows: list[dict], dets: dict, origin: str, source: str, t: float, tradable: bool, labels: dict, coins: str) -> str:
+def index(rows: list[dict], dets: dict, origin: str, source: str, t: float, note: str, labels: dict, coins: str) -> str:
+    """/services.md. note: the site's network banner, if it shows one."""
     serving = [r for r in rows if r["status"] == "serving"]
     rest = [r for r in rows if r["status"] != "serving"]
     out = [
         "# Services paid with Gamma",
         "",
+        *([md(note, 300), ""] if note else []),
         f"> The Bittensor subnets that sell a service for Gamma now: what each sells, how it is called, where its prices are, "
         f"and how to pay it. {len(serving)} take Gamma now. Read from {source} at {when(t)}; the list is read again every "
         f"15 minutes, and each service's files every few hours.",
@@ -149,11 +148,12 @@ def index(rows: list[dict], dets: dict, origin: str, source: str, t: float, trad
     return "\n".join(out).rstrip() + "\n"
 
 
-def subnet(r: dict, det: dict | None, origin: str, source: str, t: float, tradable: bool, labels: dict, coins: str) -> str:
+def subnet(r: dict, det: dict | None, origin: str, source: str, t: float, note: str, labels: dict, coins: str) -> str:
     det = det or {}
     svc = _svc(r)
     n = r["netuid"]
     out = [f"# {md(r['name'], 60)}" + (f": {md(r['tagline'], 100)}" if r.get("tagline") else ""), ""]
+    out += [md(note, 300), ""] if note else []
     if r.get("description") or r.get("about"):
         out += [f"> {md(r.get('description') or r.get('about'), 600)}", ""]
     out += [f"Subnet {n} on {source}, {STATUS.get(r['status'], r['status'])}. Read at {when(t)}"
@@ -170,7 +170,7 @@ def subnet(r: dict, det: dict | None, origin: str, source: str, t: float, tradab
         out += ["No service on this subnet has a manifest that loads, so there is nothing to buy here yet.", ""]
         return "\n".join(out).rstrip() + "\n"
     if r["status"] == "serving":
-        out += ["## How to pay with Gamma", ""] + _pay(r, svc, origin, tradable, coins) + [""]
+        out += ["## How to pay with Gamma", ""] + _pay(r, svc, origin, coins) + [""]
     eps = svc.get("endpoints") or []
     if eps:
         out += ["## Products", "", "What the service's manifest says it sells:", ""]
