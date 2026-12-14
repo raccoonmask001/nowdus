@@ -33,8 +33,8 @@ STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
 USDC = 10**6  # mock USDC base units per dollar
 RAO = 10**9
 
-FEE_POLICIES = ("hold", "buy_alpha", "buy_and_burn")  # what to do with the USDC fees; hold is the default
-CONFIG.setdefault("fee_policy", "hold")
+FEE_POLICIES = ("hold", "buy_alpha", "buy_and_burn")  # what the treasury does with the fees (treasury.py)
+CONFIG.setdefault("fee_policy", "buy_alpha")
 if CONFIG["fee_policy"] not in FEE_POLICIES:
     raise SystemExit(f"fee_policy must be one of {FEE_POLICIES}, not {CONFIG['fee_policy']!r}")
 
