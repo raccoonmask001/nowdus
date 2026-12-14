@@ -27,6 +27,7 @@ How a trade goes:
 - [Buy estimate]({{origin}}/api/estimate?kind=buy&netuid={{netuid}}&chain=base&token=USDC&amount=25&want=gamma): what the subnet's pool gives now, the price a filler must beat
 - [Sell estimate]({{origin}}/api/estimate?kind=sell&netuid={{netuid}}&asset=alpha&amount=0.01&chain=base&token=USDC): the same for a sale, in the coin
 - [Subnets]({{origin}}/api/subnets): every subnet, its symbol, and whether Gamma is on
+- [Services]({{origin}}/api/catalog): the subnets that sell a service for Gamma (inference, GPUs, confidential compute, video and more), with each one's endpoints, payment and service hotkeys
 - [Live orders]({{origin}}/api/orders): the open orders at the gateway, and those that ended in the last minute
 - [Holdings]({{origin}}/api/holdings/0xADDRESS): an address's coins on each chain, its TAO, and its alpha by subnet and hotkey
 

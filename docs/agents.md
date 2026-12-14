@@ -101,6 +101,7 @@ Helpers for planning a trade:
 | `GET /api/estimate?kind=sell&netuid=2&asset=alpha&amount=0.01&chain=base&token=USDC` | the same for a sale, in the coin |
 | `GET /api/holdings/0xADDRESS` | coins on each chain, TAO, and alpha by subnet and hotkey |
 | `GET /api/subnet/N` | whether Gamma is on, and the owner's hotkey |
+| `GET /api/catalog`, `GET /api/catalog/N` | the services directory: subnets that sell a service for Gamma, each with its manifest's endpoints, how it takes payment, its service hotkeys, and whether the manifest names the hotkey the chain lists (`verified`) |
 | `GET /api/subnet/N/validators` | the subnet's validators by estimated yield for their stakers, best first: name, hotkey, take, stake (the first is where alpha goes when a buy names no hotkey) |
 | `POST /api/faucet` `{"address"}` | local test coins, on the local stack only (`scripts/stack.py`) |
 
