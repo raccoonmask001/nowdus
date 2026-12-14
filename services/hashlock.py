@@ -352,9 +352,10 @@ def _get_logs(chain: str, address: str, topics: list, lo: int, hi: int) -> list:
         r = evm(chain).rpc("eth_getLogs", q)
         if "error" not in r:
             return r["result"]
-        # A public RPC spreads calls over nodes, and the one answering may be a block or two behind
-        # the one that gave the head: it refuses the range, so ask again once it has caught up.
-        if "beyond current head" not in str(r["error"]) or i == 5:
+        # A public RPC spreads calls over nodes: the one answering may be a block or two behind the
+        # one that gave the head, or keep less history than the others. It refuses the range, so
+        # ask again: another node, or the same one caught up, answers.
+        if not any(m in str(r["error"]) for m in ("beyond current head", "pruned history")) or i == 5:
             raise RuntimeError(f"eth_getLogs: {r['error']}")
         time.sleep(1)
 
