@@ -23,6 +23,13 @@ approve and lock. Run `keeper` alongside to complete or refund this key's own lo
   cancel ID                                withdraw an open or resting order
   trades                                   the journaled trades and their last status
   keeper [--every S]                       complete or refund this key's locks, forever
+  autosell --netuid N (--stake-hotkey H | --tao) --keep X [--max X] [--every S] [--min-usd X]
+      [--max-slippage-bps B] [--token USDC] [--chain base] [--from-wallet W] [--once]
+                                           a standing sale: every S seconds (default a day), sell
+                                           what is above X: a miner's or validator's earnings as
+                                           they come. --from-wallet first moves a local wallet's
+                                           alpha above X to this key with btcli, so a native
+                                           coldkey's earnings sell too
 
 C and H are ss58 addresses, 0x public keys, or WALLET and WALLET/HOTKEY of a local wallet. Amounts
 are in whole units (12.5 USDC; 0.3 alpha); --min-out is in Gamma, alpha or TAO.
@@ -33,6 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 from decimal import Decimal
@@ -43,9 +51,11 @@ import hl_client as C
 from common import gateway_url, http, hx
 from eth_account import Account
 
-from chain import ALPHA, RAO, eth_call, mapped_account, pub, sim_mint_gamma, ss58_of
+from chain import ALPHA, BT, RAO, WALLETS, WEI_PER_RAO, WS, eth_call, mapped_account, pub, sim_mint_gamma, ss58_encode, \
+    ss58_of, stake_of
 
 STATE = Path(os.environ.get("NOWDUS_STATE") or Path.home() / ".nowdus" / "trades")
+MIN_LOCK = 1_000  # HashPayIn.MIN_AMOUNT: the least alpha or TAO (in rao) a lock may hold
 
 
 def out(obj) -> int:
@@ -219,6 +229,82 @@ def keeper(a) -> int:
     return 0
 
 
+def move_from_wallet(a, key) -> dict | None:
+    """Moves the wallet's alpha on the hotkey above --keep (at most --max) to this key's coldkey
+    (same subnet, same hotkey: no pool trade), with btcli, which signs with the wallet's coldkey."""
+    hk, cold = key32(a.stake_hotkey), key32(a.from_wallet)
+    move = stake_of(hk, cold, a.netuid) - units(a.keep, 9)
+    if a.max:
+        move = min(move, units(a.max, 9))
+    if move < MIN_LOCK:
+        return None
+    args = ["btcli", "stake", "transfer", "--dest", ss58_encode(mapped_account(key.address)), "--hotkey", ss58_encode(hk),
+            "--netuid", str(a.netuid), "--amount-alpha", f"{Decimal(move) / RAO:.9f}", "-w", a.from_wallet,
+            "--wallet-path", str(WALLETS), "--network", WS, "-y", *a.btcli_arg]
+    if a.wallet_password_file:
+        args += ["--wallet-password-file", a.wallet_password_file]
+    p = subprocess.run(args, capture_output=True, text=True, timeout=300)
+    return {"moved": move, "moved_alpha": move / RAO, "ok": p.returncode == 0,
+            **({} if p.returncode == 0 else {"error": (p.stderr or p.stdout)[-300:]})}
+
+
+def autosell_once(a, key) -> dict:
+    import estimates
+    row: dict = {"t": time.time()}
+    asset = "tao" if a.tao else "alpha"
+    if a.from_wallet:  # --keep and --max apply to the wallet; the key sells what moved
+        move = move_from_wallet(a, key)
+        row["move"] = move and {k: v for k, v in move.items() if k != "moved"}
+        if not move:
+            return {**row, "status": "nothing_to_sell"}
+        if not move["ok"]:
+            return {**row, "status": "move_failed"}
+        amount = move["moved"]
+    else:
+        held = (BT.balance_wei(key.address) // WEI_PER_RAO if a.tao
+                else stake_of(key32(a.stake_hotkey), mapped_account(key.address), a.netuid))
+        amount = held - units(a.keep, 9)
+        if a.max:
+            amount = min(amount, units(a.max, 9))
+        if amount < MIN_LOCK:
+            return {**row, "status": "nothing_to_sell", "held": held / RAO}
+    est = estimates.sell(a.netuid, asset, amount, a.chain, a.token)
+    for _ in range(6):  # one sale stays under the size limit; the rest sells next time
+        if est["usd"] <= H.MAX_USD * 0.98 or amount < MIN_LOCK:
+            break
+        amount = int(amount * H.MAX_USD * 0.9 / est["usd"])
+        est = estimates.sell(a.netuid, asset, amount, a.chain, a.token)
+    if est["usd"] < float(a.min_usd) or amount < MIN_LOCK or est["usd"] > H.MAX_USD:
+        return {**row, "status": "below_min_usd" if est["usd"] < float(a.min_usd) else "no_size_fits",
+                "sold": amount / RAO, "usd": est["usd"]}
+    dec = H.decimals(a.chain, a.token)
+    min_amount = int(Decimal(str(est["pool_out"])) * 10**dec * (10_000 - a.max_slippage_bps) / 10_000)
+    s, h = H.new_secret()
+    save({"kind": "cash_out", "secret_hash": hx(h), "t0": time.time(), "status": "posting"}, s)
+    rec = C.sell(key, a.netuid, amount, None if a.tao else key32(a.stake_hotkey), key, min_amount, rest=False,
+                 token=a.token, chain=a.chain, secret=s, journal=journaled(s))
+    save(rec, s)
+    if rec.get("status") == "resting":  # no quote met the limit: withdraw, try again next time
+        C.cancel(key, rec["order"])
+        rec["status"] = "no_quote_at_limit"
+    return {**row, **shown(rec), "sold": amount / RAO, "pool_usd": est["usd"], "min_amount": min_amount / 10**dec}
+
+
+def autosell(a) -> dict | int:
+    key = load_key(a.key_file)
+    if a.tao == bool(a.stake_hotkey):
+        raise Refused("give --stake-hotkey (alpha) or --tao")
+    if a.from_wallet and a.tao:
+        raise Refused("--from-wallet moves alpha only")
+    units(a.keep, 9)
+    while True:
+        r = autosell_once(a, key)
+        if a.once:
+            return r
+        print(json.dumps(r, default=hx), flush=True)
+        time.sleep(a.every)
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="nowdus-agent", description=__doc__.split("\n")[0])
     ap.add_argument("--key-file", help="file with the EVM private key (default: $NOWDUS_KEY_FILE)")
@@ -268,6 +354,22 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("keeper")
     p.add_argument("--every", type=float, default=2.0)
     p.set_defaults(fn=keeper)
+    p = sub.add_parser("autosell")
+    p.add_argument("--netuid", type=int, required=True)
+    p.add_argument("--stake-hotkey", help="sell alpha on this hotkey")
+    p.add_argument("--tao", action="store_true", help="sell TAO (keep enough for gas)")
+    p.add_argument("--keep", required=True, help="always keep this much (alpha or TAO)")
+    p.add_argument("--max", help="sell at most this much each time")
+    p.add_argument("--every", type=float, default=86_400.0, help="seconds between sales")
+    p.add_argument("--min-usd", default="10", help="skip a sale worth less than this")
+    p.add_argument("--max-slippage-bps", type=int, default=100, help="the least to take: the pool's price less this")
+    p.add_argument("--token", default="USDC")
+    p.add_argument("--chain", default="base")
+    p.add_argument("--from-wallet", help="local wallet whose alpha above --keep moves to this key first")
+    p.add_argument("--wallet-password-file", help="for --from-wallet with an encrypted coldkey")
+    p.add_argument("--btcli-arg", action="append", default=[], help=argparse.SUPPRESS)
+    p.add_argument("--once", action="store_true", help="one sale, then exit")
+    p.set_defaults(fn=autosell)
     return ap
 
 
