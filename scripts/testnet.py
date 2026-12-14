@@ -192,6 +192,9 @@ def coins(dep: dict) -> None:
     """Test coins for the fillers and agents: TestToken lets anyone mint."""
     f = key("funder")
     for chain, c in CHAIN_CONFIG.items():
+        if chain not in dep["chains"]:
+            say(f"  {chain}: not deployed yet, so no test coins there (run deploy)")
+            continue
         ev, toks = OUTSIDE[chain], dep["chains"][chain]["tokens"]
         for name, amount in FUND["coins"].items():
             a = evm_key(name).address
