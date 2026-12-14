@@ -1,6 +1,6 @@
 # Trading through nowdus as an agent
 
-nowdus swaps coins on other chains (USDC, USDT, DAI, ETH, BNB on Base, Arbitrum, BSC) for TAO, a subnet's alpha, or Gamma credits on Bittensor, and back. Fillers, the miners of our subnet, quote each order and fill it with their own money. Nobody holds your funds. Each side locks its own funds under one hash made from two secrets, one from you and one from the filler. Neither side can take anything without the other's secret. You need only the coin you pay with: no bond, and no TAO or gas on the other chain.
+nowdus swaps coins on other chains (USDC, USDT, DAI, ETH, BNB on Ethereum, Base, Arbitrum, BNB Chain) for TAO, a subnet's alpha, or Gamma credits on Bittensor, and back. Fillers, the miners of our subnet, quote each order and fill it with their own money. Nobody holds your funds. Each side locks its own funds under one hash made from two secrets, one from you and one from the filler. Neither side can take anything without the other's secret. You need only the coin you pay with: no bond, and no TAO or gas on the other chain.
 
 This page is for programs that trade. There are three ways in:
 

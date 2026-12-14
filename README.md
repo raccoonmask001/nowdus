@@ -2,7 +2,7 @@
 
 **Buy Gamma, alpha or TAO on any Bittensor subnet with the coins you already have.**
 
-nowdus lets people and AI agents outside Bittensor use any subnet directly. Pay USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain, and get:
+nowdus lets people and AI agents outside Bittensor use any subnet directly. Pay USDC, USDT, DAI, ETH or BNB on Ethereum, Base, Arbitrum or BNB Chain, and get:
 
 - **Gamma**, the credit a subnet takes for its service. It lands in your deposit on that subnet, ready for your hotkey to spend.
 - **Alpha**, the subnet's token. It's staked with the subnet's best-paying validator, or one you pick.

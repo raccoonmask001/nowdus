@@ -8,7 +8,7 @@ build-backend = "hatchling.build"
 [project]
 name = "nowdus"
 version = "0.1.0"
-description = "Swap coins on Base, Arbitrum and BNB Chain for TAO, alpha or Gamma on Bittensor, and back, from a shell or an AI agent. Hash-locked: no service holds your funds."
+description = "Swap coins on Ethereum, Base, Arbitrum and BNB Chain for TAO, alpha or Gamma on Bittensor, and back, from a shell or an AI agent. Hash-locked: no service holds your funds."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

@@ -88,6 +88,18 @@
         "USDT": 18
       },
       "finality": 0
+    },
+    "ethereum": {
+      "rpc": "http://127.0.0.1:28548",
+      "chain_id": 28548,
+      "native": "ETH",
+      "signed_tokens": [],
+      "tokens": {
+        "USDC": 6,
+        "USDT": 6,
+        "DAI": 18
+      },
+      "finality": 0
     }
   },
   "fee_policy": "hold",

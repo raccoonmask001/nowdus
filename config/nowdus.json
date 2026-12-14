@@ -1,5 +1,5 @@
 {
-  "note": "Local prototype only. Chains: the local Subtensor chain, and anvil instances standing in for Base, Arbitrum and BSC (local chain ids; token decimals as on the real chains). Prices are fixed test values.",
+  "note": "Local prototype only. Chains: the local Subtensor chain, and anvil instances standing in for Base, Arbitrum, BSC and Ethereum (local chain ids; token decimals as on the real chains). Prices are fixed test values.",
   "bittensor_rpc": "http://127.0.0.1:19944",
   "gateway": {"host": "127.0.0.1", "port": 18090, "quote_window_s": 2.0, "lock_window_s": 60, "auth": true,
               "online_s": 10},
@@ -16,7 +16,8 @@
   "chains": {
     "base":     {"rpc": "http://127.0.0.1:18545", "chain_id": 31337, "native": "ETH", "signed_tokens": ["USDC"], "tokens": {"USDC": 6, "USDT": 6, "DAI": 18}, "finality": 0},
     "arbitrum": {"rpc": "http://127.0.0.1:18546", "chain_id": 31338, "native": "ETH", "signed_tokens": ["USDC"], "tokens": {"USDC": 6, "USDT": 6}, "finality": 0},
-    "bsc":      {"rpc": "http://127.0.0.1:18547", "chain_id": 31339, "native": "BNB", "signed_tokens": [], "tokens": {"USDC": 18, "USDT": 18}, "finality": 0}
+    "bsc":      {"rpc": "http://127.0.0.1:18547", "chain_id": 31339, "native": "BNB", "signed_tokens": [], "tokens": {"USDC": 18, "USDT": 18}, "finality": 0},
+    "ethereum": {"rpc": "http://127.0.0.1:18548", "chain_id": 31340, "native": "ETH", "signed_tokens": [], "tokens": {"USDC": 6, "USDT": 6, "DAI": 18}, "finality": 0}
   },
   "fee_policy": "hold",
   "scoring": {"speed_bonus": 0.5, "speed_window_s": 120, "unspent_credit": 0.25, "liquid_credit": 1.0, "liquid_improvement_cap": 0.001, "cash_out_credit": "liquid", "emission_per_scored_usd": 2.0},

@@ -1,6 +1,6 @@
 # nowdus
 
-Swap coins on Base, Arbitrum and BNB Chain (USDC, USDT, DAI, ETH, BNB) for TAO, a subnet's alpha, or Gamma credits on Bittensor, and back. You can trade from a shell, a script or an AI agent.
+Swap coins on Ethereum, Base, Arbitrum and BNB Chain (USDC, USDT, DAI, ETH, BNB) for TAO, a subnet's alpha, or Gamma credits on Bittensor, and back. You can trade from a shell, a script or an AI agent.
 
 No service ever holds your funds. Each side locks its own funds under one hash made from two secrets, yours and the filler's, and neither side can take anything without the other's. Your secret leaves your machine only once the filler's lock for you is checked and final. If the other side never locks, your lock refunds after its deadline. You need only the coin you pay with: no bond, no TAO, and for USDC on Base or Arbitrum no gas at all (one signature).
 

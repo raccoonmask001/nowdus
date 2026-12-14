@@ -2,7 +2,7 @@
 // wallet's balances, and this browser's trades. The trading itself is app.js (buy, sell, finish).
 import { buy, finish, sell } from "/app.js";
 import {
-  $, $$, ASSET_NAME, ago, api, chainName, config, connect, el, esc, faucet, icon, modal, num, refreshHoldings,
+  $, $$, ASSET_NAME, ago, api, chainBadge, chainName, config, connect, el, esc, faucet, icon, modal, num, refreshHoldings,
   session, short, statusPill, store, tok, tokenName, txLink, usd,
 } from "/assets/site.js";
 
@@ -309,7 +309,7 @@ function pickCoin() {
   const m = modal(S.mode === "buy" ? "Pay with" : "Receive", body);
   const draw = () => {
     $(".chain-tabs", body).innerHTML = outside.map((c) =>
-      `<button type="button" data-chain="${c}" class="${c === chain ? "on" : ""}">${tok(cfg.chains[c].native)}${esc(chainName(c))}</button>`).join("");
+      `<button type="button" data-chain="${c}" class="${c === chain ? "on" : ""}">${chainBadge(c, "")}${esc(chainName(c))}</button>`).join("");
     const h = session.held;
     $(".opt-list", body).innerHTML = Object.keys(cfg.chains[chain].tokens).map((t) => {
       const b = h?.coins?.[chain]?.[t];
@@ -642,7 +642,7 @@ function renderWallet() {
       if (v > 0) { rows.push(row(tok(t, chain), t, chainName(chain), v)); coins++; }
     }
   }
-  body.innerHTML = rows.join("") + (coins ? "" : `<p class="mute small" style="margin-top:12px">No coins on Base, Arbitrum or BNB Chain yet.${cfg?.faucet ? " Get test coins above." : ""}</p>`);
+  body.innerHTML = rows.join("") + (coins ? "" : `<p class="mute small" style="margin-top:12px">No coins on Ethereum, Base, Arbitrum or BNB Chain yet.${cfg?.faucet ? " Get test coins above." : ""}</p>`);
 }
 
 function renderMine() {

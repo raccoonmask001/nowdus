@@ -37,7 +37,7 @@ DEPENDS = {"eth_abi", "eth_account", "eth_utils"}  # pyproject.toml's dependenci
 IMPORT = re.compile(r"^(\s*)import (\w+)( as \w+)?(\s*#.*)?$")
 FROM = re.compile(r"^(\s*)from (\w+) import ")
 
-INIT = '''"""nowdus: swap coins on Base, Arbitrum and BNB Chain for TAO, alpha or Gamma on Bittensor, and back.
+INIT = '''"""nowdus: swap coins on Ethereum, Base, Arbitrum and BNB Chain for TAO, alpha or Gamma on Bittensor, and back.
 
 `nowdus --help` lists the commands; `nowdus-mcp` serves them to agents over MCP. The network this
 package trades on is in network.json beside this file.

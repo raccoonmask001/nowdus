@@ -102,9 +102,9 @@ NETWORK.setdefault("banner_short", f"{NETWORK['name']}: test coins only, nothing
 # path: (page file, title, description, script)
 PAGES = {
     "/": ("home", "Swap into Bittensor without giving up custody",
-          ("Buy TAO, alpha or Gamma with USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain, or sell them back. "
+          ("Buy TAO, alpha or Gamma with USDC, USDT, DAI, ETH or BNB on Ethereum, Base, Arbitrum or BNB Chain, or sell them back. "
            "Miners compete to fill each order; hash locks settle both sides."), "home"),
-    "/trade": ("trade", "Trade · nowdus", ("Swap a coin on Base, Arbitrum or BNB Chain for TAO, alpha or Gamma, or back, "
+    "/trade": ("trade", "Trade · nowdus", ("Swap a coin on Ethereum, Base, Arbitrum or BNB Chain for TAO, alpha or Gamma, or back, "
                                           "from your own wallet."), "trade"),
     "/services": ("services", "Services · nowdus", ("Inference, GPUs, confidential compute, video and more, sold by "
                                                    "Bittensor subnets for Gamma. Buy Gamma here with the coins you have."), "services"),
@@ -490,7 +490,7 @@ def catalog_loop() -> None:
 
 DETAILS_FILE = STATE_DIR / "web-catalog-details.json"
 _details: dict[int, dict] = {}  # netuid: catalog.details, for the subnets taking Gamma
-COINS = "USDC, USDT, DAI, ETH or BNB on Base, Arbitrum or BNB Chain"
+COINS = "USDC, USDT, DAI, ETH or BNB on Ethereum, Base, Arbitrum or BNB Chain"
 
 
 def _read_details(row: dict) -> dict:

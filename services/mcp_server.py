@@ -25,7 +25,7 @@ KNOWN = {"2024-11-05", "2025-03-26", "2025-06-18"}
 NETUID = {"type": "integer", "description": "the subnet"}
 AMOUNT = {"type": "string", "description": "in whole units, as text: \"12.5\""}
 KEY = {"type": "string", "description": "an ss58 address or a 0x public key"}
-CHAIN = {"type": "string", "description": "the coin's chain: base, arbitrum, bsc", "default": "base"}
+CHAIN = {"type": "string", "description": "the coin's chain: ethereum, base, arbitrum, bsc", "default": "base"}
 TOKEN = {"type": "string", "description": "the coin: USDC, USDT, DAI, ETH, BNB", "default": "USDC"}
 
 
