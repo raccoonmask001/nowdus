@@ -38,15 +38,15 @@ The filler runs its own keeper for its own trades. The keeper completes locks wi
 `services/scoring.py` computes the score of each completed trade from the chains alone:
 
 ```
-score = size in USD x price improvement vs the pool, from 0 up to 0.15% x speed   (0 if the fee was not paid)
+score = size in USD x 0.225% x speed   (0 if the fee was not paid)
 ```
 
-- **Price improvement** compares what the customer got with what the subnet's pool would have given for the customer's money after the fee, at the customer's lock. So your cost is only what you give the customer. Quoting worse than the pool earns nothing.
-- **The 0.15% cap** applies to every trade: Gamma, alpha and TAO buys, and sales. A filler could trade with itself, and what it gets back is worth something to it: TAO and alpha can be sold, and Gamma pays for a service it wanted anyway. With the cap, one trade earns at most 0.45% of its size in emission, less than the 0.5% fee it pays, so trading with yourself always loses money (scripts/step6h.py tests this).
+- **One rate for every trade**: Gamma, alpha and TAO buys, and sales. Your price does not change your score: you set it, and the gateway gives each order to the best quote at or above the customer's limit.
+- **Why the rate stays small.** A filler could trade with itself, and what it gets back is worth something to it: TAO and alpha can be sold, and Gamma pays for a service it wanted anyway. One trade earns at most 2 x 1.5 x 0.225% = 0.675% of its size in emission, less than the 0.75% fee it pays, so trading with yourself always loses money (scripts/step6h.py tests this).
 - **Speed** gives up to +50% for locking soon after the customer.
 - A Gamma trade counts in full as soon as it is delivered, however long the customer keeps the Gamma.
 
-Win trades by price: 0.15% better than the pool after the fee is the most that scores. The reference miner sets it with `--spread-bps` for Gamma and `--liquid-spread-bps` for alpha, TAO and sales.
+Win trades by price. Your spread is your own profit on top of the emission: quote too wide and another miner's quote takes the order. Each trade page shows the pool's price next to the quotes. The reference miner sets the spread against the pool after the fee with `--spread-bps` for Gamma and `--liquid-spread-bps` for alpha, TAO and sales.
 
 Your weight is your share of all miners' scores in one epoch of our subnet: validators score each epoch once it ends and set weights then. Miners earn at most 2 dollars of emission for each scored dollar (`scoring.emission_per_scored_usd`). When the epoch's scores are worth less than that, the rest of its miner emission goes to the subnet owner's UID, and the chain burns it. So one small trade can't take a quiet epoch. In an epoch with no scored trade, all the weight goes to the owner's UID: no miner is paid for an idle epoch.
 
@@ -54,7 +54,7 @@ Equal quotes are drawn by lot, not by who quoted first, so there is no speed rac
 
 ## Where the fees go
 
-The escrows keep the 0.5% fee for the treasury: one address, the same on every chain, fixed when the escrows are deployed. They send their fees nowhere else. The treasury only ever holds fees, never a customer's coins, so it can be a hardware wallet or a multisig. By default (`fee_policy` `hold`) the fees stay there. `services/treasury.py` can also spend them on this subnet's alpha (`buy_alpha`, or `buy_and_burn`), but only with the treasury's key on a server.
+The escrows keep the 0.75% fee for the treasury: one address, the same on every chain, fixed when the escrows are deployed. They send their fees nowhere else. The treasury only ever holds fees, never a customer's coins, so it can be a hardware wallet or a multisig. By default (`fee_policy` `hold`) the fees stay there. `services/treasury.py` can also spend them on this subnet's alpha (`buy_alpha`, or `buy_and_burn`), but only with the treasury's key on a server.
 
 ## What costs you
 

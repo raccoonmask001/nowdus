@@ -31,7 +31,7 @@ The tool reads the key from the file and never prints it.
 Each command prints one JSON object. It exits non-zero on failure.
 
 ```sh
-nowdus estimate --netuid 2 --usd 50                       # what the pool gives now: the price to beat
+nowdus estimate --netuid 2 --usd 50                       # what the pool gives now: compare quotes with it
 nowdus buy --netuid 2 --amount 50 --coldkey 5F… --hotkey 5G…                  # Gamma, paid in USDC on Base
 nowdus buy --netuid 2 --amount 50 --want alpha --coldkey 5F… --hotkey 5G…     # alpha, staked on the hotkey
 nowdus buy --netuid 2 --amount 0.02 --token ETH --chain arbitrum --want tao --coldkey 5F…

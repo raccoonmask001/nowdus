@@ -48,7 +48,7 @@ alias nowdus-agent='python services/agent.py'
 
 ```sh
 nowdus-agent whoami                                   # address, Bittensor coldkey, balances
-nowdus-agent estimate --netuid 2 --usd 50             # what the pool gives: the price to beat
+nowdus-agent estimate --netuid 2 --usd 50             # what the pool gives: compare quotes with it
 nowdus-agent buy --netuid 2 --amount 50 --coldkey 5F... --hotkey 5G...        # Gamma
 nowdus-agent buy --netuid 2 --amount 50 --want alpha --coldkey 5F... --hotkey 5G...
 nowdus-agent buy --netuid 2 --amount 0.02 --token ETH --chain arbitrum --want tao --coldkey 5F...
@@ -97,7 +97,7 @@ Helpers for planning a trade:
 
 | Route | Answers |
 |---|---|
-| `GET /api/estimate?kind=buy&netuid=2&chain=base&token=USDC&amount=25&want=gamma` | what the pool gives now (`pool_out`): the price a filler must beat |
+| `GET /api/estimate?kind=buy&netuid=2&chain=base&token=USDC&amount=25&want=gamma` | what the pool gives now (`pool_out`), to compare quotes with |
 | `GET /api/estimate?kind=sell&netuid=2&asset=alpha&amount=0.01&chain=base&token=USDC` | the same for a sale, in the coin |
 | `GET /api/holdings/0xADDRESS` | coins on each chain, TAO, and alpha by subnet and hotkey |
 | `GET /api/subnet/N` | whether Gamma is on, and the owner's hotkey |

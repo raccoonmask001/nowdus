@@ -1,6 +1,6 @@
 """What a trade would get at the subnet's pool now, and what an address holds: for the web page and
-agents. A pool estimate is the price a filler must beat to earn score; the filler's quote is what
-the trade gets.
+agents. A pool estimate is what to compare fillers' quotes with; the best quote is what the trade
+gets.
 """
 
 from __future__ import annotations

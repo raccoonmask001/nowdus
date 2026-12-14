@@ -53,7 +53,7 @@ $("#hero-to").innerHTML = chainBadge("bittensor");
 function setup(cfg) {
   netuid = cfg.service_netuid ?? 2;
   $("#q-pay-tok").innerHTML = badge(tok("USDC", "base"), "USDC");
-  $("#q-fee").textContent = `${(cfg.fee_bps / 100).toFixed(1)}%`;
+  $("#q-fee").textContent = `${+(cfg.fee_bps / 100).toFixed(2)}%`;
   $("#r-coin-chain").innerHTML = `${chainBadge("base", "tok-sm")}Base`;
   $("#r-bt-chain").innerHTML = `${chainBadge("bittensor", "tok-sm")}Bittensor`;
   let t;

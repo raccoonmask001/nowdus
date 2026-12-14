@@ -24,7 +24,7 @@ How a trade goes:
 
 - [API index]({{origin}}/api): every route of the web service, as JSON
 - [Config]({{origin}}/api/config): chains, chain ids, contracts, coins, the fee and the order limit
-- [Buy estimate]({{origin}}/api/estimate?kind=buy&netuid={{netuid}}&chain=base&token=USDC&amount=25&want=gamma): what the subnet's pool gives now, the price a filler must beat
+- [Buy estimate]({{origin}}/api/estimate?kind=buy&netuid={{netuid}}&chain=base&token=USDC&amount=25&want=gamma): what the subnet's pool gives now, to compare with fillers' quotes
 - [Sell estimate]({{origin}}/api/estimate?kind=sell&netuid={{netuid}}&asset=alpha&amount=0.01&chain=base&token=USDC): the same for a sale, in the coin
 - [Subnets]({{origin}}/api/subnets): every subnet, its symbol, and whether Gamma is on
 - [Services]({{origin}}/api/catalog): the subnets that sell a service for Gamma (inference, GPUs, confidential compute, video and more), with each one's endpoints, payment and service hotkeys; `/api/catalog/N/details` adds what the service publishes: its manifest, price files, OpenAPI operations and llms.txt
