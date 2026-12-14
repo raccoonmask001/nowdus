@@ -24,6 +24,9 @@ Pay-in:   open -> awarded -> locked (buyer's coin on its chain: from the buyer's
 Cash-out: open -> awarded -> locked (seller's alpha or TAO on Bittensor) -> counter_locked (filler's
           coin, for longer, final) -> released -> claimed (the filler took the alpha or TAO) ->
           settled (the coin paid to the seller).
+          The customer's limit (`min_out`, or a seller's `min_amount`) is the least it takes, and
+          never less than the floor: what the pool gives now after the fee, less max_spread_bps
+          (default 200: 2%). Fillers price as they like above it.
           A cash-out whose best quote is below the seller's limit rests ("resting") until pay-ins on
           its subnet match it: the seller locks alpha under each buyer's hash.
 Ends: settled | unfilled | expired (the customer never locked) | no_counter_lock | bad_lock |
@@ -51,7 +54,9 @@ import json
 import secrets
 import threading
 import time
+from decimal import Decimal
 
+import estimates
 import hashlock as H
 import identity
 import subnets
@@ -76,6 +81,7 @@ DONE = ("settled", "unfilled", "expired", "no_counter_lock", "bad_lock", "bad_co
 ARCHIVE_FILE = STATE_DIR / "hl-gateway-archive.jsonl"
 MAX_OPEN = CONFIG["gateway"].get("max_open", 5)  # live orders per address
 CHECK_FUNDS = CONFIG["gateway"].get("check_funds", True)  # an order needs the coin it will lock
+MAX_SPREAD_BPS = CONFIG["max_spread_bps"]  # no quote more than this under the pool after the fee
 LIST_DONE_S = 60  # GET /orders shows finished orders this long; GET /orders/<id> shows them until archived
 ARCHIVE_S = 3600  # finished orders older than this leave memory for the archive file
 
@@ -183,6 +189,17 @@ def set_status(o: dict, status: str, **info) -> None:
 
 # ---------- HTTP ----------
 
+def floor(o: dict) -> int:
+    """The least any order takes, whatever its own limit: what the pool gives now after the fee,
+    less MAX_SPREAD_BPS. In Gamma, alpha or TAO (rao) for a buy, in the coin for a sale."""
+    keep = (10_000 - FEE_BPS) * (10_000 - MAX_SPREAD_BPS)
+    if o["kind"] == "pay_in":
+        est = estimates.buy(o["netuid"], o["chain"], o["token"], o["amount"], o["want"])
+        return int(Decimal(str(est["pool_out"])) * 10**9 * keep // 10**8)
+    est = estimates.sell(o["netuid"], o["asset"], o.get("tao") or o["alpha"], o["chain"], o["token"])
+    return int(Decimal(str(est["pool_out"])) * 10 ** H.decimals(o["chain"], o["token"]) * keep // 10**8)
+
+
 def create(_m, b: dict):
     kind, netuid = b.get("kind"), _amount(b["netuid"], "netuid", zero_ok=True)
     if netuid > 65_535:
@@ -249,6 +266,12 @@ def create(_m, b: dict):
         if not sim_mint_gamma(netuid, rao):
             return 400, {"error": f"too small: {usd / 1e6:,.2f} USD is {rao / 1e9:.4f} TAO, and subnet {netuid} mints "
                                   "no Gamma from that little now; order a bigger amount"}
+    try:
+        least = floor(o)
+    except Exception as e:
+        return 503, {"error": f"can't read the pool now to price the order ({e}); try again"}
+    limit = "min_out" if kind == "pay_in" else "min_amount"
+    o.update(floor=least, **{limit: max(o[limit], least)})
     with mu:
         live = sum(1 for x in orders.values() if (x.get("buyer") or x.get("seller")) == who and x["status"] not in DONE)
     if live >= MAX_OPEN:

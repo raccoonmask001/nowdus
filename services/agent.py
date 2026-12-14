@@ -11,8 +11,8 @@ approve and lock. Run `keeper` alongside to complete or refund this key's own lo
   whoami                                   the key's address, its Bittensor coldkey, balances
   orders                                   live orders at the gateway
   order ID                                 one order, as the gateway has it
-  estimate --netuid N --usd X [--want W]   what the subnet's pool gives for X dollars (the price a
-                                           filler must beat to earn score)
+  estimate --netuid N --usd X [--want W]   what the subnet's pool gives for X dollars (to
+                                           compare with fillers' quotes)
   buy --netuid N --amount X --coldkey C [--hotkey H] [--want gamma|alpha|tao] [--token USDC]
       [--chain base] [--min-out X]         pay X of the coin; Gamma, alpha or TAO to C (and H)
   sell --netuid N (--alpha X --stake-hotkey H | --tao X) [--token USDC] [--chain base]
@@ -328,7 +328,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--want", choices=("gamma", "alpha", "tao"))
     p.add_argument("--token", default="USDC")
     p.add_argument("--chain", default="base")
-    p.add_argument("--min-out", default="0")
+    p.add_argument("--min-out", default="0", help="the least to accept; the gateway's floor is what the pool "
+                                                   "gives now after the fee, less 2%%")
     p.add_argument("--stop-after-lock", action="store_true", help=argparse.SUPPRESS)  # tests of resume
     p.set_defaults(fn=buy)
     p = sub.add_parser("sell")
@@ -338,7 +339,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--tao")
     p.add_argument("--token", default="USDC")
     p.add_argument("--chain", default="base")
-    p.add_argument("--min-amount", default="0")
+    p.add_argument("--min-amount", default="0", help="the least to accept; the gateway's floor is what the pool "
+                                                      "gives now after the fee, less 2%%")
     p.add_argument("--payout-key-file")
     p.add_argument("--rest", action="store_true", help="rest for matching if no quote meets --min-amount")
     p.add_argument("--stop-after-lock", action="store_true", help=argparse.SUPPRESS)  # tests of resume

@@ -39,7 +39,7 @@ TOOLS = {
                "alpha by subnet and hotkey.", obj({}), "whoami", ()),
     "orders": ("Live orders at the gateway.", obj({}), "orders", ()),
     "order": ("One order, as the gateway has it.", obj({"id": {"type": "string"}}, ("id",)), "order", ("id",)),
-    "estimate": ("What a subnet's pool gives now for a dollar amount: the price a filler must beat.",
+    "estimate": ("What a subnet's pool gives now for a dollar amount: compare fillers' quotes with it.",
                  obj({"netuid": NETUID, "usd": AMOUNT, "want": {"enum": ["gamma", "alpha", "tao"]}}, ("netuid", "usd")),
                  "estimate", ()),
     "buy": ("Buy Gamma, alpha or TAO on a subnet with a coin: USDC needs one signature and no gas; other coins "
@@ -49,13 +49,13 @@ TOOLS = {
                  "coldkey": {**KEY, "description": "who receives: an ss58 address or a 0x public key"},
                  "hotkey": {**KEY, "description": "the Gamma deposit's hotkey, or the hotkey to stake alpha on (for alpha, leave out to stake with the subnet's best-paying validator)"},
                  "want": {"enum": ["gamma", "alpha", "tao"]}, "token": TOKEN, "chain": CHAIN,
-                 "min_out": {**AMOUNT, "description": "the least Gamma, alpha or TAO to accept"}},
+                 "min_out": {**AMOUNT, "description": "the least Gamma, alpha or TAO to accept; never less than what the pool gives now after the fee, less 2%"}},
                 ("netuid", "amount", "coldkey")), "buy", ()),
     "sell": ("Sell alpha (this key's stake on a hotkey) or TAO for a coin, paid to this key's address. Waits "
              "until the coin is paid (a few minutes); status 'claimed' is done.",
              obj({"netuid": NETUID, "alpha": AMOUNT, "stake_hotkey": {**KEY, "description": "the hotkey the alpha is staked on"},
                   "tao": AMOUNT, "token": TOKEN, "chain": CHAIN,
-                  "min_amount": {**AMOUNT, "description": "the least of the coin to accept"},
+                  "min_amount": {**AMOUNT, "description": "the least of the coin to accept; never less than what the pool gives now after the fee, less 2%"},
                   "rest": {"type": "boolean", "description": "rest for matching if no quote meets min_amount"}},
                  ("netuid",)), "sell", ()),
     "resume": ("Finish a journaled trade after a crash or a stop: check the filler's lock, hand over the secret, "

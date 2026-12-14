@@ -43,7 +43,7 @@ nowdus orders | nowdus order ID | nowdus cancel ID | nowdus trades
 - **Keys and addresses.** `--coldkey` and `--hotkey` take an ss58 address, a 0x public key, or `WALLET` / `WALLET/HOTKEY` of a local Bittensor wallet.
 - **Where it goes.** Gamma goes to the deposit of that coldkey and hotkey. Alpha is staked on the hotkey for the coldkey. TAO goes to the coldkey.
 - **Gamma's hotkey.** It must be the coldkey's own hotkey or a new one.
-- **Amounts.** Amounts are in whole units. `--min-out` is in Gamma, alpha or TAO. `--min-amount` is in the coin.
+- **Amounts.** Amounts are in whole units. `--min-out` is in Gamma, alpha or TAO. `--min-amount` is in the coin. Every trade takes at least what the pool gives now after the fee, less 2%.
 
 A trade takes a few minutes: each side waits for the other's lock to be final. Fillers, the miners of the subnet, quote on each order for a few seconds, and the best quote wins.
 

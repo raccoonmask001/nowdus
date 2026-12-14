@@ -35,6 +35,7 @@ RAO = 10**9
 
 FEE_POLICIES = ("hold", "buy_alpha", "buy_and_burn")  # what the treasury does with the fees (treasury.py)
 CONFIG.setdefault("fee_policy", "hold")
+CONFIG.setdefault("max_spread_bps", 200)  # no quote more than this under the pool after the fee
 if CONFIG["fee_policy"] not in FEE_POLICIES:
     raise SystemExit(f"fee_policy must be one of {FEE_POLICIES}, not {CONFIG['fee_policy']!r}")
 

@@ -63,7 +63,7 @@ nowdus-agent autosell --netuid 2 --stake-hotkey 5H... --keep 10    # each day, s
 - **Keys and addresses.** `--coldkey` and `--hotkey` take an ss58 address, a 0x public key, or `WALLET` / `WALLET/HOTKEY` of a local Bittensor wallet. Gamma goes to the deposit of (coldkey, hotkey). Alpha is staked on the hotkey for the coldkey; with no `--hotkey`, it is staked on the subnet's validator that pays its stakers the most now (estimated from the last epoch's dividends, see `GET /api/subnet/N/validators`). TAO goes to the coldkey.
 - **Gamma's hotkey.** It must be the coldkey's own hotkey or a new one, and not hold another coldkey's deposit: the gateway refuses other orders. The hotkey is what later spends the Gamma at services. Reuse it for later buys: the chain lets others open deposits for a coldkey only while it holds fewer than 32, on all subnets together, so the gateway refuses a buy to a new hotkey past that.
 - **`whoami`.** It prints the key's address, the coldkey it maps to, its coins on each chain, its TAO, and its alpha by subnet and hotkey.
-- **Amounts.** Amounts are in whole units. `--min-out` is in Gamma, alpha or TAO. `--min-amount` is in the coin.
+- **Amounts.** Amounts are in whole units. `--min-out` is in Gamma, alpha or TAO. `--min-amount` is in the coin. Every trade takes at least what the pool gives now after the fee, less 2%.
 - **The journal.** It lives in `~/.nowdus/trades` (`--state` or `NOWDUS_STATE` changes it). There is one file per trade, readable only by you, and each holds the secret. Delete a file only after its trade has ended.
 - **Gas.** A buy with USDC on Base or Arbitrum needs no gas at all. Other coins need a little of the chain's own coin for `approve` and `lock`. A sale needs a little TAO for its lock on Bittensor.
 - **Standing sales.** `autosell` sells what you hold above `--keep`, again every `--every` seconds (default a day): a miner's or validator's earnings, as they come. It sells alpha on `--stake-hotkey`, or TAO with `--tao`. Each sale takes at least the pool's price less `--max-slippage-bps` (default 1%); a sale under `--min-usd` (default 10) waits for the next run, and one over the size limit is cut to fit. If your earnings land on a local wallet's coldkey, `--from-wallet WALLET` first moves that wallet's alpha above `--keep` to your key with `btcli` (`--wallet-password-file` for an encrypted coldkey), then sells exactly that. `--once` sells once and exits.
@@ -157,7 +157,7 @@ The gateway holds no funds and no key; it only matches. It runs on port 28090 on
  "min_amount": 30000000, "rest": false, "customer_hash": "0x…keccak(secret)"}
 ```
 
-Amounts are in base units: the coin's decimals, and 10^9 for Gamma, alpha and TAO. A buy of alpha may leave out `hotkey`: the gateway stakes it on the subnet's best-paying validator. For TAO, send `"asset": "tao", "tao": …` and leave out `stake_hotkey`.
+Amounts are in base units: the coin's decimals, and 10^9 for Gamma, alpha and TAO. `min_out` (a buy) and `min_amount` (a sale) are the least you take. Fillers set their own prices, but the gateway raises any limit, `0` included, to what the pool gives now after the fee, less 2%. A buy of alpha may leave out `hotkey`: the gateway stakes it on the subnet's best-paying validator. For TAO, send `"asset": "tao", "tao": …` and leave out `stake_hotkey`.
 
 **Statuses.**
 
