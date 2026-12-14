@@ -13,7 +13,7 @@ const keyOf = (r) => r.hash || r.hashlock; // records from before two secrets ha
 const signed = (chain, token) => !!cfg.chains[chain]?.tokens?.[token]?.signed;
 const S = {
   mode: "buy", coin: { chain: "base", token: "USDC" }, want: "gamma", netuid: null, sellAsset: "alpha", stake: null,
-  slip: 3, hotkey: "", alphaHotkeys: {}, est: null, estErr: null, estLoading: false, running: false,
+  slip: 2, hotkey: "", alphaHotkeys: {}, est: null, estErr: null, estLoading: false, running: false,
   ...JSON.parse(localStorage.getItem(PREFS) || "{}"),
 };
 S.running = false; S.est = null; S.estErr = null;
@@ -42,7 +42,7 @@ const savedHotkey = () => (S.want === "gamma" ? S.hotkey : S.want === "alpha" ? 
 let hotkeyShown = null;
 const amountText = () => $("#pay-amount").value.trim();
 const amountNum = () => { const x = Number(amountText()); return Number.isFinite(x) ? x : NaN; };
-const feeRate = () => (cfg?.fee_bps ?? 50) / 10000;
+const feeRate = () => (cfg?.fee_bps ?? 75) / 10000;
 const quoteSeconds = () => Math.round(cfg?.quote_window_s ?? 3);
 const debounce = (fn, ms = 300) => { let t; return () => { clearTimeout(t); t = setTimeout(fn, ms); }; };
 const floorTo = (x, d) => (Math.floor(x * 10 ** d) / 10 ** d).toFixed(d);
@@ -223,7 +223,7 @@ function renderEstimate() {
     : `1 ${pay.name} ≈ ${num(got / x, 4)} ${get.name}`;
   $("#d-min").textContent = `${num(got * (1 - S.slip / 100), gd)} ${get.name} (${S.slip}% slippage)`;
   const coinAmount = S.mode === "buy" ? x : got;
-  $("#d-fee").textContent = `${(cfg.fee_bps / 100).toFixed(1)}% · ${num(coinAmount * feeRate(), 4)} ${S.coin.token}`;
+  $("#d-fee").textContent = `${+(cfg.fee_bps / 100).toFixed(2)}% · ${num(coinAmount * feeRate(), 4)} ${S.coin.token}`;
   $("#d-bond").textContent = S.mode === "buy"
     ? (signed(S.coin.chain, S.coin.token) ? "None: one signature, the filler pays the gas"
       : `A little ${cfg.chains[S.coin.chain].native} for gas on ${chainName(S.coin.chain)}`)
@@ -416,7 +416,7 @@ function settings() {
   const body = el(`<div class="settings">
     <div class="pick-label">Slippage</div>
     <p class="mute small">The most the price may move against the estimate. Fillers must quote at least the estimate minus this.</p>
-    <div class="seg slip">${[0.5, 1, 3, 5].map((v) => `<button type="button" data-slip="${v}" class="${v === S.slip ? "on" : ""}">${v}%</button>`).join("")}</div>
+    <div class="seg slip">${[0.5, 1, 2].map((v) => `<button type="button" data-slip="${v}" class="${v === S.slip ? "on" : ""}">${v}%</button>`).join("")}</div>
   </div>`);
   const m = modal("Settings", body);
   body.addEventListener("click", (e) => {

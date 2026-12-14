@@ -42,11 +42,12 @@ score = size in USD x 0.225% x speed   (0 if the fee was not paid)
 ```
 
 - **One rate for every trade**: Gamma, alpha and TAO buys, and sales. Your price does not change your score: you set it, and the gateway gives each order to the best quote at or above the customer's limit.
+- **The 2% limit.** A quote may be at most 2% under what the pool gives after the fee (`max_spread_bps`). The gateway takes no worse quote, and validators score a worse fill 0. They measure at the customer's lock, so leave room for the pool to move.
 - **Why the rate stays small.** A filler could trade with itself, and what it gets back is worth something to it: TAO and alpha can be sold, and Gamma pays for a service it wanted anyway. One trade earns at most 2 x 1.5 x 0.225% = 0.675% of its size in emission, less than the 0.75% fee it pays, so trading with yourself always loses money (scripts/step6h.py tests this).
 - **Speed** gives up to +50% for locking soon after the customer.
 - A Gamma trade counts in full as soon as it is delivered, however long the customer keeps the Gamma.
 
-Win trades by price. Your spread is your own profit on top of the emission: quote too wide and another miner's quote takes the order. Each trade page shows the pool's price next to the quotes. The reference miner sets the spread against the pool after the fee with `--spread-bps` for Gamma and `--liquid-spread-bps` for alpha, TAO and sales.
+Win trades by price. Your spread, up to 2%, is your own profit on top of the emission: quote too wide and another miner's quote takes the order. Each trade page shows the pool's price next to the quotes. The reference miner sets the spread against the pool after the fee with `--spread-bps` for Gamma and `--liquid-spread-bps` for alpha, TAO and sales.
 
 Your weight is your share of all miners' scores in one epoch of our subnet: validators score each epoch once it ends and set weights then. Miners earn at most 2 dollars of emission for each scored dollar (`scoring.emission_per_scored_usd`). When the epoch's scores are worth less than that, the rest of its miner emission goes to the subnet owner's UID, and the chain burns it. So one small trade can't take a quiet epoch. In an epoch with no scored trade, all the weight goes to the owner's UID: no miner is paid for an idle epoch.
 
