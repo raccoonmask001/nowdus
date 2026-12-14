@@ -43,7 +43,7 @@ The buyer and a filler each lock their own funds under one hash, made from two s
 
 - **Fillers** are the subnet's miners. They quote on each order, the best quote wins, and they fill it with their own funds.
 - **Validators** check every fill on both chains and score fillers by their prices.
-- **Fees.** Each trade pays 0.5% to the treasury, which uses it to buy our subnet's alpha (`services/treasury.py`).
+- **Fees.** Each trade pays 0.5%. The escrows send it to one treasury address, the same on every chain (`services/treasury.py`).
 
 > **Status: prototype.** It runs on local chains and public testnets with test coins. Contracts, chain ids and limits will change.
 

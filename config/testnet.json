@@ -140,7 +140,7 @@
       }
     }
   },
-  "fee_policy": "buy_alpha",
+  "fee_policy": "hold",
   "treasury": {
     "key": "tn-treasury",
     "min_buy_usd": 20,

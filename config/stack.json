@@ -102,7 +102,7 @@
       "finality": 0
     }
   },
-  "fee_policy": "buy_alpha",
+  "fee_policy": "hold",
   "treasury": {
     "key": "stack-treasury",
     "min_buy_usd": 20,

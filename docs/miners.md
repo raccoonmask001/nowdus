@@ -54,7 +54,7 @@ Equal quotes are drawn by lot, not by who quoted first, so there is no speed rac
 
 ## Where the fees go
 
-The escrows keep the 0.5% fee for the treasury (`services/treasury.py`). The treasury uses all of it to buy this subnet's alpha (`fee_policy` `buy_alpha`, at most `treasury.max_buy_usd` a run). That puts TAO into our pool, which backs the alpha your emission is paid in. `buy_and_burn` also burns the alpha; `hold` keeps the coins.
+The escrows keep the 0.5% fee for the treasury: one address, the same on every chain, fixed when the escrows are deployed. They send their fees nowhere else. The treasury only ever holds fees, never a customer's coins, so it can be a hardware wallet or a multisig. By default (`fee_policy` `hold`) the fees stay there. `services/treasury.py` can also spend them on this subnet's alpha (`buy_alpha`, or `buy_and_burn`), but only with the treasury's key on a server.
 
 ## What costs you
 

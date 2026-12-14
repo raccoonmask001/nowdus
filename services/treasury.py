@@ -1,17 +1,23 @@
 """The treasury: what happens to the fees the escrows take (fee_bps of each trade's coin side).
 
-Run it with the treasury's key (--key-file, or NOWDUS_KEY_FILE, or the local key named
-treasury.key), whose address must be the one the escrows were deployed with. Run `run` once an
-epoch or so; every step is safe to repeat.
+The treasury is one address, the same on every chain, fixed when the escrows are deployed: they
+send their fees nowhere else. It only ever holds fees, never a customer's coins, so it can be a
+hardware wallet or a multisig. With fee_policy hold (the default) the coins stay there, to be
+handled by hand from a wallet.
 
   status   what the escrows hold for the treasury, and what the treasury holds
-  collect  sendFees on every escrow and coin: the fees go to the treasury (anyone may send them)
-  buy      fee_policy buy_alpha or buy_and_burn: the treasury's coins, beyond a reserve of each
+  collect  sendFees on every escrow and coin: the fees go to the treasury. Any key with a little
+           gas can send them (--key-file), so the treasury's own key can stay offline.
+  buy      fee_policy buy_alpha or buy_and_burn, with the treasury's key (it signs the trades),
+           so only for a treasury kept as a key on a server: the treasury's coins, beyond a reserve of each
            chain's own coin for gas, buy our subnet's alpha through nowdus itself, staked on our
            subnet owner's hotkey (or treasury.stake_hotkey); buy_and_burn then burns it
            (StakingV2.burnAlpha). At most treasury.max_buy_usd a run, so the buying is spread out
            and moves the pool less. hold keeps the coins.
   run      collect, then buy
+
+Keys: --key-file, or NOWDUS_KEY_FILE, or the local key named treasury.key. Every step is safe to
+repeat.
 
 Buying our alpha with the fees puts TAO into our subnet's pool, behind the alpha miners are paid
 in. The treasury's own trades pay the fee like any other, back to the treasury. Each is journaled
@@ -61,13 +67,14 @@ def save_ledger(led: dict) -> None:
     os.replace(tmp, LEDGER)
 
 
-def load_key(path: str | None):
+def load_key(path: str | None, treasury: bool = True):
+    """The key to sign with; `treasury`: it must be the treasury's own (buy signs its trades)."""
     path = path or os.environ.get("NOWDUS_KEY_FILE")
     f = Path(path).expanduser() if path else EVM_KEYS / f"{TREASURY['key']}.key"
     if not f.exists():
-        raise SystemExit(f"no treasury key at {f}: give --key-file")
+        raise SystemExit(f"no key at {f}: give --key-file")
     key = Account.from_key(f.read_text().strip())
-    if key.address.lower() != H.deployment()["treasury"].lower():
+    if treasury and key.address.lower() != H.deployment()["treasury"].lower():
         raise SystemExit(f"{key.address} is not the treasury the escrows pay ({H.deployment()['treasury']})")
     return key
 
@@ -149,8 +156,8 @@ def spend(key, usd6: int, netuid: int, coldkey: bytes, hotkey: bytes | None, wan
             rec = trade(key, netuid, h, amount, coldkey, hotkey, want, purpose)
             rec.update(chain=h["chain"], token=h["token"], usd=take / USD6)
             done.append(rec)
-            if rec["status"] != "delivered":
-                return done
+            if rec["status"] != "delivered":  # e.g. no gas on that chain: go on with the next coin
+                break
             usd6 -= take
             h["spendable"] -= amount
             h["spendable_usd6"] -= take
@@ -195,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("step", choices=STEPS)
     ap.add_argument("--key-file")
     a = ap.parse_args(argv)
-    key = None if a.step == "status" else load_key(a.key_file)
+    key = None if a.step == "status" else load_key(a.key_file, treasury=a.step != "collect")
     print(json.dumps(STEPS[a.step](key), indent=1, default=hx))
     return 0
 

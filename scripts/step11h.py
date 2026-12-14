@@ -2,7 +2,8 @@
 
   F1  trades: a 4,900 USD Gamma buy on the service subnet, an alpha buy on the subnet without
       Gamma, and a TAO buy; each pays the fee into the escrow
-  F2  collect: the escrow's fees go to the treasury
+  F2  collect: another key sends the escrow's fees on, and they reach only the treasury (its own
+      key can stay offline)
   F3  buy and burn: all of the fees buy our subnet's alpha through nowdus itself, and the
       treasury burns it
   F4  a standing sale: `autosell --keep` sells the seller key's alpha above what it keeps; run
@@ -106,14 +107,16 @@ def f1(k: dict) -> dict:
     return trades
 
 
-def f2(key) -> int:
-    section("F2 collect: the fees go to the treasury")
+def f2(k: dict, key) -> int:
+    section("F2 collect: another key sends the fees on; only the treasury gets them")
     fee = escrow_fees()
-    before = T.usdc_of(key.address)
-    r = TR.collect(key)
+    other = k["outsider"]
+    before, other0 = T.usdc_of(key.address), T.usdc_of(other.address)
+    r = TR.collect(other)
     results["treasury"]["collect"] = r
     got = T.usdc_of(key.address) - before
-    chk(got == fee and escrow_fees() == 0, f"the treasury got {got / USDC:.2f} USDC; the escrow keeps none")
+    chk(got == fee and escrow_fees() == 0 and T.usdc_of(other.address) == other0,
+        f"the outsider sent them; the treasury got {got / USDC:.2f} USDC, the outsider nothing, and the escrow keeps none")
     return got
 
 
@@ -196,7 +199,7 @@ def main() -> int:
         key = TR.load_key(None)
         chk(key.address == k["treasury"].address, f"the treasury key {key.address} is the escrow's treasury")
         f1(k)
-        fees = f2(key) / USDC
+        fees = f2(k, key) / USDC
         f3(key, fees)
         f4(k)
         f5(k)
