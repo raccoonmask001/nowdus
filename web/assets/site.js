@@ -78,18 +78,26 @@ export function txLink(cfg, chain, hash) {
 // ---------- coins and chains ----------
 // The TAO mark: a black tau on white.
 const TAU = '<svg viewBox="0 0 16 16" width="62%" height="62%" aria-hidden="true"><path d="M3.2 4.4h9.6M8.4 4.4v6.4c0 1.1.6 1.6 1.6 1.6h.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+// Each network's own mark, drawn in full (no defs, so a copy of it anywhere on the page draws alone).
+const LOGO = {
+  ethereum: '<svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="14" fill="#627EEA"/><path fill="#fff" fill-opacity=".8" d="M8.19 14.77 14 18.21l5.8-3.44-5.8 8.19-5.81-8.19Z"/><path fill="#fff" d="m14 16.93-5.81-3.44L14 4.34l5.81 9.15L14 16.93Z"/></svg>',
+  base: '<svg viewBox="0 0 111 111" aria-hidden="true"><circle cx="55.5" cy="55.5" r="55.5" fill="#fff"/><path fill="#0052FF" d="M54.921 110.034c30.438 0 55.113-24.632 55.113-55.017C110.034 24.632 85.359 0 54.921 0 26.043 0 2.353 22.171 0 50.392h72.847v9.25H0c2.353 28.22 26.043 50.392 54.921 50.392Z"/></svg>',
+  arbitrum: '<svg viewBox="0 0 40 40" aria-hidden="true"><path fill="#2D374B" d="M0 0h40v40H0z"/><path fill="#28A0F0" d="m26.873 37.192-6.75-10.615 3.782-6.416 8.672 13.676-5.704 3.355ZM34.126 32.79l3.471-5.786-9.238-14.423-3.299 5.596 9.066 14.613Z"/><path fill="#96BEDC" fill-rule="evenodd" d="M0 0h40v40H0zM20 2.5C10.335 2.5 2.5 10.335 2.5 20c0 3.293.91 6.373 2.49 9.004L0 31v9h10v-5.637A17.42 17.42 0 0 0 20 37.5c9.665 0 17.5-7.835 17.5-17.5S29.665 2.5 20 2.5Z"/><path fill="#fff" d="m.52 40.315-4.387-2.524L-4.2 36.6l15.267-23.715c1.042-1.702 3.314-2.25 5.422-2.22l2.475.065L.519 40.315ZM27.38 10.73l-6.523.024L-2.9 50 2 53.5l6.358-10.597 1.402-2.379L27.38 10.73Z"/></svg>',
+  bsc: '<svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="14" fill="#F0B90B"/><path fill="#fff" d="m7.694 14 .01 3.702 3.146 1.85v2.168l-4.986-2.924v-5.878L7.694 14Zm0-3.702v2.157l-1.832-1.083V9.214l1.832-1.083 1.841 1.083-1.84 1.084Zm4.47-1.084 1.832-1.083 1.84 1.083-1.84 1.084-1.832-1.084ZM9.018 16.935v-2.168l1.832 1.084v2.157l-1.832-1.073Zm3.146 3.394 1.832 1.084 1.84-1.084v2.157l-1.84 1.084-1.832-1.084V20.33Zm6.3-11.115 1.832-1.083 1.84 1.083v2.158l-1.84 1.083v-2.157l-1.832-1.084Zm1.832 8.488.01-3.702 1.831-1.084v5.879l-4.986 2.924v-2.167l3.145-1.85ZM18.982 16.935l-1.832 1.073v-2.157l1.832-1.084v2.168ZM18.982 11.065l.01 2.168-3.155 1.85v3.712l-1.831 1.073-1.832-1.073v-3.711l-3.155-1.851v-2.168l1.84-1.083 3.135 1.86 3.155-1.86 1.84 1.083h-.007Zm-9.964-3.7 4.977-2.935 4.987 2.935-1.832 1.083-3.154-1.86-3.146 1.86-1.832-1.083Z"/></svg>',
+};
 export const CHAINS = {
-  base: { name: "Base", color: "#0052ff", glyph: "" },
-  arbitrum: { name: "Arbitrum", color: "#213147", glyph: "A", ink: "#5fb8ff" },
-  bsc: { name: "BNB Chain", color: "#f0b90b", glyph: "B", ink: "#1a1400" },
+  ethereum: { name: "Ethereum", color: "#627eea", logo: LOGO.ethereum },
+  base: { name: "Base", color: "#0052ff", logo: LOGO.base },
+  arbitrum: { name: "Arbitrum", color: "#2d374b", logo: LOGO.arbitrum },
+  bsc: { name: "BNB Chain", color: "#f0b90b", logo: LOGO.bsc },
   bittensor: { name: "Bittensor", color: "#ffffff", glyph: TAU, ink: "#0b0d12", edge: true },
 };
 const TOKENS = {
   USDC: { color: "#2775ca", glyph: "$", name: "USD Coin" },
   USDT: { color: "#26a17b", glyph: "₮", name: "Tether USD" },
   DAI: { color: "#f5ac37", glyph: "◈", name: "Dai", ink: "#2a1a00" },
-  ETH: { color: "#627eea", glyph: "Ξ", name: "Ether" },
-  BNB: { color: "#f0b90b", glyph: "B", name: "BNB", ink: "#1a1400" },
+  ETH: { color: "#627eea", logo: LOGO.ethereum, name: "Ether" },
+  BNB: { color: "#f0b90b", logo: LOGO.bsc, name: "BNB" },
   TAO: { color: "#ffffff", glyph: TAU, name: "TAO", ink: "#0b0d12", edge: true },
   alpha: { color: "#0d9488", glyph: "α", name: "Alpha" },
   gamma: { color: "#7c4dff", glyph: "γ", name: "Gamma" },
@@ -101,17 +109,17 @@ export const tokenName = (t) => TOKENS[t]?.name || t;
 export function tok(symbol, chain = null, size = "") {
   const t = TOKENS[symbol] || TOKENS[symbol?.toUpperCase?.()] || { color: "#334", glyph: (symbol || "?")[0] };
   const c = chain && CHAINS[chain];
-  const sub = c ? `<span class="chain c" style="${disc(c)}">${c.glyph}</span>` : "";
-  return `<span class="tok ${size}"><span class="c" style="${disc(t)}">${t.glyph}</span>${sub}</span>`;
+  return `<span class="tok ${size}">${face(t)}${c ? face(c, "chain") : ""}</span>`;
 }
-// A white disc (TAO, Bittensor) gets a fine ring so it shows on a white page.
+// A mark drawn in full, or a glyph on a coloured disc. A white disc (TAO, Bittensor) gets a fine ring
+// so it shows on a white page.
 const disc = (o) => `background:${o.color};color:${o.ink || "#fff"}${o.edge ? ";box-shadow:inset 0 0 0 1px #d3d7df" : ""}`;
+const face = (o, cls = "") => (o.logo ? `<span class="${cls} c logo">${o.logo}</span>`
+  : `<span class="${cls} c" style="${disc(o)}">${o.glyph}</span>`);
 
 export function chainBadge(chain, size = "tok-sm") {
-  const c = CHAINS[chain] || { color: "#334", glyph: "?" };
-  return `<span class="tok ${size}"><span class="c" style="${disc(c)}">${c.glyph || chainSvg()}</span></span>`;
+  return `<span class="tok ${size}">${face(CHAINS[chain] || { color: "#334", glyph: "?" })}</span>`;
 }
-const chainSvg = () => '<svg viewBox="0 0 16 16" width="60%" height="60%"><circle cx="8" cy="8" r="6" fill="#fff"/></svg>';
 
 export function statusPill(status) {
   const s = String(status || "");

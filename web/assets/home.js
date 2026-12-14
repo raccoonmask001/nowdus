@@ -47,7 +47,7 @@ function choose(w, cfg) {
   quote(cfg);
 }
 
-$("#hero-from").innerHTML = ["base", "arbitrum", "bsc"].map((c) => chainBadge(c)).join("");
+$("#hero-from").innerHTML = ["ethereum", "base", "arbitrum", "bsc"].map((c) => chainBadge(c)).join("");
 $("#hero-to").innerHTML = chainBadge("bittensor");
 
 function setup(cfg) {
