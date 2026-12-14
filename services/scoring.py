@@ -304,18 +304,14 @@ def score(fillers: dict[str, str] | None = None, base_to: int | None = None, bt_
             "fills": fills, "not_scored": rest, "weights": by_filler}
 
 
-def check_cap(sc: dict, fee_bps: dict[str, int], owner_share: float | None = None) -> None:
-    """Refuses settings under which a trade could earn as much as the fee it pays: a filler
-    trading with itself would then profit. A subnet's owner that also mines gets the owner's share
-    of the fee too (treasury.py), so the most emission plus that share must stay under the fee."""
-    if owner_share is None:
-        owner_share = CONFIG.get("treasury", {}).get("subnet_owner_share", 0.08)
+def check_cap(sc: dict, fee_bps: dict[str, int]) -> None:
+    """Refuses settings under which a trade could earn as much emission as the fee it pays: a
+    filler trading with itself would then profit."""
     fees = [f / 10_000 for f in fee_bps.values() if f > 0]
     most = sc["emission_per_scored_usd"] * (1 + sc["speed_bonus"]) * sc["improvement_cap"]
-    if fees and most + owner_share * min(fees) >= min(fees):
-        raise ValueError(f"unsafe settings: a trade could earn {most:.3%} of its size in emission plus "
-                         f"{owner_share:.0%} of the fee as its subnet owner's share, not less than the "
-                         f"{min(fees):.2%} fee, so trading with oneself would pay")
+    if fees and most >= min(fees):
+        raise ValueError(f"unsafe scoring: a trade could earn {most:.3%} of its size in emission, not less "
+                         f"than the {min(fees):.2%} fee, so trading with oneself would pay")
 
 
 def registry(names: list[str]) -> dict[str, str]:

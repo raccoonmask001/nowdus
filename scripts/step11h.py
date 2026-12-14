@@ -1,19 +1,13 @@
 """Step 11h: the treasury (services/treasury.py) and standing sales (agent.py autosell).
 
-  F1  the limit: a subnet owner that also mines can't profit from trading with itself, so the
-      most emission plus the owner's share must stay under the fee (scoring.check_cap)
-  F2  trades: a 4,900 USD Gamma buy on the service subnet, an alpha buy on the subnet without Gamma, and a
-      TAO buy; each pays the fee into the escrow
-  F3  collect: the escrow's fees go to the treasury
-  F4  shares: the owners of the service subnet and of the subnet without Gamma are owed 8% of
-      their trades' fees; the TAO buy earns no share
-  F5  pay: the service subnet's owner, owed more than the minimum, is paid in TAO the treasury buys
-      through nowdus itself; the other owner, owed less, stays owed
-  F6  buy and burn: the rest of the fees buys our subnet's alpha through nowdus itself, and the
+  F1  trades: a 4,900 USD Gamma buy on the service subnet, an alpha buy on the subnet without
+      Gamma, and a TAO buy; each pays the fee into the escrow
+  F2  collect: the escrow's fees go to the treasury
+  F3  buy and burn: all of the fees buy our subnet's alpha through nowdus itself, and the
       treasury burns it
-  F7  a standing sale: `autosell --keep` sells the seller key's alpha above what it keeps; run
+  F4  a standing sale: `autosell --keep` sells the seller key's alpha above what it keeps; run
       again, it has nothing left worth selling
-  F8  a standing sale from a native wallet: `autosell --from-wallet` moves the wallet's alpha
+  F5  a standing sale from a native wallet: `autosell --from-wallet` moves the wallet's alpha
       above what it keeps to the key with btcli, then sells exactly that
 
 Run after step0.sh. Usage: step11h.py [netuid]
@@ -34,12 +28,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 
 import harness as T  # noqa: E402
 import hl_client as C  # noqa: E402
-import scoring  # noqa: E402
 import step3h as S3H  # noqa: E402
 import treasury as TR  # noqa: E402
 from common import USDC, gateway_url, http, hx  # noqa: E402
 from nowdus import (BASE, EVM_KEYS, OUTSIDE, RAO, ROOT, CheckFailed, ensure_hotkey, feed_price, fresh_gamma_hotkey,  # noqa: E402
-                    mapped_account, pub, say, section, ss58_encode, ss58_of, stake_of)
+                    mapped_account, pub, say, section, ss58_of, stake_of)
 
 NETUID = T.NETUID
 STAMP = time.strftime("%Y%m%d-%H%M%S")
@@ -73,7 +66,7 @@ def setup() -> dict:
     k = S3H.setup()
     TR.LEDGER = RUN / "treasury" / "ledger.json"
     TR.A.STATE = RUN / "treasury" / "trades"
-    TR.TREASURY.update(min_payout_usd=0.2, min_buy_usd=1.0, settle_blocks=0)
+    TR.TREASURY.update(min_buy_usd=1.0)
     TR.POLICY = "buy_and_burn"
     # a little of each chain's own coin for gas, under the reserve (so none of it is spent); TAO for the burn
     for c in OUTSIDE.values():
@@ -90,24 +83,12 @@ def setup() -> dict:
     return k
 
 
-def f1() -> None:
-    section("F1 the owner's share stays under what the fee leaves")
-    sc = scoring.SCORING
-    scoring.check_cap(sc, {"base": 50}, 0.08)
-    try:
-        scoring.check_cap(sc, {"base": 50}, 0.10)
-        refused = False
-    except ValueError:
-        refused = True
-    chk(refused, "8% of the fee is accepted (0.45% + 0.04% < 0.5%); 10% is refused (0.45% + 0.05% is not under 0.5%)")
-
-
 def escrow_fees() -> int:
     return BASE.call(dep["escrow"], "fees(address)", (dep["usdc"],), ("uint256",))
 
 
-def f2(k: dict) -> dict:
-    section("F2 trades that pay the fee")
+def f1(k: dict) -> dict:
+    section("F1 trades that pay the fee")
     buyer_cold = pub(ss58_of("buyer"))
     buyer_hk = pub(ensure_hotkey("buyer", fresh_gamma_hotkey("buyer", "t")))
     fee0 = escrow_fees()
@@ -125,8 +106,8 @@ def f2(k: dict) -> dict:
     return trades
 
 
-def f3(key) -> int:
-    section("F3 collect: the fees go to the treasury")
+def f2(key) -> int:
+    section("F2 collect: the fees go to the treasury")
     fee = escrow_fees()
     before = T.usdc_of(key.address)
     r = TR.collect(key)
@@ -136,43 +117,8 @@ def f3(key) -> int:
     return got
 
 
-def f4(k: dict) -> dict:
-    section("F4 shares: 8% of each subnet buy's fee to that subnet's owner")
-    r = TR.shares()
-    results["treasury"]["shares"] = r
-    led = TR.load_ledger()
-    owed = led["owed_usd"]
-    want = {str(NETUID): 24.5 * 0.08, str(k["plain"]): 0.5 * 0.08}
-    chk(all(abs(owed.get(n, 0) - v) < 1e-6 for n, v in want.items()) and len(owed) == 2,
-        f"owed: subnet {NETUID} {owed.get(str(NETUID), 0):.4f} USD (8% of 24.50), subnet {k['plain']} "
-        f"{owed.get(str(k['plain']), 0):.4f} USD (8% of 0.50); the TAO buy earns no share")
-    r2 = TR.shares()
-    chk(not r2["counted"] and TR.load_ledger()["owed_usd"] == owed, "counting again adds nothing")
-    return owed
-
-
-def f5(key, k: dict) -> None:
-    section("F5 pay: the owner owed more than the minimum gets TAO")
-    owner = TR.owner_of(NETUID)
-    free0 = tao_free(owner)
-    r = TR.pay(key)
-    results["treasury"]["pay"] = r
-    paid = [p for p in r["paid"] if p["netuid"] == NETUID]
-    free1 = tao_free(owner)
-    led = TR.load_ledger()
-    chk(len(paid) == 1 and paid[0]["status"] == "delivered" and free1 > free0 and led["owed_usd"][str(NETUID)] < 1e-6,
-        f"subnet {NETUID}'s owner got {(free1 - free0) / RAO:.6f} TAO for {paid[0]['usd'] if paid else 0:.2f} USD; "
-        "nothing left owed")
-    chk(not any(p["netuid"] == k["plain"] for p in r["paid"]) and led["owed_usd"][str(k["plain"])] > 0,
-        f"subnet {k['plain']}'s owner, owed {led['owed_usd'][str(k['plain'])]:.4f} USD (under the 0.20 minimum), waits")
-
-
-def tao_free(coldkey: bytes) -> int:
-    return S3H.tao_free(ss58_encode(coldkey))
-
-
-def f6(key) -> None:
-    section("F6 buy and burn: the rest buys our subnet's alpha, then the treasury burns it")
+def f3(key, fees: float) -> None:
+    section("F3 buy and burn: all of the fees buy our subnet's alpha, then the treasury burns it")
     hk, ck = TR.our_hotkey(), mapped_account(key.address)
     before = stake_of(hk, ck, TR.OURS)
     r = TR.buy(key)
@@ -183,12 +129,12 @@ def f6(key) -> None:
         "and burned it (" + ", ".join(f"{x['status']}, burned {x.get('burned')}" for x in b) + ")")
     chk(stake_of(hk, ck, TR.OURS) <= before, "the treasury holds no more alpha than before")
     left = sum(h["spendable_usd6"] for h in TR.holdings(TR.H.deployment(), key.address)) / 10**6
-    owed = sum(TR.load_ledger()["owed_usd"].values())
-    chk(left >= owed - 1e-6 and left < owed + 0.2, f"left: {left:.4f} USD, what owners are still owed ({owed:.4f})")
+    chk(sum(x["usd"] for x in b) >= fees - 0.01 and left < 0.1,
+        f"it spent all {fees:.2f} USD of fees; {left:.4f} USD left")
 
 
-def f7(k: dict) -> None:
-    section("F7 a standing sale: autosell sells the alpha above what the key keeps")
+def f4(k: dict) -> None:
+    section("F4 a standing sale: autosell sells the alpha above what the key keeps")
     hk = k["seller_hk"]
     held = stake_of(hk, mapped_account(k["seller_evm"].address), NETUID)
     sell = T.alpha_for_usd(100)
@@ -208,8 +154,8 @@ def f7(k: dict) -> None:
         f"{left / RAO:.9f}, at least the {keep} it keeps")
 
 
-def f8(k: dict) -> None:
-    section("F8 a standing sale from a native wallet: autosell --from-wallet")
+def f5(k: dict) -> None:
+    section("F5 a standing sale from a native wallet: autosell --from-wallet")
     hk = k["seller_hk"]
     cold = pub(k["seller_coldkey"])
     native = stake_of(hk, cold, NETUID)
@@ -249,14 +195,11 @@ def main() -> int:
         threading.Thread(target=feeder, daemon=True).start()
         key = TR.load_key(None)
         chk(key.address == k["treasury"].address, f"the treasury key {key.address} is the escrow's treasury")
-        f1()
-        f2(k)
-        f3(key)
+        f1(k)
+        fees = f2(key) / USDC
+        f3(key, fees)
         f4(k)
-        f5(key, k)
-        f6(key)
-        f7(k)
-        f8(k)
+        f5(k)
         ok = all(c["ok"] for c in results["checks"])
         section("STEP 11h PASS" if ok else "STEP 11h FAIL")
     except CheckFailed as e:

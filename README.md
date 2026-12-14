@@ -43,7 +43,7 @@ The buyer and a filler each lock their own funds under one hash, made from two s
 
 - **Fillers** are the subnet's miners. They quote on each order, the best quote wins, and they fill it with their own funds.
 - **Validators** check every fill on both chains and score fillers by their prices.
-- **Fees.** Each trade pays 0.5%. On a buy of a subnet's Gamma or alpha, 8% of the fee goes to that subnet's owner. The rest buys our subnet's alpha (`services/treasury.py`).
+- **Fees.** Each trade pays 0.5% to the treasury, which uses it to buy our subnet's alpha (`services/treasury.py`).
 
 > **Status: prototype.** It runs on local chains and public testnets with test coins. Contracts, chain ids and limits will change.
 
@@ -56,5 +56,5 @@ The buyer and a filler each lock their own funds under one hash, made from two s
 | `web/` | The website: trade page, activity and developer docs |
 | `scripts/` | Local stack, testnet setup, and the end-to-end step and scenario tests |
 | `config/` | Network settings for local runs and testnets |
-| `docs/` | Guides for [agents](docs/agents.md), [miners](docs/miners.md), [validators](docs/validators.md) and [subnet owners](docs/owners.md) |
+| `docs/` | Guides for [agents](docs/agents.md), [miners](docs/miners.md) and [validators](docs/validators.md) |
 | `packaging/` | The `nowdus` client package ([README](packaging/README.md)) |

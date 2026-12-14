@@ -4,28 +4,19 @@ Run it with the treasury's key (--key-file, or NOWDUS_KEY_FILE, or the local key
 treasury.key), whose address must be the one the escrows were deployed with. Run `run` once an
 epoch or so; every step is safe to repeat.
 
-  status   what the escrows hold for the treasury, what the treasury holds, what owners are owed
+  status   what the escrows hold for the treasury, and what the treasury holds
   collect  sendFees on every escrow and coin: the fees go to the treasury (anyone may send them)
-  shares   count the subnet owners' shares of the trades settled since the last count:
-           treasury.subnet_owner_share of the fee of each trade that bought a subnet's Gamma or
-           alpha goes to that subnet's owner. Not on our own subnet, TAO buys or sales.
-  pay      pay each owner owed at least treasury.min_payout_usd: the treasury buys TAO through
-           nowdus itself, delivered to the owner's coldkey (SubnetOwner on chain)
-  buy      fee_policy buy_alpha or buy_and_burn: the coins left over, beyond what owners are owed
-           and a reserve of each chain's own coin for gas, buy our subnet's alpha through nowdus
-           itself, staked on our subnet owner's hotkey (or treasury.stake_hotkey); buy_and_burn
-           then burns it (StakingV2.burnAlpha). At most treasury.max_buy_usd a run, so the buying
-           is spread out and moves the pool less. hold keeps the coins.
-  run      collect, shares, pay, buy
+  buy      fee_policy buy_alpha or buy_and_burn: the treasury's coins, beyond a reserve of each
+           chain's own coin for gas, buy our subnet's alpha through nowdus itself, staked on our
+           subnet owner's hotkey (or treasury.stake_hotkey); buy_and_burn then burns it
+           (StakingV2.burnAlpha). At most treasury.max_buy_usd a run, so the buying is spread out
+           and moves the pool less. hold keeps the coins.
+  run      collect, then buy
 
-Why: a subnet's owner earns when people buy its Gamma or alpha here, so it has a reason to send
-them; buying our alpha with the fees puts TAO into our subnet's pool. The share is limited: an
-owner that also mines could trade with itself, so a trade's most emission plus the owner's share
-must stay under the fee (scoring.check_cap refuses settings where it would not).
-
-The treasury's own trades pay the fee like any other, back to the treasury. Each is journaled
-with its secret in STATE_DIR/treasury/trades, so `agent.py --state DIR resume ID` can finish one after a
-crash. The counts are kept in STATE_DIR/treasury/ledger.json. Prints one JSON object.
+Buying our alpha with the fees puts TAO into our subnet's pool, behind the alpha miners are paid
+in. The treasury's own trades pay the fee like any other, back to the treasury. Each is journaled
+with its secret in STATE_DIR/treasury/trades, so `agent.py --state DIR resume ID` can finish one
+after a crash. Its buys are kept in STATE_DIR/treasury/ledger.json. Prints one JSON object.
 """
 
 from __future__ import annotations
@@ -41,28 +32,26 @@ import agent as A
 import hashlock as H
 import hl_client as C
 import identity
-import scoring
 from common import CONFIG, STATE_DIR, hx
 from eth_account import Account
 
 from chain import BT, OUTSIDE, RAO, STAKING, mapped_account, ss58_encode, stake_of, storage
 from nowdus import EVM_KEYS
 
-TREASURY = {"key": "treasury", "subnet_owner_share": 0.08, "min_payout_usd": 10.0, "min_buy_usd": 20.0, "max_buy_usd": 1000.0,
-            "settle_blocks": 300, "gas_reserve_usd": 5.0, "stake_hotkey": None, **CONFIG.get("treasury", {})}
+TREASURY = {"key": "treasury", "min_buy_usd": 20.0, "max_buy_usd": 1000.0, "gas_reserve_usd": 5.0, "stake_hotkey": None,
+            **CONFIG.get("treasury", {})}
 POLICY = CONFIG["fee_policy"]
-LEDGER = STATE_DIR / "treasury" / "ledger.json"  # the counts
+LEDGER = STATE_DIR / "treasury" / "ledger.json"  # the buys
 A.STATE = STATE_DIR / "treasury" / "trades"  # the treasury's trades, journaled with their secrets
 OURS = identity.NETUID
 USD6 = 10**6
 MIN_TRADE6 = USD6 // 10  # no trade under 0.10 USD
-BUYS = ("tao_to_gamma", "alpha_to_gamma", "alpha")  # lock kinds that buy the subnet's Gamma or alpha
 
 
 def load_ledger() -> dict:
     if LEDGER.exists():
         return json.loads(LEDGER.read_text())
-    return {"counted_to": None, "owed_usd": {}, "earned_usd": {}, "payouts": [], "buys": []}
+    return {"buys": []}
 
 
 def save_ledger(led: dict) -> None:
@@ -81,11 +70,6 @@ def load_key(path: str | None):
     if key.address.lower() != H.deployment()["treasury"].lower():
         raise SystemExit(f"{key.address} is not the treasury the escrows pay ({H.deployment()['treasury']})")
     return key
-
-
-def owner_of(netuid: int) -> bytes | None:
-    raw = storage("SubtensorModule", "SubnetOwner", netuid.to_bytes(2, "little"))
-    return raw if raw and raw != bytes(32) else None
 
 
 def our_hotkey() -> bytes:
@@ -120,13 +104,11 @@ def status(_key=None) -> dict:
     dep = H.deployment()
     held = {chain: {sym: OUTSIDE[chain].call(c["escrow"], "fees(address)", (a,), ("uint256",)) / 10 ** H.decimals(chain, sym)
                     for sym, a in c["tokens"].items()} for chain, c in dep["chains"].items()}
-    led = load_ledger()
-    return {"policy": POLICY, "treasury": dep["treasury"], "our_netuid": OURS,
-            "subnet_owner_share": TREASURY["subnet_owner_share"], "held_in_escrows": held,
+    return {"policy": POLICY, "treasury": dep["treasury"], "our_netuid": OURS, "held_in_escrows": held,
             "treasury_coins": [{**{k: h[k] for k in ("chain", "token")},
                                 "amount": h["amount"] / 10 ** H.decimals(h["chain"], h["token"]), "usd": h["usd6"] / USD6}
                                for h in holdings(dep, dep["treasury"]) if h["amount"]],
-            "owed_usd": led["owed_usd"], "earned_usd": led["earned_usd"], "counted_to": led["counted_to"]}
+            "bought_usd": sum(b["usd"] for b in load_ledger()["buys"] if b["status"] == "delivered")}
 
 
 def collect(key) -> dict:
@@ -145,33 +127,6 @@ def collect(key) -> dict:
                 row.update(ok=False, error=str(e)[:200])
             sent.append(row)
     return {"sent": sent}
-
-
-def buys_subnet(f: dict) -> bool:
-    """A trade that bought a subnet's Gamma or alpha (Gamma replaced by plain TAO did not)."""
-    return (f["kind"] == "pay_in" and f["lock_kind"] in BUYS and f["netuid"] != OURS and f["fee_paid"]
-            and not (f["plain"] and f["lock_kind"] == "tao_to_gamma"))
-
-
-def shares(_key=None) -> dict:
-    """Counts the owners' shares of the trades whose Bittensor lock is in (counted_to, head -
-    settle_blocks]: by then every trade in it has finished."""
-    led = load_ledger()
-    to = BT.block_number() - TREASURY["settle_blocks"]
-    lo = (led["counted_to"] or H.start_block(H.deployment(), "bittensor") - 1) + 1
-    if to < lo:
-        return {"counted": [], "window": [lo, to]}
-    r = scoring.score(None, bt_from=lo, bt_to=to)
-    counted = []
-    for f in r["fills"]:
-        if buys_subnet(f):
-            n, usd = str(f["netuid"]), f["fee_usd"] * TREASURY["subnet_owner_share"]
-            led["owed_usd"][n] = led["owed_usd"].get(n, 0.0) + usd
-            led["earned_usd"][n] = led["earned_usd"].get(n, 0.0) + usd
-            counted.append({"hashlock": f["hashlock"], "netuid": f["netuid"], "fee_usd": f["fee_usd"], "share_usd": usd})
-    led["counted_to"] = to
-    save_ledger(led)
-    return {"counted": counted, "window": [lo, to]}
 
 
 def trade(key, netuid: int, h: dict, amount: int, coldkey: bytes, hotkey: bytes | None, want: str, purpose: str) -> dict:
@@ -204,31 +159,11 @@ def spend(key, usd6: int, netuid: int, coldkey: bytes, hotkey: bytes | None, wan
     return done
 
 
-def pay(key) -> dict:
-    led, paid = load_ledger(), []
-    for n, owed in sorted(led["owed_usd"].items(), key=lambda x: -x[1]):
-        if owed < TREASURY["min_payout_usd"]:
-            continue
-        owner = owner_of(int(n))
-        if owner is None:
-            paid.append({"netuid": int(n), "status": "skipped", "error": "the subnet has no owner"})
-            continue
-        for rec in spend(key, int(owed * USD6), int(n), owner, None, "tao", f"owner share, subnet {n}"):
-            if rec["status"] == "delivered":
-                led["owed_usd"][n] -= rec["usd"]
-            p = {"netuid": int(n), "owner": ss58_encode(owner), "usd": rec["usd"], "status": rec["status"],
-                 "order": rec.get("order"), "tao": rec.get("delivered", 0) / RAO, "t": time.time()}
-            led["payouts"].append(p)
-            paid.append(p)
-            save_ledger(led)
-    return {"paid": paid}
-
-
 def buy(key) -> dict:
     if POLICY == "hold":
         return {"bought": [], "action": "hold: the fees stay in the coins they were paid in"}
     dep, led = H.deployment(), load_ledger()
-    free = sum(h["spendable_usd6"] for h in holdings(dep, key.address)) - int(sum(led["owed_usd"].values()) * USD6)
+    free = sum(h["spendable_usd6"] for h in holdings(dep, key.address))
     if free < TREASURY["min_buy_usd"] * USD6:
         return {"bought": [], "action": f"under {TREASURY['min_buy_usd']} USD to spend ({max(free, 0) / USD6:.2f})"}
     hk, ck = our_hotkey(), mapped_account(key.address)
@@ -249,10 +184,10 @@ def buy(key) -> dict:
 
 
 def run(key) -> dict:
-    return {"collect": collect(key), "shares": shares(), "pay": pay(key), "buy": buy(key)}
+    return {"collect": collect(key), "buy": buy(key)}
 
 
-STEPS = {"status": status, "collect": collect, "shares": shares, "pay": pay, "buy": buy, "run": run}
+STEPS = {"status": status, "collect": collect, "buy": buy, "run": run}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -260,10 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("step", choices=STEPS)
     ap.add_argument("--key-file")
     a = ap.parse_args(argv)
-    dep = H.deployment()
-    fee_bps = {c: OUTSIDE[c].call(H.escrow(dep, c), "feeBps()", (), ("uint16",)) for c in dep["chains"]}
-    scoring.check_cap(scoring.SCORING, fee_bps, TREASURY["subnet_owner_share"])
-    key = None if a.step in ("status", "shares") else load_key(a.key_file)
+    key = None if a.step == "status" else load_key(a.key_file)
     print(json.dumps(STEPS[a.step](key), indent=1, default=hx))
     return 0
 

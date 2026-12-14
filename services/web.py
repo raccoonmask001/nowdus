@@ -117,8 +117,7 @@ PAGES = {
 }
 DOCS = {"agents": ("Trading as an agent", "Orders, signatures, the step API, the CLI and the MCP server.", "bot"),
         "miners": ("Running a miner", "Fill orders with your own money and earn weight.", "server"),
-        "validators": ("Running a validator", "Score each epoch's trades from the chains and set weights.", "scale"),
-        "owners": ("For subnet owners", "8% of the fee when people buy your subnet's Gamma or alpha here.", "grid")}
+        "validators": ("Running a validator", "Score each epoch's trades from the chains and set weights.", "scale")}
 ICONS = json.loads((WEB / "assets" / "icons.json").read_text())
 BUY_STEPS = ("lock", "release", "receive")
 SELL_STEPS = ("lock", "release", "receive")
