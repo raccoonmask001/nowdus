@@ -1,5 +1,5 @@
-// What every page shares: the wallet in the header, the network pill, toasts, modals, copy
-// buttons, token badges and number formats. Trading itself is in /app.js.
+// What every page shares: the wallet in the header, the connection line, toasts, modals,
+// dropdowns, copy buttons, token badges and number formats. Trading itself is in /app.js.
 import { makeApi, makeStore, makeWallet } from "/app.js";
 import { ICONS } from "/assets/icons.js";
 
@@ -528,6 +528,137 @@ function menu() {
   matchMedia("(min-width: 961px)").addEventListener("change", () => set(false));
 }
 
+// ---------- dropdowns ----------
+// Each select.input is drawn as a button and a list in the site's style. The select stays in the
+// page, hidden, and is what pages read and set: its value, options and hidden state are mirrored.
+// An option may carry data-main, data-note and data-badge for a richer line.
+const SEL = Object.getOwnPropertyDescriptors(HTMLSelectElement.prototype);
+let pickN = 0;
+export function picker(sel) {
+  if (sel.dataset.picker) return;
+  sel.dataset.picker = "1";
+  const id = `pick-${++pickN}`;
+  const box = el(`<div class="pick"><button type="button" class="pick-btn" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="${id}"><span class="pick-val"></span>${icon("chev", "pick-chev")}</button><ul class="pick-list" id="${id}" role="listbox" tabindex="-1" hidden></ul></div>`);
+  const btn = box.firstElementChild, list = box.lastElementChild, val = $(".pick-val", btn);
+  const name = sel.getAttribute("aria-label");
+  if (name) btn.setAttribute("aria-label", name);
+  else if (sel.getAttribute("aria-labelledby")) btn.setAttribute("aria-labelledby", sel.getAttribute("aria-labelledby"));
+  else if (sel.id) $(`label[for="${sel.id}"]`)?.addEventListener("click", (e) => { e.preventDefault(); btn.focus(); });
+  sel.classList.add("pick-src");
+  sel.after(box);
+  let active = -1, typed = "", typedAt = 0;
+  const opts = () => [...sel.options];
+  const line = (o) => {
+    const d = o.dataset;
+    return d.main ? `<span class="pick-main">${esc(d.main)}</span>${d.note ? `<span class="pick-note">${esc(d.note)}</span>` : ""}${d.badge ? `<span class="pick-badge">${esc(d.badge)}</span>` : ""}` : `<span class="pick-main">${esc(o.textContent)}</span>`;
+  };
+  const draw = () => {
+    const o = sel.options[sel.selectedIndex];
+    val.innerHTML = o ? line(o) : "";
+    box.hidden = sel.hidden;
+    btn.disabled = sel.disabled;
+    if (!list.hidden) fill();
+  };
+  const fill = () => {
+    list.innerHTML = opts().map((o, i) => `<li role="option" id="${id}-${i}" class="pick-opt${o.disabled ? " off" : ""}" aria-selected="${i === sel.selectedIndex}"${o.disabled ? ' aria-disabled="true"' : ""} data-i="${i}">${icon("check", "pick-tick")}<span class="pick-text">${line(o)}</span></li>`).join("");
+    mark(active);
+  };
+  const mark = (i) => {
+    active = i;
+    for (const li of list.children) li.classList.toggle("active", Number(li.dataset.i) === i);
+    const li = list.children[i];
+    if (li) { btn.setAttribute("aria-activedescendant", li.id); li.scrollIntoView({ block: "nearest" }); }
+    else btn.removeAttribute("aria-activedescendant");
+  };
+  // below the button, or above it when there is no room below; moved left if it would leave the screen
+  const place = () => {
+    box.classList.remove("up");
+    list.style.left = "";
+    const r = btn.getBoundingClientRect(), h = list.offsetHeight, w = list.offsetWidth;
+    if (r.bottom + h + 8 > innerHeight && r.top - h - 8 > 0) box.classList.add("up");
+    const over = r.left + w - (document.documentElement.clientWidth - 8);
+    if (over > 0) list.style.left = `${-Math.min(over, r.left - 8)}px`;
+  };
+  const open = () => {
+    if (!list.hidden || btn.disabled) return;
+    list.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    active = sel.selectedIndex;
+    fill();
+    place();
+    document.addEventListener("pointerdown", outside, true);
+  };
+  const close = (focus = true) => {
+    if (list.hidden) return;
+    list.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+    btn.removeAttribute("aria-activedescendant");
+    document.removeEventListener("pointerdown", outside, true);
+    if (focus) btn.focus();
+  };
+  const outside = (e) => { if (!box.contains(e.target)) close(false); };
+  const choose = (i) => {
+    const o = sel.options[i];
+    if (!o || o.disabled) return;
+    const changed = i !== sel.selectedIndex;
+    sel.selectedIndex = i;
+    close();
+    if (changed) { sel.dispatchEvent(new Event("input", { bubbles: true })); sel.dispatchEvent(new Event("change", { bubbles: true })); }
+  };
+  const step = (from, by) => {
+    const os = opts(), n = os.length;
+    for (let i = from + by, k = 0; k < n; i += by, k++) {
+      const j = Math.max(0, Math.min(n - 1, i));
+      if (!os[j].disabled) return j;
+      if (j === 0 || j === n - 1) break;
+    }
+    return from;
+  };
+  const find = (ch) => {
+    const now = Date.now();
+    typed = now - typedAt > 700 ? ch : typed + ch;
+    typedAt = now;
+    const os = opts(), from = list.hidden ? sel.selectedIndex : active, same = [...typed].every((c) => c === typed[0]);
+    const q = same ? typed[0] : typed;
+    for (let k = 1; k <= os.length; k++) {
+      const i = (from + (same || typed.length === 1 ? k : k - 1) + os.length) % os.length;
+      if (!os[i].disabled && (os[i].dataset.main || os[i].textContent).trim().toLowerCase().startsWith(q)) return i;
+    }
+    return -1;
+  };
+  btn.addEventListener("click", () => (list.hidden ? open() : close()));
+  list.addEventListener("pointerdown", (e) => e.preventDefault());
+  list.addEventListener("click", (e) => { const li = e.target.closest(".pick-opt"); if (li) choose(Number(li.dataset.i)); });
+  list.addEventListener("pointermove", (e) => { const li = e.target.closest(".pick-opt:not(.off)"); if (li && Number(li.dataset.i) !== active) mark(Number(li.dataset.i)); });
+  btn.addEventListener("blur", () => close(false));
+  btn.addEventListener("keydown", (e) => {
+    const shut = list.hidden, n = sel.options.length, k = e.key;
+    if (shut) {
+      if (["ArrowDown", "ArrowUp", "Enter", " "].includes(k)) { e.preventDefault(); open(); }
+      else if (k === "Home" || k === "End") { e.preventDefault(); open(); mark(k === "Home" ? step(-1, 1) : step(n, -1)); }
+      else if (k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { const i = find(k.toLowerCase()); if (i >= 0) { open(); mark(i); } }
+      return;
+    }
+    if (k === "ArrowDown") { e.preventDefault(); mark(step(active, 1)); }
+    else if (k === "ArrowUp") { e.preventDefault(); if (e.altKey) choose(active); else mark(step(active, -1)); }
+    else if (k === "Home") { e.preventDefault(); mark(step(-1, 1)); }
+    else if (k === "End") { e.preventDefault(); mark(step(n, -1)); }
+    else if (k === "PageDown") { e.preventDefault(); mark(Math.min(n - 1, active + 10)); }
+    else if (k === "PageUp") { e.preventDefault(); mark(Math.max(0, active - 10)); }
+    else if (k === "Enter" || k === " ") { e.preventDefault(); choose(active); }
+    else if (k === "Escape") { e.preventDefault(); close(); }
+    else if (k === "Tab") { choose(active); close(false); }
+    else if (k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { const i = find(k.toLowerCase()); if (i >= 0) mark(i); }
+  });
+  for (const p of ["value", "selectedIndex"]) {
+    Object.defineProperty(sel, p, { configurable: true, get() { return SEL[p].get.call(this); }, set(v) { SEL[p].set.call(this, v); draw(); } });
+  }
+  new MutationObserver(draw).observe(sel, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["hidden", "disabled", "selected", "data-main", "data-note", "data-badge"] });
+  sel.addEventListener("change", draw);
+  draw();
+}
+const pickers = () => { for (const s of $$("select.input")) picker(s); };
+
 // ---------- back to top ----------
 function toTop() {
   const b = $("#to-top");
@@ -539,6 +670,7 @@ function toTop() {
 }
 
 // ---------- start ----------
+pickers();
 menu();
 renderWallet();
 restore();

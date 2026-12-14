@@ -63,7 +63,7 @@ const valLabel = (v, best) => `${v.name || short(v.hotkey, 6)} · ≈${(v.apy * 
 
 function drawValidators(vs) {
   const sel = $("#validator"), saved = S.alphaHotkeys?.[S.netuid] || "";
-  sel.innerHTML = vs.map((v, i) => `<option value="${esc(v.hotkey)}">${esc(valLabel(v, i === 0))}</option>`).join("")
+  sel.innerHTML = vs.map((v, i) => `<option value="${esc(v.hotkey)}" data-main="${esc(v.name || short(v.hotkey, 6))}" data-note="≈${(v.apy * 100).toFixed(1)}% a year"${i === 0 ? ' data-badge="Best now"' : ""}>${esc(valLabel(v, i === 0))}</option>`).join("")
     + '<option value="other">Another hotkey…</option>';
   sel.value = saved ? (vs.some((v) => v.hotkey === saved) ? saved : "other") : vs.length ? vs[0].hotkey : "other";
   sel.dataset.netuid = S.netuid;
