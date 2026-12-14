@@ -115,7 +115,8 @@ DOCS = {"agents": ("Trading as an agent", "Orders, signatures, the step API, the
 ICONS = json.loads((WEB / "assets" / "icons.json").read_text())
 BUY_STEPS = ("lock", "release", "receive")
 SELL_STEPS = ("lock", "release", "receive")
-MINERS_EVERY_S = 30
+MINERS_EVERY_S = 30  # the miners' table of this epoch and the last
+DAY_EVERY_S = CONFIG.get("web", {}).get("stats_every_s", 8640)  # the day's figures: 10 times a day
 _miners: dict = {"t": 0, "miners": [], "error": "not scored yet"}
 MINERS_FILE = STATE_DIR / "web-miners.json"  # the last scoring pass, kept for a restart
 _chain_ids: dict[str, int] = {}
@@ -525,7 +526,7 @@ _heads: list[tuple[float, int]] = []
 def score_loop() -> None:
     """The miners' table: their scores and weights in this epoch so far, which validators set once
     it ends, and in the last epoch, which they set now; and the trades of the last
-    `web.trades_blocks` blocks."""
+    `web.trades_blocks` blocks, read again every `web.stats_every_s` (10 times a day)."""
     import scoring
     import validator
     trades_blocks = CONFIG.get("web", {}).get("trades_blocks", 7200)
@@ -547,32 +548,40 @@ def score_loop() -> None:
                 "miners": sorted(({"name": e["name"], "uid": e.get("uid"), "fills": e["fills"],
                                    "usd": round(e["usd"], 2), "score": e["score"], "weight": e["weight"] * paid}
                                   for e in r["weights"].values()), key=lambda x: -x["weight"])}
+    # the day's figures (volume, trades, fill time, the trades list) read a day of four chains: they
+    # are read every DAY_EVERY_S, and a restart takes them from the last pass on disk
+    day: dict = {}
+    if _miners.get("t"):
+        day = {"t": _miners.get("day_t", _miners["t"]), "trades": _miners.get("trades", []),
+               "stat": {k: v for k, v in _miners.get("stats", {}).items() if k not in ("block_s", "epoch")}}
     while True:
         try:
             head = BT.block_number()
+            if time.time() - day.get("t", 0) >= DAY_EVERY_S:
+                fills = scoring.score(None, bt_from=max(0, head - trades_blocks), bt_to=head)["fills"]
+                imps = [f["improvement_pct"] for f in fills if f.get("improvement_pct") is not None]
+                secs = [f["seconds"] for f in fills if f.get("seconds") is not None]
+                day = {"t": time.time(),
+                       "trades": [{k: f.get(k) for k in ("kind", "lock_kind", "netuid", "chain", "token", "usd", "filler_name",
+                                                         "improvement_pct", "seconds", "credit", "score", "delivery_block")}
+                                  for f in fills[-50:]][::-1],
+                       "stat": {"blocks": trades_blocks, "volume_usd": round(sum(f["usd"] for f in fills), 2),
+                                "trades": len(fills), "miners": len({f["filler"] for f in fills if f.get("filler_name")}),
+                                "improvement_pct": round(statistics.mean(imps), 3) if imps else None,
+                                "median_s": statistics.median(secs) if secs else None}}
             last = validator.epoch_window()
             now = (last[1] + 1, head)
-            recent = scoring.score(None, bt_from=max(0, head - trades_blocks), bt_to=head)
-            fills = recent["fills"]
-            trades = [{k: f.get(k) for k in ("kind", "lock_kind", "netuid", "chain", "token", "usd", "filler_name",
-                                              "improvement_pct", "seconds", "credit", "score", "delivery_block")}
-                      for f in fills[-50:]]
             tempo = validator.tempo()
             _heads.append((time.time(), head))
             del _heads[1:-1]
             (t0, h0), (t1, h1) = _heads[0], _heads[-1]
-            imps = [f["improvement_pct"] for f in fills if f.get("improvement_pct") is not None]
-            secs = [f["seconds"] for f in fills if f.get("seconds") is not None]
-            stat = {"blocks": trades_blocks, "volume_usd": round(sum(f["usd"] for f in fills), 2), "trades": len(fills),
-                    "miners": len({f["filler"] for f in fills if f.get("filler_name")}),
-                    "improvement_pct": round(statistics.mean(imps), 3) if imps else None,
-                    "median_s": statistics.median(secs) if secs else None,
-                    "block_s": round((t1 - t0) / (h1 - h0), 3) if h1 - h0 >= 10 else None,
+            stat = {**day["stat"], "block_s": round((t1 - t0) / (h1 - h0), 3) if h1 - h0 >= 10 else None,
                     "epoch": {"netuid": identity.NETUID, "start": now[0], "next": now[0] + tempo, "tempo": tempo,
                               "head": head}}
+            fresh = dict(t=time.time(), day_t=day["t"], netuid=identity.NETUID, **rows(*now), last=rows(*last),
+                         trades=day["trades"], stats=stat)
             _miners.clear()
-            _miners.update(t=time.time(), netuid=identity.NETUID, **rows(*now), last=rows(*last),
-                           trades=trades[::-1], stats=stat)
+            _miners.update(fresh)
             tmp = MINERS_FILE.with_suffix(".tmp")
             tmp.write_text(json.dumps(_miners, default=hx))
             tmp.replace(MINERS_FILE)
