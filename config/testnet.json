@@ -1,5 +1,5 @@
 {
-  "note": "Public testnets: Bittensor testnet, Base Sepolia, Arbitrum Sepolia, BSC Testnet. Test money only. USDC, USDT and DAI are our own TestTokens (anyone can mint); ETH and BNB prices come from Chainlink's testnet feeds. Keys are tn-* in .wallets/; state in runs/testnet/ (scripts/testnet.py).",
+  "note": "Public testnets: Bittensor testnet, Ethereum Sepolia, Base Sepolia, Arbitrum Sepolia, BSC Testnet. Test money only. USDC, USDT and DAI are our own TestTokens (anyone can mint); ETH and BNB prices come from Chainlink's testnet feeds. Keys are tn-* in .wallets/; state in runs/testnet/ (scripts/testnet.py).",
   "keys_prefix": "tn",
   "bittensor_rpc": "http://127.0.0.1:38945",
   "bittensor_ws": "wss://test.chain.opentensor.ai:443",
@@ -20,14 +20,15 @@
     "network": {
       "name": "Testnet",
       "where": "public testnets",
-      "banner": "Testnet: Bittensor testnet, Base Sepolia, Arbitrum Sepolia and BSC Testnet. Test coins only, nothing here has real value."
+      "banner": "Testnet: Bittensor testnet, Ethereum Sepolia, Base Sepolia, Arbitrum Sepolia and BSC Testnet. Test coins only, nothing here has real value."
     },
     "catalog": {"name": "Bittensor mainnet", "rpc": "https://lite.chain.opentensor.ai",
                 "note": "this testnet's subnets publish no services: the directory lists mainnet's"},
     "explorers": {
       "base": "https://sepolia.basescan.org",
       "arbitrum": "https://sepolia.arbiscan.io",
-      "bsc": "https://testnet.bscscan.com"
+      "bsc": "https://testnet.bscscan.com",
+      "ethereum": "https://sepolia.etherscan.io"
     }
   },
   "escrow": {
@@ -121,6 +122,22 @@
       "feeds": {
         "BNB": "0x2514895c72f50D8bd4B4F9b1110F0D6bD2c97526"
       }
+    },
+    "ethereum": {
+      "rpc": "https://ethereum-sepolia-rpc.publicnode.com",
+      "chain_id": 11155111,
+      "native": "ETH",
+      "signed_tokens": [],
+      "tokens": {
+        "USDC": 6,
+        "USDT": 6,
+        "DAI": 18
+      },
+      "finality": 3,
+      "log_chunk": 5000,
+      "feeds": {
+        "ETH": "0x694AA1769357215DE4FAC081bf1f309aDC325306"
+      }
     }
   },
   "fee_policy": "hold",
@@ -162,16 +179,18 @@
       "tn-filler-x": 2,
       "tn-walker": 1
     },
-    "native_note": "gas is cheap on these testnets (Base about 0.01 gwei, Arbitrum 0.04, BSC 0.1), so this is enough for every scenario; agent-1 also pays 0.003 ETH on Base in S3; the reserve is the funder's own: deployments, coins, transfers",
+    "native_note": "gas is cheap on these testnets (Base about 0.01 gwei, Arbitrum 0.04, BSC 0.1, Sepolia often near 0 but it can spike), so this is enough for every scenario; agent-1 also pays 0.003 ETH on Base in S3; the reserve is the funder's own: deployments, coins, transfers",
     "native": {
       "base": {"tn-filler-a": 0.001, "tn-filler-b": 0.0005, "tn-filler-x": 0.001, "tn-keeper": 0.0005,
                "tn-agent-1": 0.005, "tn-agent-2": 0.0005, "tn-agent-3": 0.0005, "tn-walker": 0.0005},
       "arbitrum": {"tn-filler-a": 0.001, "tn-filler-b": 0.0005, "tn-filler-x": 0.001, "tn-keeper": 0.0005,
                    "tn-agent-1": 0.0005, "tn-agent-2": 0.0005, "tn-agent-3": 0.0005, "tn-walker": 0.0005},
       "bsc": {"tn-filler-a": 0.001, "tn-filler-b": 0.0003, "tn-filler-x": 0.0002, "tn-keeper": 0.0003,
-              "tn-agent-1": 0.0005, "tn-agent-2": 0.0003, "tn-agent-3": 0.0005}
+              "tn-agent-1": 0.0005, "tn-agent-2": 0.0003, "tn-agent-3": 0.0005},
+      "ethereum": {"tn-filler-a": 0.005, "tn-filler-b": 0.003, "tn-filler-x": 0.003, "tn-keeper": 0.002,
+                   "tn-agent-1": 0.005, "tn-agent-2": 0.002, "tn-agent-3": 0.002, "tn-walker": 0.002}
     },
-    "native_reserve": {"base": 0.001, "arbitrum": 0.001, "bsc": 0.0015},
+    "native_reserve": {"base": 0.001, "arbitrum": 0.001, "bsc": 0.0015, "ethereum": 0.02},
     "coins": {
       "tn-filler-a": 5000,
       "tn-filler-b": 5000,

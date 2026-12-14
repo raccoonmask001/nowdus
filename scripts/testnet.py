@@ -1,5 +1,5 @@
-"""Our test deployment on public testnets (config/testnet.json): Bittensor testnet, Base Sepolia,
-Arbitrum Sepolia and BSC Testnet. Test money only; state in the config's state_dir.
+"""Our test deployment on public testnets (config/testnet.json): Bittensor testnet, Ethereum Sepolia,
+Base Sepolia, Arbitrum Sepolia and BSC Testnet. Test money only; state in the config's state_dir.
 
   testnet.py keys      make the keys, once, and show where to send test money (the funder)
   testnet.py status    each key's money on each chain, and what is deployed
@@ -181,6 +181,9 @@ def fund() -> int:
         for name, amount in native_plan(chain).items():
             a, want = evm_key(name).address, int(amount * 10**18)
             if ev.balance_wei(a) < want // 2:
+                if ev.balance_wei(f.address) < want * 11 // 10:  # and its gas: the rest of the chains still get theirs
+                    say(f"  {name}: needs {amount:g} {c['native']}, but the funder is short of it on {chain}: skipped")
+                    continue
                 rc = ev.send(f, a, value_wei=want)
                 say(f"  {name}: {amount:g} {c['native']} {'sent' if rc['status_ok'] else 'FAILED'}")
     if H.DEPLOY_FILE.exists():
