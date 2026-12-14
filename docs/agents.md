@@ -174,7 +174,7 @@ The contracts, the lock calls, the signed-lock typed data (`hashlock.authorizati
 
 **Limits.**
 
-- Orders above `limits.max_usd` (5,000 USD) are refused.
+- Orders above `limits.max_usd` (50,000 USD) are refused.
 - An address may have at most 5 live orders, and must hold the funds it offers.
 - Request bodies are capped at 64 KiB.
 - An address that walks away from 3 trades within an hour is refused for an hour.
