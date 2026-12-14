@@ -61,10 +61,11 @@ MIN_STAKE_RAO = 2_100_000  # the chain refuses a stake under 0.002 TAO (AmountTo
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--name", required=True)
-ap.add_argument("--spread-bps", type=int, required=True, help="on Gamma buys: below 0 gives the buyer more than the pool")
+ap.add_argument("--spread-bps", type=int, required=True,
+                help="on Gamma buys, against the pool after the fee: below 0 gives the buyer more than the pool; "
+                     "-15 (0.15%% more) is the most that scores")
 ap.add_argument("--liquid-spread-bps", type=int,
-                help="on alpha and TAO buys and on sales, against the pool after the fee: these earn at most a "
-                     "little emission, so most miners charge a small spread (default: --spread-bps)")
+                help="on alpha and TAO buys and on sales, the same way (default: --spread-bps)")
 ap.add_argument("--never-lock", action="store_true")
 ap.add_argument("--exit-after-lock", action="store_true")
 ap.add_argument("--keep-both", action="store_true", help="failure test: claim, then never complete its own lock")

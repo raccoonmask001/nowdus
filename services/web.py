@@ -644,7 +644,7 @@ def score_loop() -> None:
                 secs = [f["seconds"] for f in fills if f.get("seconds") is not None]
                 day = {"t": time.time(),
                        "trades": [{k: f.get(k) for k in ("kind", "lock_kind", "netuid", "chain", "token", "usd", "filler_name",
-                                                         "improvement_pct", "seconds", "credit", "score", "delivery_block")}
+                                                         "improvement_pct", "seconds", "score", "delivery_block")}
                                   for f in fills[-50:]][::-1],
                        "stat": {"blocks": trades_blocks, "volume_usd": round(sum(f["usd"] for f in fills), 2),
                                 "trades": len(fills), "miners": len({f["filler"] for f in fills if f.get("filler_name")}),

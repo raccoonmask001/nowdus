@@ -4,7 +4,7 @@
       miner UID on our subnet from its EVM key, and quotes once it has one
   V2  trades, all in one epoch of our subnet: Gamma pay-ins through the gateway on the service
       subnet: filler-a wins the first, filler-c (a better price) the next two; part of the first
-      buyer's Gamma is spent at the service
+      buyer's Gamma is spent at the service, which changes no score
   V3  once that epoch ends, two validators, the validator wallet's hotkey and the subnet owner's,
       score it (services/validator.py --once): each miner UID's weight is its share of the
       scores, the same at both; both rows are revealed on chain (commit-reveal) and read back.
@@ -228,22 +228,23 @@ def v3_v4(k: dict, uids: dict) -> None:
         f"with the cap, the scores ({total:.4f} USD) earn {paid:.3g} of the epoch's miner emission "
         f"({emission:,.2f} USD at the local pool's price): miners keep their shares of that, and the owner's "
         f"UID {owner} gets {1 - paid:.6f}, burned")
-    # The weights again, by hand from each fill's parts: size x improvement x speed x credit.
+    # The weights again, by hand from each fill's parts: size x improvement (up to the cap) x speed.
     import scoring
     r = scoring.score(None, bt_to=states["validator"]["to"], bt_from=states["validator"]["from"])
+    cap = scoring.SCORING["improvement_cap"]
     miners, by = identity.miners(), {}
     for f in r["fills"]:
         uid = miners.get(mapped_account(f["filler"]))
-        part = f["usd"] * max(f["improvement_pct"] / 100, 0) * f["speed"] * f["credit"] if f["fee_paid"] else 0.0
+        part = f["usd"] * min(max(f["improvement_pct"] / 100, 0), cap) * f["speed"] if f["fee_paid"] else 0.0
         by[uid] = by.get(uid, 0.0) + part
         say(f"  fill {f['hashlock'][:10]}: UID {uid} {f['usd']:.2f} USD, {f['improvement_pct']:+.3f}% vs the pool, "
-            f"speed {f['speed']:.3f}, credit {f['credit']:.3f}")
+            f"speed {f['speed']:.3f}")
     chk(close({u: x / sum(by.values()) for u, x in by.items()}, wv, 1e-3),
-        "the weights are size x improvement x speed x credit, summed per UID and normalized")
+        "the weights are size x improvement (up to 0.15%) x speed, summed per UID and normalized")
     f1 = next(f for f in r["fills"] if f["hashlock"] == uids["h1"])
-    chk(abs(f1["spent_share"] - uids["spent1"]) < 1e-3 and abs(f1["credit"] - (0.25 + 0.75 * f1["spent_share"])) < 1e-9,
-        f"T1's credit {f1['credit']:.3f} counts the {f1['spent_share']:.0%} of its Gamma spent at the service "
-        f"(unspent Gamma: 0.25)")
+    chk(f1["score"] > 0 and f1["counted_pct"] == round(100 * cap, 4),
+        f"T1 counts in full ({f1['counted_pct']:.3f}% of its {f1['improvement_pct']:+.3f}%), whether or not its "
+        f"Gamma is spent: the buyer spent {uids['spent1']:.0%} of it")
 
     def revealed() -> bool:
         rows = weight_rows(chain())

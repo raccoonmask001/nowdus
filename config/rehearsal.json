@@ -111,17 +111,14 @@
   "scoring": {
     "speed_bonus": 0.5,
     "speed_window_s": 120,
-    "unspent_credit": 0.25,
-    "liquid_credit": 1.0,
-    "liquid_improvement_cap": 0.0015,
-    "cash_out_credit": "liquid",
+    "improvement_cap": 0.0015,
+    "score_cash_outs": true,
     "emission_per_scored_usd": 2.0
   },
   "fillers": [
     {
       "name": "rh-filler-a",
-      "spread_bps": -100,
-      "liquid_spread_bps": -15
+      "spread_bps": -15
     },
     {
       "name": "rh-filler-b",
@@ -169,5 +166,5 @@
   },
   "state_dir": "runs/rehearsal",
   "rehearsal": true,
-  "fillers_note": "on Gamma, filler-a quotes 1% better than the price, so it beats the pool and earns weight; filler-b quotes 3% worse and mostly loses. On alpha, TAO and sales (liquid_spread_bps), filler-a gives 0.15% more than the pool after the fee, the most that scores; filler-b charges 0.3%"
+  "fillers_note": "filler-a gives 0.15% more than the pool after the fee on every trade, the most that scores, so it earns weight; filler-b quotes 3% worse on Gamma and charges 0.3% on alpha, TAO and sales, so it mostly loses"
 }

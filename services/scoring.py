@@ -15,33 +15,24 @@ any EVM address whose mapped account is the coldkey of a miner UID on our subnet
   size         USD value of the coin locked on the outside chain (USDC, USDT, DAI, ETH, BNB, ...:
                config "chains" and "prices_usd"; a lock in an unlisted coin is not scored)
   improvement  what the customer got against the subnet's pool at its own lock (the last
-               Bittensor block at or before it), at the chain's TAO/USD price at that block:
-                 Gamma pay-in  Gamma delivered vs simMintGamma(the coin's USD as TAO)
-                 alpha pay-in  alpha delivered vs simSwapTaoForAlpha(the coin's USD as TAO)
-                 TAO pay-in    TAO delivered vs the coin's USD as TAO
+               Bittensor block at or before it), at the chain's TAO/USD price at that block, for
+               the customer's money after the fee, so an honest filler's cost is only what it gives:
+                 Gamma pay-in  Gamma delivered vs simMintGamma(the coin's USD after the fee, as TAO)
+                 alpha pay-in  alpha delivered vs simSwapTaoForAlpha(the same TAO)
+                 TAO pay-in    TAO delivered vs the same TAO
                  cash-out      USD of the coin to the seller vs USD of simSwapAlphaForTao(the alpha),
-                               or of the TAO sold
+                               or of the TAO sold, less the fee
+               It counts only up to improvement_cap.
   speed        1 + speed_bonus x max(0, 1 - s / speed_window_s), s = the filler's time to lock
                after the customer locked
-  credit       only spending at a service ties a fill to real demand:
-                 Gamma pay-in  unspent_credit + (1 - unspent_credit) x share of its Gamma spent
-                 liquid trades: alpha or TAO pay-ins (and Gamma replaced by plain TAO or alpha),
-                               and cash-outs (cash_out_credit "liquid", the default): liquid_credit
-  liquid       the customer gets liquid tokens (or sells them), so a filler could trade with
-               itself and get its "improvement" back. Two rules make that lose money:
-                 - the pool is taken after the fee (what the customer's money buys there once
-                   the fee is out), so an honest filler's cost is only the improvement it gives;
-                 - improvement counts only up to liquid_improvement_cap.
-               A trade then earns at most emission_per_scored_usd x (1 + speed_bonus) x cap x
-               liquid_credit of its size (default 2 x 1.5 x 0.15% = 0.45%), less than the fee
-               every trade pays (0.5%): trading with oneself always costs more than it earns.
-               score() refuses settings where it would not.
-               cash_out_credit "none" scores cash-outs 0; "anchored" scores the share of its
-               alpha the filler later burned into Gamma that was spent, uncapped (step 6h shows
-               why that is not the default: a filler can buy from itself at any price and then
-               sell that alpha to real buyers).
-  score  = size x max(improvement, 0) x speed x credit (0 if the fee was not paid); for liquid
-           trades, the improvement is capped as above
+  cap          the customer of any trade could be the filler itself, and what it gets has value
+               to it: TAO and alpha can be sold, and Gamma pays for a service its buyer wanted
+               anyway. Trading with oneself then costs only the fee, so a trade earns at most
+               emission_per_scored_usd x (1 + speed_bonus) x improvement_cap of its size
+               (default 2 x 1.5 x 0.15% = 0.45%), less than the fee every trade pays (0.5%).
+               score() refuses settings where it would not. score_cash_outs false scores
+               cash-outs 0.
+  score  = size x min(max(improvement, 0), improvement_cap) x speed (0 if the fee was not paid)
   weight = a filler's score / all fillers' scores
 
 Usage: score_hl.py [--filler NAME ...] [--bt-from N] [--base-to N] [--bt-to N] [--out FILE]
@@ -63,12 +54,11 @@ from common import CONFIG, USDC, b32, hx
 from eth_abi import decode
 
 from bittensor.evm.addresses import ss58_to_pubkey
-from chain import ALPHA, BT, GAMMA, OUTSIDE, RAO, WS, eth_call, mapped_account, twox128
+from chain import ALPHA, BT, GAMMA, OUTSIDE, RAO, WS, eth_call, mapped_account
 from nowdus import evm_key
 
-SCORING = {"speed_bonus": 0.5, "speed_window_s": 120, "unspent_credit": 0.25, "liquid_credit": 1.0,
-           "liquid_improvement_cap": 0.0015, "cash_out_credit": "liquid", "emission_per_scored_usd": 2.0,
-           **CONFIG.get("scoring", {})}
+SCORING = {"speed_bonus": 0.5, "speed_window_s": 120, "improvement_cap": 0.0015, "score_cash_outs": True,
+           "emission_per_scored_usd": 2.0, **CONFIG.get("scoring", {})}
 GAMMA_KINDS = ("tao_to_gamma", "alpha_to_gamma")
 
 
@@ -89,33 +79,6 @@ def usdc_to_rao(usdc: int, price: int) -> int:
 
 def rao_to_usdc(rao: int, price: int) -> int:
     return rao * price * USDC // (RAO * RAO)
-
-
-def services(netuid: int) -> list[bytes]:
-    """The subnet's services (SubtensorModule.Services: Identity netuid, then Blake2_128Concat
-    hotkey), read over HTTP: the SDK's query_map costs a websocket and its metadata."""
-    prefix = "0x" + (twox128(b"SubtensorModule") + twox128(b"Services") + netuid.to_bytes(2, "little")).hex()
-    out, start = [], None
-    while True:
-        keys = BT.rpc_result("state_getKeysPaged", [prefix, 1000, start]) or []
-        out += [bytes.fromhex(k[-64:]) for k in keys]
-        if len(keys) < 1000:
-            return out
-        start = keys[-1]
-
-
-def spent_total(netuid: int, hotkey: bytes, block: int | None, svcs: list[bytes]) -> int:
-    return sum(eth_call(GAMMA, "getGammaSpent(uint16,bytes32,bytes32)", (netuid, s, hotkey), ("uint64",), block=block)
-               for s in svcs)
-
-
-def spent_of_fill(netuid: int, hotkey: bytes, block: int, gamma: int, svcs: list[bytes]) -> int:
-    """Gamma of this delivery spent since, oldest Gamma in the deposit first: what the deposit
-    spent after the block before the delivery, minus what it held then, up to the delivery."""
-    held = eth_call(GAMMA, "getGammaDeposit(uint16,bytes32)", (netuid, hotkey),
-                    ("bool", "bytes32", "uint64", "bool", "uint64", "uint64"), block=block - 1)[2]
-    since = spent_total(netuid, hotkey, None, svcs) - spent_total(netuid, hotkey, block - 1, svcs)
-    return max(0, min(gamma, since - held))
 
 
 @functools.lru_cache(maxsize=None)
@@ -262,7 +225,7 @@ def score(fillers: dict[str, str] | None = None, base_to: int | None = None, bt_
     sc = {**SCORING, **(scoring or {})}
     dep = H.deployment()
     fee_bps = {c: OUTSIDE[c].call(H.escrow(dep, c), "feeBps()", (), ("uint16",)) for c in dep["chains"]}
-    check_liquid(sc, fee_bps)
+    check_cap(sc, fee_bps)
     coins, bts = coin_locks(dep, base_to), bt_locks(dep, bt_to)
     miners = identity.miners()
     if fillers is None:
@@ -270,7 +233,6 @@ def score(fillers: dict[str, str] | None = None, base_to: int | None = None, bt_
     pairs, rest = pair(coins, bts, fillers)
     if bt_from is not None:
         pairs = [p for p in pairs if p["bt"]["block"] >= bt_from]
-    svcs: dict[int, list] = {}
     fills = []
     for p in pairs:
         b, t = p["base"], p["bt"]
@@ -282,7 +244,7 @@ def score(fillers: dict[str, str] | None = None, base_to: int | None = None, bt_
             filler, ref_block = b["payer"].lower(), t["block"]
             secs = b["ts"] - t["ts"]
         price = tao_usd(ref_block)
-        rao = usdc_to_rao(b["usd6"], price)
+        net = usdc_to_rao(b["usd6"] * (10_000 - fee_bps[b["chain"]]) // 10_000, price)  # the customer's money after the fee
         row = {"hashlock": p["hashlock"], "kind": p["kind"], "lock_kind": t["kind"], "netuid": netuid,
                "chain": b["chain"], "token": b["token"], "usd": b["usd6"] / USDC, "filler": filler, "filler_name": fillers.get(filler),
                "ref_block": ref_block, "tao_usd": price / RAO, "delivery_block": d["block"], "plain": d["plain"],
@@ -292,29 +254,19 @@ def score(fillers: dict[str, str] | None = None, base_to: int | None = None, bt_
             ref_rao = t["amount"] if sold_tao else eth_call(ALPHA, "simSwapAlphaForTao(uint16,uint64)",
                                                             (netuid, t["amount"]), ("uint256",), block=ref_block)
             got = H.usd6(b["token"], b["claimed"]["to_payee"], b["chain"], b["block"]) if b["usd6"] else 0
-            ref = rao_to_usdc(ref_rao, price)
-            if sc["cash_out_credit"] == "liquid":  # the pool after the fee the seller pays
-                ref = ref * (10_000 - fee_bps[b["chain"]]) // 10_000
-                row["liquid"] = True
-            row.update(seller_usd=got / USDC, pool_usd=ref / USDC, credit_basis="cash-out lot",
+            ref = rao_to_usdc(ref_rao, price) * (10_000 - fee_bps[b["chain"]]) // 10_000  # the pool after the fee
+            row.update(seller_usd=got / USDC, pool_usd=ref / USDC,
                        **({"tao": t["amount"] / RAO, "alpha_received": 0} if sold_tao else
                           {"alpha": t["amount"] / RAO, "alpha_received": d["amount"] / RAO,
                            "stake_hotkey": hx(t["stake_hotkey"])}))
-            credit = None  # set from the filler's later alpha_to_gamma pay-ins
         elif t["kind"] in GAMMA_KINDS and not d["plain"]:
-            ref = eth_call(GAMMA, "simMintGamma(uint16,uint64)", (netuid, rao), ("uint64", "uint64", "uint64"),
+            ref = eth_call(GAMMA, "simMintGamma(uint16,uint64)", (netuid, net), ("uint64", "uint64", "uint64"),
                            block=ref_block)[2]
             got = d["amount"]
-            svcs.setdefault(netuid, services(netuid))
-            spent = spent_of_fill(netuid, t["hotkey"], d["block"], got, svcs[netuid])
-            share = spent / got if got else 0.0
-            credit = sc["unspent_credit"] + (1 - sc["unspent_credit"]) * share
-            row.update(gamma=got / RAO, pool_gamma=ref / RAO, gamma_spent=spent / RAO, spent_share=round(share, 4),
-                       deposit_hotkey=hx(t["hotkey"]), credit_basis="Gamma spent")
+            row.update(gamma=got / RAO, pool_gamma=ref / RAO, deposit_hotkey=hx(t["hotkey"]))
             if t["kind"] == "alpha_to_gamma":
                 row.update(alpha_burned=t["amount"], stake_hotkey=hx(t["stake_hotkey"]))
-        else:  # liquid: the pool for the customer's money after the fee
-            net = usdc_to_rao(b["usd6"] * (10_000 - fee_bps[b["chain"]]) // 10_000, price)
+        else:  # TAO or alpha, also Gamma replaced by plain TAO or alpha
             tao_out = t["kind"] == "tao" or (d["plain"] and t["kind"] == "tao_to_gamma")
             if tao_out:
                 got, ref = d["amount"], net
@@ -323,25 +275,22 @@ def score(fillers: dict[str, str] | None = None, base_to: int | None = None, bt_
                 got = d["amount"]
                 ref = eth_call(ALPHA, "simSwapTaoForAlpha(uint16,uint64)", (netuid, net), ("uint256",), block=ref_block)
                 row["alpha"] = got / RAO
-            row.update(pool_out=ref / RAO, liquid=True, credit_basis="liquid (tokens the customer can sell)")
-            credit = sc["liquid_credit"]
+            row.update(pool_out=ref / RAO)
         due = b["amount"] * fee_bps[b["chain"]] // 10_000
         fee_paid = due > 0 and b["claimed"]["fee"] == due
         improvement = got / ref - 1 if ref else 0.0
-        counted = max(improvement, 0.0)
-        if row.get("liquid"):
-            counted = min(counted, sc["liquid_improvement_cap"])
+        counted = min(max(improvement, 0.0), sc["improvement_cap"])
+        if p["kind"] == "cash_out" and not sc["score_cash_outs"]:
+            counted = 0.0
         speed = 1 + sc["speed_bonus"] * max(0.0, 1 - secs / sc["speed_window_s"])
         row.update(improvement_pct=round(improvement * 100, 4), counted_pct=round(counted * 100, 4),
                    seconds=secs, speed=round(speed, 4),
-                   fee_paid=fee_paid, fee_usd=(H.usd6(b["token"], b["claimed"]["fee"], b["chain"], b["block"]) if b["usd6"] else 0) / USDC, credit=credit,
-                   raw=b["usd6"] / USDC * counted * speed if fee_paid else 0.0)
+                   fee_paid=fee_paid, fee_usd=(H.usd6(b["token"], b["claimed"]["fee"], b["chain"], b["block"]) if b["usd6"] else 0) / USDC,
+                   score=b["usd6"] / USDC * counted * speed if fee_paid else 0.0)
         fills.append(row)
     fills.sort(key=lambda f: f["bt_lock_block"])
-    anchor_cash_outs(fills, sc["cash_out_credit"], sc["liquid_credit"])
     by_filler: dict[str, dict] = {}
     for f in fills:
-        f["score"] = f["raw"] * f["credit"]
         if f["filler_name"]:
             e = by_filler.setdefault(f["filler"], {"name": f["filler_name"], "fills": 0, "usd": 0.0, "score": 0.0})
             e["fills"] += 1
@@ -355,41 +304,14 @@ def score(fillers: dict[str, str] | None = None, base_to: int | None = None, bt_
             "fills": fills, "not_scored": rest, "weights": by_filler}
 
 
-def check_liquid(sc: dict, fee_bps: dict[str, int]) -> None:
-    """Refuses settings under which a liquid trade could earn as much emission as the fee it
-    pays: a filler trading with itself would then profit."""
+def check_cap(sc: dict, fee_bps: dict[str, int]) -> None:
+    """Refuses settings under which a trade could earn as much emission as the fee it pays: a
+    filler trading with itself would then profit."""
     fees = [f for f in fee_bps.values() if f > 0]
-    most = sc["emission_per_scored_usd"] * (1 + sc["speed_bonus"]) * sc["liquid_improvement_cap"] * sc["liquid_credit"]
+    most = sc["emission_per_scored_usd"] * (1 + sc["speed_bonus"]) * sc["improvement_cap"]
     if fees and most >= min(fees) / 10_000:
-        raise ValueError(f"unsafe scoring: a liquid trade could earn {most:.3%} of its size in emission, not less "
+        raise ValueError(f"unsafe scoring: a trade could earn {most:.3%} of its size in emission, not less "
                          f"than the {min(fees) / 100:.2f}% fee, so trading with oneself would pay")
-
-
-def anchor_cash_outs(fills: list, mode: str, liquid_credit: float = 1.0) -> None:
-    """Each cash-out's anchored share: the share of its alpha that the same filler later burned
-    into Gamma (alpha_to_gamma pay-ins on the same subnet and hotkey, oldest alpha first),
-    weighted by the share of that Gamma spent at a service. It is the cash-out's credit in mode
-    "anchored"; in mode "liquid" the credit is liquid_credit (its improvement capped); in mode
-    "none" it is 0."""
-    lots: dict[tuple, list] = {}
-    for f in fills:  # in Bittensor block order
-        key = (f["filler"], f["netuid"], f.get("stake_hotkey"))
-        if f["kind"] == "cash_out":
-            f["anchored_alpha"] = 0.0
-            lots.setdefault(key, []).append([f, f["alpha_received"]])
-        elif f["lock_kind"] == "alpha_to_gamma" and f["kind"] == "pay_in" and not f["plain"]:
-            need = f["alpha_burned"] / RAO
-            for lot in lots.get(key, []):
-                if need <= 0:
-                    break
-                take = min(lot[1], need)
-                lot[1] -= take
-                need -= take
-                lot[0]["anchored_alpha"] += take * f["spent_share"]
-    for f in fills:
-        if f["kind"] == "cash_out":
-            f["anchored_share"] = min(1.0, f["anchored_alpha"] / f["alpha_received"]) if f["alpha_received"] else 0.0
-            f["credit"] = f["anchored_share"] if mode == "anchored" else liquid_credit if mode == "liquid" else 0.0
 
 
 def registry(names: list[str]) -> dict[str, str]:
@@ -398,11 +320,11 @@ def registry(names: list[str]) -> dict[str, str]:
 
 def show(r: dict) -> None:
     print(f"{'filler':10} {'kind':8} {'lock':15} {'chain':8} {'net':>3} {'USD':>8} {'improv%':>8} {'secs':>5} {'speed':>5} "
-          f"{'credit':>6} {'score':>8}")
+          f"{'score':>8}")
     for f in r["fills"]:
         who = f["filler_name"] or f"({f['filler'][:8]})"
         print(f"{who:10} {f['kind']:8} {f['lock_kind']:15} {f['chain']:8} {f['netuid']:3} {f['usd']:8.2f} {f['improvement_pct']:+8.3f} "
-              f"{f['seconds']:5} {f['speed']:5.2f} {f['credit']:6.2f} {f['score']:8.4f}")
+              f"{f['seconds']:5} {f['speed']:5.2f} {f['score']:8.4f}")
     for o in r["not_scored"]:
         print(f"not scored: {o['hashlock'][:12]}… {o['usd']:.2f} USD: {o['status']}")
     print("weights: " + (", ".join(f"{e['name']} (UID {e.get('uid')}) {e['weight']:.4f} (score {e['score']:.4f}, "
