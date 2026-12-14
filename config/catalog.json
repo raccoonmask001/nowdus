@@ -26,7 +26,7 @@
     "23": "AI alignment protocol",
     "24": "Linux sandboxes, billed per second",
     "25": "Decentralized VPN and proxy",
-    "28": "Claude, GPT, Gemini and open models",
+    "28": "Claude, GPT, Gemini and open models, plus images and video",
     "34": "One API that picks the model for you",
     "37": "Decentralized AI alignment",
     "51": "GPU pods by the second",
@@ -57,11 +57,11 @@
     "23": ["alignment"],
     "24": ["sandbox", "compute"],
     "25": ["network"],
-    "28": ["inference"],
+    "28": ["inference", "media", "tee"],
     "34": ["inference", "forecasting"],
     "37": ["alignment"],
     "51": ["compute"],
-    "53": ["inference"],
+    "53": ["inference", "media"],
     "58": ["robotics"],
     "64": ["inference", "compute"],
     "75": ["storage", "compute", "sandbox", "tee"],
@@ -78,7 +78,7 @@
     "112": ["robotics"],
     "114": ["agents"],
     "117": ["media"],
-    "118": ["inference", "agents"],
+    "118": ["inference", "agents", "media"],
     "127": ["forecasting", "training"]
   }
 }
