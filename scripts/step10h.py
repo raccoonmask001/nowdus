@@ -183,7 +183,8 @@ def w1() -> None:
         and missing[0] == 404 and "text/html" in missing[3],
         "the styles and scripts are served with their types; an unknown page answers 404")
     docs = got["/docs/agents"][1]
-    chk('id="the-step-api"' in docs and "<table>" in docs and "<script" not in docs.split("<main>")[1].split("</main>")[0],
+    main = re.search(r"<main\b[^>]*>(.*?)</main>", docs, re.S)
+    chk('id="the-step-api"' in docs and "<table>" in docs and main and "<script" not in main.group(1),
         "the agents' guide is served as a page: headings with anchors, tables, no scripts from the Markdown")
     st, cfg = http("GET", WEB + "/api/config")
     coins = {c: sorted(v.get("tokens", {})) for c, v in cfg["chains"].items()}

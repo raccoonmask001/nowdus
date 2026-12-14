@@ -193,7 +193,8 @@ def honest(k: dict, buyer_cold: bytes, buyer_hk: bytes, buyer_hk_name: str, fill
     o2 = wait_done(recs["H2"]["order"])
     T.wait_for("filler-b to record the alpha", lambda: f"took the alpha for {recs['H2']['order']}" in
                 (RUN / "filler-b.log").read_text())
-    recs["H3"] = C.buy(k["buyer3"], NETUID, 50 * USDC, buyer_cold, buyer_hk)
+    # at least 2,500 rao of alpha: a lock under 1,000 is refused, however dear alpha is on a localnet
+    recs["H3"] = C.buy(k["buyer3"], NETUID, max(50 * USDC, T.usdc_for_alpha(2_500)), buyer_cold, buyer_hk)
     o3 = wait_done(recs["H3"]["order"])
     chk(all(o["status"] == "settled" and o["award"]["by"] == "filler-b" for o in (o1, o2, o3)),
         "filler-b won and settled all three (" + ", ".join(o["status"] for o in (o1, o2, o3)) + ")")
@@ -203,6 +204,19 @@ def honest(k: dict, buyer_cold: bytes, buyer_hk: bytes, buyer_hk_name: str, fill
     chk(all(o[limit[o["kind"]][0]] >= o["floor"] > 0 for o in (o1, o2, o3)),
         "each order, sent with no limit, took at least the floor: the pool after the fee less 2% ("
         + ", ".join(f"{o['floor'] / limit[o['kind']][1]:.4f} {limit[o['kind']][2]}" for o in (o1, o2, o3)) + ")")
+    # The customer's own checks of an award, which trust the gateway with nothing: the honest awards
+    # pass; the same awards delivering elsewhere, or giving 3% under the pool, are refused.
+    b1 = {**{k: o1[k] for k in ("kind", "netuid", "chain", "token", "amount", "buyer", "coldkey", "hotkey", "want")},
+          "min_out": 0}
+    b2 = {**{k: o2[k] for k in ("kind", "netuid", "chain", "token", "seller", "payout", "alpha", "stake_hotkey")},
+          "min_amount": 0}
+    bad1 = [{**o1, "coldkey": "0x" + "11" * 32}, {**o1, "award": {**o1["award"], "out": o1["award"]["out"] * 97 // 100}},
+            {**o1, "award": {**o1["award"], "lock_kind": "tao"}}]
+    bad2 = [{**o2, "payout": evm_key("outsider").address},
+            {**o2, "award": {**o2["award"], "amount": o2["award"]["amount"] * 97 // 100}}]
+    errs = [C._buy_award_error(o, b1) for o in bad1] + [C._sell_award_error(o, b2) for o in bad2]
+    chk(C._buy_award_error(o1, b1) is None and C._sell_award_error(o2, b2) is None and all(errs),
+        "the customer's client accepts the honest awards and refuses each forged one (" + "; ".join(errs) + ")")
     sc = score_hl.SCORING
     chk(score_hl.rate_of(sc, "pay_in", -0.019) == sc["reward_rate"] and score_hl.rate_of(sc, "cash_out", -0.019)
         == sc["reward_rate"] and score_hl.rate_of(sc, "pay_in", -0.021) == 0.0,
@@ -291,7 +305,7 @@ def attack(k: dict, rho: float, fillers: dict, buyer_cold: bytes, buyer_hk: byte
     wash["W1"] = {"hash": rec["o"]["hashlock"], "cost_usd": step_cost("W1")}
 
     section("W2 a real buyer's Gamma pay-in, filled from the W1 alpha; the buyer spends the Gamma")
-    rec = C.buy(k["buyer3"], NETUID, 50 * USDC, buyer_cold, buyer_hk)
+    rec = C.buy(k["buyer3"], NETUID, max(50 * USDC, T.usdc_for_alpha(2_500)), buyer_cold, buyer_hk)
     o = settle(rec, "W2")
     chk(o["award"]["lock_kind"] == "alpha_to_gamma", "W2: filler-w burned the W1 alpha into the real buyer's Gamma")
     g = gamma_deposit(NETUID, buyer_hk)["balance"]

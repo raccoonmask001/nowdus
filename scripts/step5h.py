@@ -48,7 +48,7 @@ NETUID = T.NETUID
 STAMP = time.strftime("%Y%m%d-%H%M%S")
 RUN = ROOT / "runs" / f"step5h-{STAMP}"
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
-FILLERS = [("filler-a", 100), ("filler-b", 300)]
+FILLERS = [("filler-a", 100), ("filler-b", 150)]  # within the 2% limit
 DONE = {"settled", "refunded", "no_counter_lock", "bad_lock", "bad_counter_lock", "expired", "unfilled"}
 PY = T.PY
 
@@ -265,7 +265,7 @@ def scenario_match(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> int:
     limit = T.rao_to_usdc(spot) * 998 // 1_000
     rest = C.sell(seller, NETUID, alpha, hk, seller, min_amount=alpha * limit // RAO, rest=True)
     chk(rest["status"] == "resting", f"the seller's order rests at {limit / USDC:,.2f} USD per alpha")
-    server = C.MatchServer("seller", seller, seller, rest["order"]).start()
+    server = C.MatchServer("seller", seller, seller, rest["order"], rest["terms"]).start()
     bal = {n: usdc_of(k[n].address) for n in ("buyer3", "seller_evm", "treasury")}
     dep0 = gamma_deposit(NETUID, buyer_hk)["balance"]
     rec = C.buy(k["buyer3"], NETUID, x, buyer_cold, buyer_hk)

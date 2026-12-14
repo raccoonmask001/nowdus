@@ -458,13 +458,14 @@ def r11_not_yours(k: dict, cold: bytes, hk: bytes) -> None:
     limit = T.rao_to_usdc(spot) * 998 // 1_000
     rest = C.sell(seller, NETUID, alpha, shk, seller, min_amount=alpha * limit // RAO, rest=True)
     chk(rest["status"] == "resting", f"a seller's order rests at {limit / USDC:,.2f} USD per alpha; no match server")
-    r1 = C.buy(buyer, NETUID, 20 * USDC, cold, hk)
+    x = max(20 * USDC, alpha * limit // RAO // 2)  # half the rest: above the least lock however dear alpha is
+    r1 = C.buy(buyer, NETUID, x, cold, hk)
     o1 = S5H.wait_status(r1["order"], DONE, 120)
     chk(r1["status"] == "delivered" and o1["status"] == "settled" and not o1["award"]["by"].startswith("match:"),
         f"the offline seller was not matched: {o1['award']['by']} filled the buyer instead")
-    server = C.MatchServer("seller", seller, seller, rest["order"]).start()
+    server = C.MatchServer("seller", seller, seller, rest["order"], rest["terms"]).start()
     time.sleep(1)
-    r2 = C.buy(buyer, NETUID, 20 * USDC, cold, hk)
+    r2 = C.buy(buyer, NETUID, x, cold, hk)
     o2 = S5H.wait_status(r2["order"], DONE, 120)
     server.stop.set()
     chk(r2["status"] == "delivered" and o2["status"] == "settled" and o2["award"]["by"].startswith("match:"),
@@ -543,7 +544,7 @@ def r13_prices(k: dict, cold: bytes, hk: bytes) -> None:
             "price stops orders in that coin only")
     base, owner, buyer = OUTSIDE["base"], k["base_deployer"], k["buyer4"]
     feed = dep["chains"]["base"]["feeds"]["ETH"]
-    eth = 16 * 10**17  # 1.6 ETH: 4,800 USD at 3,000, over the 5,000 USD limit at 3,300
+    eth = H.MAX_USD * 96 * 10**18 // (100 * 3_000)  # 96% of the per-order limit at 3,000 USD, over it at 3,300
 
     def order(token: str, amount: int) -> tuple[int, dict]:
         """Places a pay-in and cancels it at once if it was taken (so it is never awarded)."""
@@ -567,7 +568,7 @@ def r13_prices(k: dict, cold: bytes, hk: bytes) -> None:
     set_eth(3_300)
     st2, r2 = order("ETH", eth)
     chk(st1 == 200 and st2 == 400 and "limit" in r2.get("error", ""),
-        f"1.6 ETH at 3,000 USD: taken; at 3,300 USD the same order is over the limit ({r2.get('error')})")
+        f"{eth / 10**18:g} ETH at 3,000 USD: taken; at 3,300 USD the same order is over the limit ({r2.get('error')})")
     set_eth(3_000, age_s=2 * 3600)
     st3, r3 = order("ETH", eth)
     st4, _ = order("USDC", 20 * USDC)

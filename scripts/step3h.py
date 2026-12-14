@@ -87,7 +87,7 @@ def lock_usdc(flow: str, payer, hashlock: bytes, payee: str, amount: int, deadli
     for to, sig, args, value in H.base_lock_calls(dep, "USDC", hashlock, payee, amount, deadline):
         rc = note(flow, f"{sig.split('(')[0]} USDC ({who})", "base", BASE.tx(payer, to, sig, args, value_wei=value))
     check_ok(rc, f"{flow}: {who} locked {amount / USDC:,.2f} USDC on Base under the hash")
-    return H.lock_id(payer.address, hashlock)
+    return H.escrow_id(payer.address, dep["usdc"], hashlock)
 
 
 def authorize_usdc(payer, hashlock: bytes, payee: str, amount: int, deadline: int, valid_s: int = 60) -> tuple:
@@ -124,7 +124,13 @@ def chk_none(err: str | None, what: str) -> None:
 
 
 def lock_id(locker: str, hashlock: bytes) -> bytes:
+    """A lock's id on Bittensor."""
     return H.lock_id(locker, hashlock)
+
+
+def usdc_id(payer: str, hashlock: bytes) -> bytes:
+    """A USDC lock's id on Base."""
+    return H.escrow_id(payer, dep["usdc"], hashlock)
 
 
 def bt_now() -> int:
@@ -266,7 +272,7 @@ def opcodes(code: bytes) -> set[int]:
 def scenario_no_access() -> None:
     section("E  no access: what the contracts can do with locked money")
     want = {"HashEscrow": {"treasury", "feeBps", "locks", "fees", "hashOf", "lockNonce", "lock", "lockWithAuthorization",
-                           "claim", "refund", "sendFees"},
+                           "claim", "refund", "sendFees", "owed", "pay"},
             "HashPayIn": {"fallbackDelay", "locks", "MIN_AMOUNT", "lockTao", "lockAlpha", "hashOf", "reveal", "deliver",
                           "deliverPlain", "refund", "poolHotkey", "self", "poolBalance"}}
     for name, chain, addr in (("HashEscrow", BASE, dep["escrow"]), ("HashPayIn", BT, dep["hashpayin"])):
@@ -312,7 +318,7 @@ def scenario_pay_in(k: dict, buyer_cold: bytes, buyer_hk: bytes) -> dict:
     rc_a = note(flow, "lockWithAuthorization USDC (the buyer's signature, sent by filler-a)", "base",
                 BASE.tx(filler, to, fn, args))
     check_ok(rc_a, f"{flow}: the buyer locked 100 USDC on Base by one signature; filler-a sent it and paid the gas")
-    bid = lock_id(buyer.address, h)
+    bid = usdc_id(buyer.address, h)
 
     # The filler checks the lock on Base itself, then locks its TAO on Bittensor, for longer.
     chk_none(H.check_base_lock(dep, bid, filler.address, "USDC", x, h, ROOM_S),
@@ -654,7 +660,7 @@ def scenario_failures(k: dict, buyer_cold: bytes, buyer_hk: bytes, feeder_stop: 
     BASE.rpc_result("evm_increaseTime", [61])
     BASE.rpc_result("evm_mine", [])
     err = call_error(BASE, to, filler.address, fn, args)
-    chk(err == "TransferFailed" and not base_lock(lock_id(buyer.address, h))["exists"],
+    chk(err == "TransferFailed" and not base_lock(usdc_id(buyer.address, h))["exists"],
         f"the buyer's signature, never sent, has lapsed: sending it now reverts {err}; it made no lock")
     rc = note(flow, "refund (buyer)", "base", BASE.tx(buyer, dep["escrow"], "refund(bytes32)", (bid,)))
     chk(rc["status_ok"] and usdc_of(buyer.address) == before, "refund after the deadline: the buyer has all 100 USDC back")

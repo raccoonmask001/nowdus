@@ -154,7 +154,9 @@ def f4(k: dict) -> None:
     code, j = agent("seller_evm", "autosell", "--netuid", str(NETUID), "--stake-hotkey", hx(hk), "--keep", keep,
                     "--min-usd", "5", "--once", name="autosell-again")
     left = stake_of(hk, mapped_account(k["seller_evm"].address), NETUID)
-    chk(code == 0 and j.get("status") in ("nothing_to_sell", "below_min_usd", "claimed") and left >= units9(keep),
+    # no_quote_at_limit: the emission since can be worth more than the fillers hold at a localnet's alpha price
+    chk(code == 0 and j.get("status") in ("nothing_to_sell", "below_min_usd", "claimed", "no_quote_at_limit")
+        and left >= units9(keep),
         f"again: {j.get('status')}, selling only the emission since ({j.get('sold', 0)} alpha); the key still holds "
         f"{left / RAO:.9f}, at least the {keep} it keeps")
 
@@ -168,6 +170,7 @@ def f5(k: dict) -> None:
     keep = f"{(native - sell) / RAO:.9f}"
     usdc0 = T.usdc_of(k["seller_evm"].address)
     code, j = agent("seller_evm", "autosell", "--netuid", str(NETUID), "--stake-hotkey", hx(hk), "--keep", keep,
+                    "--max", f"{sell / RAO:.9f}",  # not the emission since: a localnet's alpha is dear
                     "--from-wallet", "seller", "--btcli-arg=--no-mev-shield", "--min-usd", "1", "--once",
                     name="autosell-wallet")
     got = T.usdc_of(k["seller_evm"].address) - usdc0

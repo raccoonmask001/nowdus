@@ -111,10 +111,17 @@ def rao_to_usdc(rao: int) -> int:
     return rao * TAO_USD_PRICE * USDC // (RAO * RAO)
 
 
-def alpha_for_usd(usd: int) -> int:
-    """Alpha worth about `usd` dollars at the pool's spot price (the price moves a lot on a localnet)."""
+def usdc_for_alpha(alpha: int) -> int:
+    """What `alpha` rao of alpha is worth in USDC base units at the pool's spot price."""
     spot = eth_call(ALPHA, "getAlphaPrice(uint16)", (NETUID,), ("uint256",)) // RAO  # rao of TAO per alpha
-    return usdc_to_rao(usd * USDC) * RAO // spot
+    return rao_to_usdc(alpha * spot // RAO)
+
+
+def alpha_for_usd(usd: int) -> int:
+    """Alpha worth about `usd` dollars at the pool's spot price (the price moves a lot on a localnet),
+    and never less than 5,000 rao: HashPayIn takes no lock under 1,000 rao."""
+    spot = eth_call(ALPHA, "getAlphaPrice(uint16)", (NETUID,), ("uint256",)) // RAO  # rao of TAO per alpha
+    return max(usdc_to_rao(usd * USDC) * RAO // spot, 5_000)
 
 
 def ensure_miner(acct, name: str) -> int:
