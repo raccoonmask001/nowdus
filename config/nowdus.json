@@ -4,7 +4,7 @@
   "gateway": {"host": "127.0.0.1", "port": 18090, "quote_window_s": 2.0, "lock_window_s": 60, "auth": true,
               "online_s": 10},
   "web": {"host": "127.0.0.1", "port": 18100},
-  "escrow": {"fee_bps": 50},
+  "escrow": {"fee_bps": 75},
   "timing": {"step_s": 30, "window_s": 30, "claim_s": 60, "safe_s": 30, "margin_s": 180},
   "limits": {"max_usd": 5000},
   "identity": {"netuid": null, "required": true},
@@ -21,7 +21,7 @@
   },
   "fee_policy": "hold",
   "treasury": {"key": "treasury", "min_buy_usd": 20, "max_buy_usd": 1000},
-  "scoring": {"speed_bonus": 0.5, "speed_window_s": 120, "improvement_cap": 0.0015, "score_cash_outs": true, "emission_per_scored_usd": 2.0},
+  "scoring": {"speed_bonus": 0.5, "speed_window_s": 120, "reward_rate": 0.00225, "score_cash_outs": true, "emission_per_scored_usd": 2.0},
   "fillers": [
     {"name": "filler-a", "spread_bps": 100},
     {"name": "filler-b", "spread_bps": 300}

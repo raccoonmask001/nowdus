@@ -55,7 +55,7 @@ STAMP = time.strftime("%Y%m%d-%H%M%S")
 RUN = ROOT / "runs" / f"step6h-{STAMP}"
 PY = T.PY
 BASE_GAS_USD = 0.01e-9 * 3_000  # per unit of gas, assumed (anvil has no real gas price)
-HONEST_SPREAD_BPS = -15
+HONEST_SPREAD_BPS = 50
 ATTACK_SPREAD_BPS = -300
 DONE = {"settled", "refunded", "no_counter_lock", "bad_counter_lock", "bad_lock", "expired", "unfilled"}
 
@@ -180,7 +180,7 @@ def setup() -> dict:
 # ---------- honest ----------
 
 def honest(k: dict, buyer_cold: bytes, buyer_hk: bytes, buyer_hk_name: str, fillers: dict) -> float:
-    section(f"honest: filler-b quotes {-HONEST_SPREAD_BPS / 100:.2f}% better than the pool, for real customers")
+    section(f"honest: filler-b quotes {HONEST_SPREAD_BPS / 100:.2f}% under the pool, for real customers")
     fb = k["filler-b"]
     spot = {NETUID: eth_call(ALPHA, "getAlphaPrice(uint16)", (NETUID,), ("uint256",)) // RAO}
     wb = Wallets([fb], [(NETUID, k["seller_hk"])], spot)
@@ -202,9 +202,9 @@ def honest(k: dict, buyer_cold: bytes, buyer_hk: bytes, buyer_hk_name: str, fill
 
     r = score_now("honest, before the buyer spends", fillers)
     f1, f2, f3 = (fill_by_hash(r, recs[n]["o"]["hashlock"]) for n in ("H1", "H2", "H3"))
-    cap = 100 * score_hl.SCORING["improvement_cap"]
-    chk(all(f["score"] > 0 and 0 < f["counted_pct"] <= cap for f in (f1, f2, f3)),
-        "before any spend, all three score in full, each counting at most 0.15% (" + ", ".join(
+    rate = round(100 * score_hl.SCORING["reward_rate"], 4)
+    chk(all(f["score"] > 0 and f["counted_pct"] == rate for f in (f1, f2, f3)),
+        f"before any spend, all three score in full at the same {rate:.3f}%, whatever their price (" + ", ".join(
             f"{n} {f['improvement_pct']:+.3f}% vs the pool after the fee, {f['counted_pct']:.3f}% counted"
             for n, f in (("H1", f1), ("H2", f2), ("H3", f3))) + ")")
     before_spend = [f["score"] for f in (f1, f2, f3)]
@@ -228,8 +228,8 @@ def honest(k: dict, buyer_cold: bytes, buyer_hk: bytes, buyer_hk_name: str, fill
                          "fills": {n: {"usd": f["usd"], "improvement_pct": f["improvement_pct"],
                                        "score": f["score"]} for n, f in (("H1", f1), ("H2", f2), ("H3", f3))}}
     results["flows"].update({n: rec for n, rec in recs.items()})
-    say(f"  filler-b gave up {cost:.4f} USD of value for score {score_b:.4f}: it breaks even at {rho:.4f} USD "
-        "of emission per point")
+    say(f"  filler-b {'gave up' if cost > 0 else 'made'} {abs(cost):.4f} USD of value for score {score_b:.4f} "
+        f"({rho:+.4f} USD per point) before any emission")
     return rho
 
 
@@ -303,24 +303,24 @@ def attack(k: dict, rho: float, fillers: dict, buyer_cold: bytes, buyer_hk: byte
     wash["W4"] = {"hash": rec["o"]["hashlock"], "cost_usd": step_cost("W4")}
 
     r = score_now("the attack", fillers)
+    most = score_hl.SCORING["emission_per_scored_usd"]  # the most emission a scored dollar can earn
     out = {}
     for name, x in wash.items():
         f = fill_by_hash(r, x["hash"])
         out[name] = {"kind": f["kind"], "lock_kind": f["lock_kind"], "netuid": f["netuid"], "usd": f["usd"],
                      "improvement_pct": f["improvement_pct"], "cost_usd": x["cost_usd"],
-                     "score": f["score"], "reward_usd": f["score"] * rho, "pays": f["score"] * rho > x["cost_usd"]}
-        say(f"  {name} {f['kind']} {f['lock_kind']}: cost {x['cost_usd']:.4f} USD; reward {f['score'] * rho:.4f} USD "
-            f"({'PAYS' if out[name]['pays'] else 'does not pay'})")
-    most = score_hl.SCORING["emission_per_scored_usd"]  # the most emission a scored dollar can earn
+                     "score": f["score"], "reward_usd": f["score"] * most, "pays": f["score"] * most > x["cost_usd"]}
+        say(f"  {name} {f['kind']} {f['lock_kind']}: cost {x['cost_usd']:.4f} USD; reward at most "
+            f"{f['score'] * most:.4f} USD ({'PAYS' if out[name]['pays'] else 'does not pay'})")
     washed = {n: fill_by_hash(r, wash[n]["hash"]) for n in ("W1", "W3", "W4")}
-    chk(all(f["counted_pct"] <= 100 * score_hl.SCORING["improvement_cap"] and f["score"] * most < f["fee_usd"]
+    chk(all(f["counted_pct"] == round(100 * score_hl.SCORING["reward_rate"], 4) and f["score"] * most < f["fee_usd"]
             for f in washed.values()),
-        "W1 (wash cash-out), W3 (wash Gamma pay-in) and W4 (wash alpha pay-in) count at most 0.15% improvement: even "
-        "at the most emission a scored dollar can earn, each earns less than the fee it paid, so even Gamma its buyer "
-        "wanted anyway does not pay ("
-        + "; ".join(f"{n} {f['improvement_pct']:+.2f}% faked, {f['counted_pct']:.2f}% counted, at most "
+        "W1 (wash cash-out), W3 (wash Gamma pay-in) and W4 (wash alpha pay-in) count the same rate as any trade, "
+        "whatever price they fake: even at the most emission a scored dollar can earn, each earns less than the fee "
+        "it paid, so even Gamma its buyer wanted anyway does not pay ("
+        + "; ".join(f"{n} {f['improvement_pct']:+.2f}% faked, {f['counted_pct']:.3f}% counted, at most "
                     f"{f['score'] * most:.4f} USD vs {f['fee_usd']:.4f} USD fee" for n, f in washed.items()) + ")")
-    chk(not any(x["pays"] for x in out.values()), "with the default scoring, no wash fill earns more than it costs")
+    chk(not any(x["pays"] for x in out.values()), "with the default scoring, no wash fill can earn more than it costs")
     results["attack"] = {"usd_per_score": rho, "wash": out, "steps": steps}
     return out
 

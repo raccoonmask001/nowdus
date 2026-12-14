@@ -16,23 +16,25 @@ any EVM address whose mapped account is the coldkey of a miner UID on our subnet
                config "chains" and "prices_usd"; a lock in an unlisted coin is not scored)
   improvement  what the customer got against the subnet's pool at its own lock (the last
                Bittensor block at or before it), at the chain's TAO/USD price at that block, for
-               the customer's money after the fee, so an honest filler's cost is only what it gives:
+               the customer's money after the fee. Shown only, never scored: a filler prices as it
+               likes, and the gateway gives each order to the best quote at or above the
+               customer's limit (min_out).
                  Gamma pay-in  Gamma delivered vs simMintGamma(the coin's USD after the fee, as TAO)
                  alpha pay-in  alpha delivered vs simSwapTaoForAlpha(the same TAO)
                  TAO pay-in    TAO delivered vs the same TAO
                  cash-out      USD of the coin to the seller vs USD of simSwapAlphaForTao(the alpha),
                                or of the TAO sold, less the fee
-               It counts only up to improvement_cap.
   speed        1 + speed_bonus x max(0, 1 - s / speed_window_s), s = the filler's time to lock
                after the customer locked
-  cap          the customer of any trade could be the filler itself, and what it gets has value
-               to it: TAO and alpha can be sold, and Gamma pays for a service its buyer wanted
-               anyway. Trading with oneself then costs only the fee, so a trade earns at most
-               emission_per_scored_usd x (1 + speed_bonus) x improvement_cap of its size
-               (default 2 x 1.5 x 0.15% = 0.45%), less than the fee every trade pays (0.5%).
+  reward_rate  the same for every trade: Gamma, alpha and TAO, bought or sold. The customer of any
+               trade could be the filler itself, and what it gets has value to it: TAO and alpha
+               can be sold, and Gamma pays for a service its buyer wanted anyway. Trading with
+               oneself then costs the fee, so a trade earns at most
+               emission_per_scored_usd x (1 + speed_bonus) x reward_rate of its size
+               (default 2 x 1.5 x 0.225% = 0.675%), less than the fee every trade pays (0.75%).
                score() refuses settings where it would not. score_cash_outs false scores
                cash-outs 0.
-  score  = size x min(max(improvement, 0), improvement_cap) x speed (0 if the fee was not paid)
+  score  = size x reward_rate x speed (0 if the fee was not paid)
   weight = a filler's score / all fillers' scores
 
 Usage: score_hl.py [--filler NAME ...] [--bt-from N] [--base-to N] [--bt-to N] [--out FILE]
@@ -57,7 +59,7 @@ from bittensor.evm.addresses import ss58_to_pubkey
 from chain import ALPHA, BT, GAMMA, OUTSIDE, RAO, WS, eth_call, mapped_account
 from nowdus import evm_key
 
-SCORING = {"speed_bonus": 0.5, "speed_window_s": 120, "improvement_cap": 0.0015, "score_cash_outs": True,
+SCORING = {"speed_bonus": 0.5, "speed_window_s": 120, "reward_rate": 0.00225, "score_cash_outs": True,
            "emission_per_scored_usd": 2.0, **CONFIG.get("scoring", {})}
 GAMMA_KINDS = ("tao_to_gamma", "alpha_to_gamma")
 
@@ -279,9 +281,7 @@ def score(fillers: dict[str, str] | None = None, base_to: int | None = None, bt_
         due = b["amount"] * fee_bps[b["chain"]] // 10_000
         fee_paid = due > 0 and b["claimed"]["fee"] == due
         improvement = got / ref - 1 if ref else 0.0
-        counted = min(max(improvement, 0.0), sc["improvement_cap"])
-        if p["kind"] == "cash_out" and not sc["score_cash_outs"]:
-            counted = 0.0
+        counted = 0.0 if p["kind"] == "cash_out" and not sc["score_cash_outs"] else sc["reward_rate"]
         speed = 1 + sc["speed_bonus"] * max(0.0, 1 - secs / sc["speed_window_s"])
         row.update(improvement_pct=round(improvement * 100, 4), counted_pct=round(counted * 100, 4),
                    seconds=secs, speed=round(speed, 4),
@@ -308,7 +308,7 @@ def check_cap(sc: dict, fee_bps: dict[str, int]) -> None:
     """Refuses settings under which a trade could earn as much emission as the fee it pays: a
     filler trading with itself would then profit."""
     fees = [f / 10_000 for f in fee_bps.values() if f > 0]
-    most = sc["emission_per_scored_usd"] * (1 + sc["speed_bonus"]) * sc["improvement_cap"]
+    most = sc["emission_per_scored_usd"] * (1 + sc["speed_bonus"]) * sc["reward_rate"]
     if fees and most >= min(fees):
         raise ValueError(f"unsafe scoring: a trade could earn {most:.3%} of its size in emission, not less "
                          f"than the {min(fees):.2%} fee, so trading with oneself would pay")

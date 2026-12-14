@@ -116,14 +116,14 @@
   "scoring": {
     "speed_bonus": 0.5,
     "speed_window_s": 120,
-    "improvement_cap": 0.0015,
+    "reward_rate": 0.0015,
     "score_cash_outs": true,
     "emission_per_scored_usd": 2.0
   },
   "fillers": [
     {
       "name": "rh-filler-a",
-      "spread_bps": -15
+      "spread_bps": 20
     },
     {
       "name": "rh-filler-b",
@@ -171,5 +171,5 @@
   },
   "state_dir": "runs/rehearsal",
   "rehearsal": true,
-  "fillers_note": "filler-a gives 0.15% more than the pool after the fee on every trade, the most that scores, so it earns weight; filler-b quotes 3% worse on Gamma and charges 0.3% on alpha, TAO and sales, so it mostly loses"
+  "fillers_note": "filler-a quotes 0.2% under the pool after the fee and wins most trades; filler-b quotes 3% under on Gamma and 0.3% on alpha, TAO and sales, so it mostly loses. Every filled trade earns the same reward rate"
 }

@@ -63,8 +63,8 @@ MIN_STAKE_RAO = 2_100_000  # the chain refuses a stake under 0.002 TAO (AmountTo
 ap = argparse.ArgumentParser()
 ap.add_argument("--name", required=True)
 ap.add_argument("--spread-bps", type=int, required=True,
-                help="on Gamma buys, against the pool after the fee: below 0 gives the buyer more than the pool; "
-                     "-15 (0.15%% more) is the most that scores")
+                help="on Gamma buys, against the pool after the fee: above 0 gives the buyer less than the pool, "
+                     "below 0 more; any price scores the same, the best quote wins the order")
 ap.add_argument("--liquid-spread-bps", type=int,
                 help="on alpha and TAO buys and on sales, the same way (default: --spread-bps)")
 ap.add_argument("--never-lock", action="store_true")
