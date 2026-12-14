@@ -47,6 +47,9 @@ function choose(w, cfg) {
   quote(cfg);
 }
 
+$("#hero-from").innerHTML = ["base", "arbitrum", "bsc"].map((c) => chainBadge(c)).join("");
+$("#hero-to").innerHTML = chainBadge("bittensor");
+
 function setup(cfg) {
   netuid = cfg.service_netuid ?? 2;
   $("#q-pay-tok").innerHTML = badge(tok("USDC", "base"), "USDC");
