@@ -1,6 +1,6 @@
 # nowdus: what is built, and where it stands
 
-As of 15 December 2026 (commit `26de049`). For the day-by-day log of every step, see [REPORT.md](REPORT.md).
+As of 15 December 2026 (commit `26de049`).
 
 ## In short
 
@@ -204,6 +204,4 @@ Each review was done by a separate reviewer that was given the code but not the 
 ## Read more
 
 - [README.md](README.md): what nowdus is, for users.
-- [REPORT.md](REPORT.md): the step-by-step log, with numbers from each run (through December 14).
 - [docs/agents.md](docs/agents.md), [docs/miners.md](docs/miners.md), [docs/validators.md](docs/validators.md): guides for agents, miners and validators.
-- [design.md](design.md): the original brief.
